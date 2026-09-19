@@ -1,0 +1,18 @@
+# bdd+orcha workspace (sqlite database, created by bdd init).
+.bdd/*
+.orcha/*
+!.orcha/config.yaml
+
+# Claude + Worktrees
+.claude/*
+.worktrees/*
+
+# Caches
+node_modules/
+.tmp-gocache/
+
+# Local built binaries.
+/bin/*
+/orcha
+
+

@@ -1,0 +1,16 @@
+{
+  "name": "orcha-browser-tests",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Repo-local Playwright tooling for orcha web UI smoke tests.",
+  "scripts": {
+    "install-browsers": "playwright install chromium",
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "smoke": "playwright test tests/dashboard.smoke.spec.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.1",
+    "better-sqlite3": "12.4.1"
+  }
+}

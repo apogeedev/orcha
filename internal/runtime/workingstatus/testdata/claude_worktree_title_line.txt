@@ -1,0 +1,11 @@
+⏺ Bash(mkdir -p /tmp/orcha-director-capture && tmux capture-pane -p -t orcha:1 -S -50 > /tmp/orcha-…)
+  ⎿  Running…
+
+✻ Actioning… (1m 36s · ↓ 5.6k tokens)
+  ⎿  Tip: Use /btw to ask a quick side question without interrupting Claude's current work
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── diagnose-director-working-detection ──
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt
+

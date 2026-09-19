@@ -1,0 +1,45 @@
+     ▐▛███▛█   Claude Code v2.1.251
+    ▝▜██████▀  Fable 5 with medium effort · Claude Pro
+      ▝▝ ▝▝    ~/claude/orcha
+
+
+    ❯ Investigate why the daemon missed this session and fix
+      surfacing so the dashboard shows an attention badge for
+      unnumbered startup dialogs.
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+      Fable 5 now uses usage credits
+
+      Fable 5 runs on usage credits — you have $38.43 in credits.
+
+      Learn more: https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans
+
+  ❯ Switch to Sonnet 5 and continue
+    Continue with Fable 5
+
+
+      Enter to confirm · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

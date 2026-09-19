@@ -1,0 +1,10 @@
+Old permission
+shell: old-command
+  Allow once
+  Allow always
+  Reject
+Permission required
+shell: current-command
+❯ Allow once
+  Allow always
+  Reject

@@ -1,0 +1,352 @@
+package webapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/viq111/bdd"
+
+	"orcha/internal/agentcfg"
+	"orcha/internal/trackerstore"
+)
+
+func newRuntimeTestRegistry(t *testing.T) *agentcfg.Registry {
+	t.Helper()
+	agents := []agentcfg.Agent{
+		{Name: "claude", Family: agentcfg.FamilyClaude, Model: "sonnet", Effort: "medium"},
+		{Name: "codex-director", Family: agentcfg.FamilyCodex, Model: "gpt-6-astra", Effort: "medium"},
+		{Name: "opencode-worker", Family: agentcfg.FamilyOpencode, Model: "qwen3", Effort: "high", ReviewerName: "claude"},
+	}
+	reg, err := agentcfg.NewRegistry(agents, "claude")
+	if err != nil {
+		t.Fatalf("NewRegistry() error = %v", err)
+	}
+	return reg
+}
+
+func newRuntimeTestStore(t *testing.T) (*trackerstore.Store, *StoreLister) {
+	t.Helper()
+	store := newWebAPITestTrackerStore(t)
+	lister := &StoreLister{Store: store}
+	return store, lister
+}
+
+func newRuntimeTestMux(reg *agentcfg.Registry, lister *StoreLister) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("PATCH /api/issue/{id}", IssueRuntimeHandler(reg, lister, nil))
+	return mux
+}
+
+func getCardLabels(t *testing.T, store *trackerstore.Store, id string) []string {
+	t.Helper()
+	card, err := store.GetCard(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetCard(%s): %v", id, err)
+	}
+	return card.Labels
+}
+
+func labelsWithPrefix(labels []string, prefix string) []string {
+	var out []string
+	for _, l := range labels {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), prefix) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestRuntimesHandler_UnfilteredAllFamilies(t *testing.T) {
+	t.Parallel()
+	h := RuntimesHandler(newRuntimeTestRegistry(t), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/runtimes", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var got []runtimeConfigJSON
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	byName := make(map[string]runtimeConfigJSON, len(got))
+	for _, c := range got {
+		byName[c.Name] = c
+	}
+	// The OpenCode family must NOT be filtered out: worker cards run it.
+	want := map[string]runtimeConfigJSON{
+		"claude":          {Name: "claude", Runtime: "claude", Model: "sonnet", Effort: "medium"},
+		"codex-director":  {Name: "codex-director", Runtime: "codex", Model: "gpt-6-astra", Effort: "medium"},
+		"opencode-worker": {Name: "opencode-worker", Runtime: "opencode", Model: "qwen3", Effort: "high"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("runtimes = %+v, want exactly %d entries", got, len(want))
+	}
+	for name, w := range want {
+		if got := byName[name]; got != w {
+			t.Errorf("entry %s = %+v, want %+v", name, got, w)
+		}
+	}
+}
+
+func TestIssueRuntimeHandler_Success(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	store, lister := newRuntimeTestStore(t)
+	ctx := context.Background()
+	card := mustCreateWebAPITestCard(t, store, "impl card")
+	for _, l := range []string{"role:programmer", "runtime:claude", "model:opus", "effort:high"} {
+		if _, err := store.AddLabel(ctx, card.ID, l); err != nil {
+			t.Fatalf("AddLabel(%s): %v", l, err)
+		}
+	}
+	if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{Description: strPtr("the description")}); err != nil {
+		t.Fatalf("set description: %v", err)
+	}
+
+	mux := newRuntimeTestMux(reg, lister)
+	req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"codex-director"}`))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+
+	var body IssueDetail
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	// The refreshed detail must carry the RAW agent name, not the family.
+	if body.RuntimeAgent != "codex-director" {
+		t.Errorf("runtimeAgent = %q, want codex-director", body.RuntimeAgent)
+	}
+	if body.Runtime != "codex" {
+		t.Errorf("family runtime = %q, want codex", body.Runtime)
+	}
+	if body.ID != card.ID || body.Status != "open" || body.Description != "the description" {
+		t.Errorf("detail = %+v", body)
+	}
+
+	// Exactly one runtime: label, carrying the new value.
+	rt := labelsWithPrefix(getCardLabels(t, store, card.ID), "runtime:")
+	if len(rt) != 1 || rt[0] != "runtime:codex-director" {
+		t.Errorf("runtime labels = %v, want [runtime:codex-director]", rt)
+	}
+	// Nothing else on the card changed: model/effort/role stay, status,
+	// title, priority, description untouched.
+	labels := getCardLabels(t, store, card.ID)
+	for _, want := range []string{"role:programmer", "model:opus", "effort:high"} {
+		found := false
+		for _, l := range labels {
+			if l == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("label %s missing after PATCH; labels = %v", want, labels)
+		}
+	}
+	fresh, err := store.GetCard(ctx, card.ID)
+	if err != nil {
+		t.Fatalf("GetCard: %v", err)
+	}
+	if fresh.Title != "impl card" || fresh.Status != bdd.StatusOpen || fresh.Description != "the description" || fresh.Priority != card.Priority {
+		t.Errorf("card mutated beyond the runtime label: %+v", fresh)
+	}
+}
+
+func TestIssueRuntimeHandler_SameRuntimeIsNoOp(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	store, lister := newRuntimeTestStore(t)
+	card := mustCreateWebAPITestCard(t, store, "impl card")
+	if _, err := store.AddLabel(context.Background(), card.ID, "runtime:claude"); err != nil {
+		t.Fatalf("AddLabel: %v", err)
+	}
+
+	mux := newRuntimeTestMux(reg, lister)
+	req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"claude"}`))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	rt := labelsWithPrefix(getCardLabels(t, store, card.ID), "runtime:")
+	// bdd applies a single UpdateCard's additions before its removals, so a
+	// same-value PATCH must not remove-and-not-re-add the label.
+	if len(rt) != 1 || rt[0] != "runtime:claude" {
+		t.Errorf("runtime labels = %v, want exactly [runtime:claude]", rt)
+	}
+}
+
+func TestIssueRuntimeHandler_AddsRuntimeWhenAbsent(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	store, lister := newRuntimeTestStore(t)
+	card := mustCreateWebAPITestCard(t, store, "impl card")
+
+	mux := newRuntimeTestMux(reg, lister)
+	req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"opencode-worker"}`))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	rt := labelsWithPrefix(getCardLabels(t, store, card.ID), "runtime:")
+	if len(rt) != 1 || rt[0] != "runtime:opencode-worker" {
+		t.Errorf("runtime labels = %v, want [runtime:opencode-worker]", rt)
+	}
+}
+
+func TestIssueRuntimeHandler_NormalizesDuplicateRuntimeLabels(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	store, lister := newRuntimeTestStore(t)
+	card := mustCreateWebAPITestCard(t, store, "impl card")
+	// Duplicate matching forms (runtime:claude and Runtime:CLAUDE normalize
+	// to the same value) plus a stale different-value form.
+	for _, l := range []string{"runtime:claude", "Runtime:CLAUDE", "runtime:codex-director"} {
+		if _, err := store.AddLabel(context.Background(), card.ID, l); err != nil {
+			t.Fatalf("AddLabel(%s): %v", l, err)
+		}
+	}
+
+	mux := newRuntimeTestMux(reg, lister)
+	req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"claude"}`))
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	rt := labelsWithPrefix(getCardLabels(t, store, card.ID), "runtime:")
+	// Exactly one runtime: label survives: the first stored form carrying
+	// the wanted value in the card's label order (dispatch.setLabelValue
+	// keeps that canonical one too — bdd returns labels sorted, so either
+	// stored form of "claude" may win); every duplicate and stale form is
+	// removed.
+	if len(rt) != 1 {
+		t.Fatalf("runtime labels = %v, want exactly one", rt)
+	}
+	if v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(rt[0])), "runtime:"))); v != "claude" {
+		t.Errorf("runtime label = %q, want the value claude", rt[0])
+	}
+}
+
+func TestIssueRuntimeHandler_Rejections(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	ctx := context.Background()
+
+	setup := map[string]func(t *testing.T, store *trackerstore.Store) string{
+		"unknown runtime": func(t *testing.T, store *trackerstore.Store) string {
+			return mustCreateWebAPITestCard(t, store, "impl card").ID
+		},
+		"missing runtime field": func(t *testing.T, store *trackerstore.Store) string {
+			return mustCreateWebAPITestCard(t, store, "impl card").ID
+		},
+		"empty runtime": func(t *testing.T, store *trackerstore.Store) string {
+			return mustCreateWebAPITestCard(t, store, "impl card").ID
+		},
+		"invalid json": func(t *testing.T, store *trackerstore.Store) string {
+			return mustCreateWebAPITestCard(t, store, "impl card").ID
+		},
+		"closed card": func(t *testing.T, store *trackerstore.Store) string {
+			card := mustCreateWebAPITestCard(t, store, "done card")
+			if _, err := store.CloseCard(ctx, card.ID, "", "finished"); err != nil {
+				t.Fatalf("CloseCard: %v", err)
+			}
+			return card.ID
+		},
+		"review card": func(t *testing.T, store *trackerstore.Store) string {
+			card := mustCreateWebAPITestCard(t, store, "review card")
+			if _, err := store.AddLabel(ctx, card.ID, "review-of:tst-impl"); err != nil {
+				t.Fatalf("AddLabel: %v", err)
+			}
+			return card.ID
+		},
+	}
+	cases := []struct {
+		name       string
+		body       string
+		wantStatus int
+	}{
+		{name: "unknown runtime", body: `{"runtime":"not-an-agent"}`, wantStatus: http.StatusBadRequest},
+		{name: "missing runtime field", body: `{}`, wantStatus: http.StatusBadRequest},
+		{name: "empty runtime", body: `{"runtime":"  "}`, wantStatus: http.StatusBadRequest},
+		{name: "invalid json", body: `{"runtime":`, wantStatus: http.StatusBadRequest},
+		{name: "closed card", body: `{"runtime":"claude"}`, wantStatus: http.StatusConflict},
+		{name: "review card", body: `{"runtime":"claude"}`, wantStatus: http.StatusConflict},
+		{name: "unknown card", body: `{"runtime":"claude"}`, wantStatus: http.StatusNotFound},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, lister := newRuntimeTestStore(t)
+			id := "tst-does-not-exist"
+			if mk, ok := setup[tc.name]; ok {
+				id = mk(t, store)
+			}
+			before, err := store.GetCard(ctx, id)
+			hadBefore := err == nil
+
+			mux := newRuntimeTestMux(reg, lister)
+			req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+id, strings.NewReader(tc.body))
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			var errBody struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &errBody); err != nil || errBody.Error == "" {
+				t.Fatalf("rejection must carry a non-empty JSON error field; body=%s", rr.Body.String())
+			}
+			// A rejected request must leave the card completely unmodified.
+			if hadBefore {
+				after, err := store.GetCard(ctx, id)
+				if err != nil {
+					t.Fatalf("GetCard after rejection: %v", err)
+				}
+				if after.Revision != before.Revision {
+					t.Errorf("card revision changed on rejected PATCH: %d -> %d", before.Revision, after.Revision)
+				}
+				if strings.Join(after.Labels, ",") != strings.Join(before.Labels, ",") {
+					t.Errorf("labels changed on rejected PATCH: %v -> %v", before.Labels, after.Labels)
+				}
+			}
+		})
+	}
+}
+
+func TestIssueDetailHandler_RuntimeAgentRawValue(t *testing.T) {
+	t.Parallel()
+	lister := &fakeLister{shown: map[string]Record{
+		"orcha-88": {ID: "orcha-88", Title: "raw agent", Labels: []string{"runtime:claude-director"}},
+	}}
+	h := IssueDetailHandler(lister, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/issue/orcha-88", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	var body IssueDetail
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if body.RuntimeAgent != "claude-director" {
+		t.Errorf("runtimeAgent = %q, want claude-director (raw label value)", body.RuntimeAgent)
+	}
+	if body.Runtime != "claude" {
+		t.Errorf("family runtime = %q, want claude (unchanged collapse)", body.Runtime)
+	}
+}
+
+func strPtr(s string) *string { return &s }

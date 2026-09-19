@@ -1,0 +1,29 @@
+default_agent: opencode-glm
+project:
+  name: orcha
+dispatch:
+  max-active: 3
+  poll-interval: 5s
+  ready-timeout: 5s
+  ready-poll-interval: 250ms
+  status-poll-interval: 5s
+llm:
+  base-url: http://localhost:8083
+  model: gemma-4-12b-qat
+agents:
+  - name: opencode-hy3
+    model: openrouter/tencent/hy3-preview
+    permission_mode: yolo
+    reviewer: codex
+  - name: opencode-glm
+    model: openrouter/z-ai/glm-5.3-flash
+    permission_mode: yolo
+    reviewer: codex
+  - name: claude-fable
+    model: fable
+    permission_mode: yolo
+    reviewer: codex
+  - name: codex
+    model: gpt-5.6-terra
+    effort: medium
+    reviewer: claude-director

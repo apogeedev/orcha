@@ -1,0 +1,5 @@
+Permission required
+shell: git status
+  Allow once
+❯ Allow always
+  Reject

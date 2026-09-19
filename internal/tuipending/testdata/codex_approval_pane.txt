@@ -1,0 +1,25 @@
+╭──────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.135.0)                   │
+│                                              │
+│ model:     gpt-5.5 medium   /model to change │
+│ directory: /private/tmp                      │
+╰──────────────────────────────────────────────╯
+
+  Tip: Try the Codex App. Run 'codex app' or visit https://chatgpt.com/codex
+
+
+› run rm /nonexistent/path/xyz
+
+
+• Running rm /nonexistent/path/xyz
+
+
+  Would you like to run the following command?
+
+  $ rm /nonexistent/path/xyz
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `rm /nonexistent/path/xyz` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

@@ -1,0 +1,193 @@
+package webapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/viq111/bdd"
+
+	"orcha/internal/agentcfg"
+	"orcha/internal/dispatch"
+)
+
+// runtimeConfigJSON is the JSON shape of GET /api/runtimes entries. It
+// mirrors configJSON (director.go) so the dashboard can feed the response
+// straight into ConfigPill, which keys on opt.name.
+type runtimeConfigJSON struct {
+	Name    string `json:"name"`
+	Runtime string `json:"runtime"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+}
+
+// RuntimesHandler returns an http.Handler for GET /api/runtimes: the
+// UNFILTERED list of configured agents. Unlike GET /api/director/configs it
+// keeps OpenCode-family agents, because worker cards run them and the card
+// runtime dropdown would otherwise offer an incomplete list.
+func RuntimesHandler(registry *agentcfg.Registry, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agents := registry.All()
+		out := make([]runtimeConfigJSON, 0, len(agents))
+		for _, a := range agents {
+			// Family is derived from the agent's name (not the stored
+			// Agent.Family field) so the advertised family holds even for a
+			// registry entry whose Family disagrees with its name. The
+			// parse cannot fail for a registry entry (construction already
+			// enforces the name pattern), but fall back to the stored family
+			// rather than dropping the agent: this endpoint promises every
+			// configured agent.
+			fam, err := agentcfg.ParseFamily(a.Name)
+			if err != nil {
+				logger.Warn("api.runtimes.family_parse", "agent", a.Name, "err", err)
+				fam = a.Family
+			}
+			out = append(out, runtimeConfigJSON{
+				Name:    a.Name,
+				Runtime: familyToString(fam),
+				Model:   a.Model,
+				Effort:  a.Effort,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(out)
+	})
+}
+
+// RuntimeCardStore is the subset of trackerstore.Store the runtime PATCH
+// handler needs. StoreLister-backed stores satisfy it via the shared daemon
+// handle; tests may substitute a fake.
+type RuntimeCardStore interface {
+	UpdateCard(ctx context.Context, id string, in bdd.UpdateCard) (*bdd.Card, error)
+}
+
+// IssueRuntimeStore is everything PATCH /api/issue/{id} needs: card reads
+// for validation and the refreshed response (IssueShower), plus the one
+// label mutation (RuntimeCardStore). *StoreLister over a trackerstore.Store
+// implements it.
+type IssueRuntimeStore interface {
+	IssueShower
+	RuntimeCardStore
+}
+
+// IssueRuntimeHandler returns an http.Handler for PATCH /api/issue/{id} with
+// body {"runtime": "<agent-name>"}: it replaces the card's runtime: label
+// and nothing else. Changing the runtime affects only the NEXT run of the
+// card — nothing here kills, restarts, or signals any agent — and it never
+// touches model:/effort: (the daemon rewrites those at the next spawn) or
+// any other card field.
+//
+// Responses: 200 with the refreshed IssueDetail; 400 for a malformed body or
+// an unknown/missing runtime; 404 for an unknown card; 409 for a
+// done-category card or a review card. Every rejection leaves the card
+// completely unmodified.
+func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+
+		var body struct {
+			Runtime string `json:"runtime"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, errors.New("invalid JSON body"))
+			return
+		}
+		// Validate against the registry: dispatch.agentForRuntime silently
+		// falls back to the registry default for an unknown name, so an
+		// unvalidated typo would look accepted and then run the wrong agent.
+		agent, ok := registry.Get(strings.TrimSpace(body.Runtime))
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, fmt.Errorf("unknown runtime %q", body.Runtime))
+			return
+		}
+
+		card, err := store.Show(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, bdd.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, err)
+				return
+			}
+			logger.Warn("api.issue.runtime.show_error", "id", id, "err", err)
+			writeJSONError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if bdd.BuiltinStatusCategories[bdd.Status(card.Status)] == bdd.StatusCategoryDone {
+			writeJSONError(w, http.StatusConflict, errors.New("card is closed; its runtime cannot be changed"))
+			return
+		}
+		// After the parent card a review card's runtime is re-derived by the
+		// daemon from its implementation's runtime at dispatch, so a manual
+		// edit would be silently overwritten. Refuse instead of lying.
+		if dispatch.IsReviewCard(card.Labels) {
+			writeJSONError(w, http.StatusConflict, errors.New("review card runtime is daemon-owned; change the implementation card instead"))
+			return
+		}
+
+		stale, canonical := normalizeRuntimeLabels(card.Labels, agent.Name)
+		in := bdd.UpdateCard{RemoveLabels: stale}
+		// Only add the new label when no existing runtime:* label already
+		// carries the wanted value: bdd applies a single UpdateCard's
+		// additions before its removals, so removing a same-value label the
+		// addition just re-ensured would leave the card with no runtime
+		// label at all.
+		if !canonical {
+			in.AddLabels = []string{"runtime:" + agent.Name}
+		}
+		if _, err := store.UpdateCard(r.Context(), id, in); err != nil {
+			logger.Warn("api.issue.runtime.update_error", "id", id, "err", err)
+			writeJSONError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		refreshed, err := store.Show(r.Context(), id)
+		if err != nil {
+			logger.Warn("api.issue.runtime.refresh_error", "id", id, "err", err)
+			writeJSONError(w, http.StatusInternalServerError, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(buildIssueDetail(r.Context(), store, refreshed, logger))
+	})
+}
+
+// normalizeRuntimeLabels computes the removals needed to leave the card with
+// exactly one runtime:* label carrying the value want (the normalized agent
+// name), mirroring dispatch.setLabelValue. The FIRST runtime:* label whose
+// normalized value equals want is kept as the canonical one; every other
+// runtime:* label — a different value or a duplicate of the same value, e.g.
+// [runtime:claude, Runtime:CLAUDE] — is returned in stale, as its exact
+// stored form: bdd stores labels verbatim and removes them by exact match,
+// so a stored ' runtime:old ' must be passed back verbatim or it would be
+// recognized as stale yet survive removal. The second return reports whether
+// a canonical label was found: when it is false the caller must add
+// runtime:<agent.Name> (the adds of one UpdateCard run before its removes,
+// which is safe here because no stale label can equal that added form — they
+// all normalize to a different value).
+func normalizeRuntimeLabels(labels []string, want string) (stale []string, canonical bool) {
+	want = strings.ToLower(strings.TrimSpace(want))
+	for _, l := range labels {
+		folded := strings.ToLower(strings.TrimSpace(l))
+		if !strings.HasPrefix(folded, "runtime:") {
+			continue
+		}
+		v := strings.TrimSpace(strings.TrimPrefix(folded, "runtime:"))
+		if !canonical && v == want {
+			canonical = true
+			continue
+		}
+		stale = append(stale, l)
+	}
+	return stale, canonical
+}

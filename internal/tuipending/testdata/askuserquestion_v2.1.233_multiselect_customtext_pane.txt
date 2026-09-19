@@ -1,0 +1,17 @@
+  ⏺ I'll ask which colors you like before proceeding.
+
+  ⏺ AskUserQuestion(Which colors do you like?)
+  ⎿  Waiting…
+
+←  ☐ Colors  ✔ Submit  →
+
+  Which colors do you like?
+
+  1. [x] Red
+  2. [ ] Green
+  3. [ ] Blue
+❯ 4. [✔] Purple
+────────────────────────────────────
+  5. Chat about this
+
+  Enter to select · Tab/Arrow keys to navigate · Esc to cancel
