@@ -521,6 +521,42 @@ func TestCreateKindRoundTrip(t *testing.T) {
 	}
 }
 
+// TestCreateKindRejectsInvalidKind verifies that CreateKind refuses any kind
+// other than the two valid values (including the empty string and
+// case/space variants), returns an error matching ErrInvalidKind, and leaves
+// no session row behind.
+func TestCreateKindRejectsInvalidKind(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	for _, kind := range []string{"agent", "", "BUG_REPORT", "Bug_Report", "director ", "bug-report"} {
+		sess, err := s.CreateKind(ctx, kind, "claude-director", false, "", "")
+		if !errors.Is(err, directorsess.ErrInvalidKind) {
+			t.Errorf("CreateKind(%q) error = %v, want ErrInvalidKind", kind, err)
+		}
+		if sess.ID != "" {
+			t.Errorf("CreateKind(%q) returned session %q, want zero Session", kind, sess.ID)
+		}
+	}
+
+	list, err := s.List(ctx, true)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 0 {
+		t.Errorf("List after rejected CreateKind calls = %d rows, want 0", len(list))
+	}
+
+	// The valid kinds still create rows after the rejections.
+	valid, err := s.CreateKind(ctx, directorsess.KindBugReport, "claude-director", false, "", "")
+	if err != nil {
+		t.Fatalf("CreateKind(bug_report) after rejections: %v", err)
+	}
+	if valid.Kind != directorsess.KindBugReport {
+		t.Errorf("CreateKind(bug_report) returned Kind = %q, want bug_report", valid.Kind)
+	}
+}
+
 // TestOpenMigratesLegacyDBWithoutKindColumn hand-builds a database with the
 // pre-kind sessions schema (the state every directorsess DB was in before
 // bug-report sessions existed), points Open at it, and verifies the migration

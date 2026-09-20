@@ -20,6 +20,10 @@ import (
 // ErrSessionNotFound is returned by Get when no session matches the given id.
 var ErrSessionNotFound = errors.New("directorsess: session not found")
 
+// ErrInvalidKind is returned by CreateKind when kind is not one of the two
+// valid session kinds (KindDirector or KindBugReport). Nothing is persisted.
+var ErrInvalidKind = errors.New("directorsess: invalid session kind")
+
 // Session kinds. A session's kind selects which kickoff prompt the create
 // handler renders; persistence, renaming, ending and the conversation viewer
 // are shared across kinds. Only these two values are valid.
@@ -188,11 +192,19 @@ func (s *Store) Create(ctx context.Context, agentName string, planMode bool, lab
 	return s.CreateKind(ctx, KindDirector, agentName, planMode, label, tmuxWindow)
 }
 
-// CreateKind inserts a new session of the given kind (KindDirector or
-// KindBugReport). Otherwise identical to Create: label defaults to
+// CreateKind inserts a new session of the given kind. Only KindDirector and
+// KindBugReport are valid; any other value — including the empty string —
+// returns an error wrapping ErrInvalidKind and leaves no session row.
+// Otherwise identical to Create: label defaults to
 // "Director · <12-hour time>" when empty, status is "active", and
 // StartedAt == LastActivityAt == now.
 func (s *Store) CreateKind(ctx context.Context, kind string, agentName string, planMode bool, label string, tmuxWindow string) (Session, error) {
+	switch kind {
+	case KindDirector, KindBugReport:
+	default:
+		return Session{}, fmt.Errorf("directorsess: create: %w %q (want %q or %q)",
+			ErrInvalidKind, kind, KindDirector, KindBugReport)
+	}
 	now := time.Now()
 	if label == "" {
 		label = DefaultLabel(now)
