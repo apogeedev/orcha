@@ -12,6 +12,48 @@ const USAGE_REFRESH_MS = 120000;
 const EMPTY_ISSUES = { ready: [], inProgress: [], inReview: [], done: [] };
 const EMPTY_STATS  = { ready: 0, inFlight: 0, maxActive: 0, completed: 0, paused: false, active: 0 };
 
+// ─── URL ↔ view state ─────────────────────────────────────────────────────────
+// The dashboard encodes its top-level view in the URL path (History API only,
+// never a page load):
+//   nav "status"          -> /            (or /status/card/<cardId> with the card modal open)
+//   nav "director"        -> /director/new
+//   nav "director:<id>"   -> /director/<id>
+//   nav "agent:<id>"      -> /agent/<id>  (live agent conversation)
+//   nav "archived:<id>"   -> /agent/<id>  (archived conversation, same URL as live)
+// Ids are percent-encoded because agent ids may contain colons ("session:0").
+
+function decodeId(id) {
+  try { return decodeURIComponent(id); } catch (_) { return id; }
+}
+
+function stateToURL(nav, selectedCardId) {
+  if (nav === 'status') {
+    return selectedCardId ? '/status/card/' + encodeURIComponent(selectedCardId) : '/';
+  }
+  if (nav === 'director') return '/director/new';
+  if (nav.startsWith('director:')) return '/director/' + encodeURIComponent(nav.slice('director:'.length));
+  if (nav.startsWith('agent?:')) return '/agent/' + encodeURIComponent(nav.slice('agent?:'.length));
+  if (nav.startsWith('agent:')) return '/agent/' + encodeURIComponent(nav.slice('agent:'.length));
+  if (nav.startsWith('archived:')) return '/agent/' + encodeURIComponent(nav.slice('archived:'.length));
+  return '/';
+}
+
+// urlToState maps a pathname back to view state. /agent/<id> is deliberately
+// unresolved ("agent?:<id>"): on a cold load the /api/agents feed is still
+// empty, so App resolves the form to "agent:<id>" or "archived:<id>" once the
+// feed has loaded. Both resolved forms map back to /agent/<id>, so the URL
+// does not churn while resolving.
+function urlToState(pathname) {
+  let m = pathname.match(/^\/status\/card\/(.+)$/);
+  if (m) return { nav: 'status', cardId: decodeId(m[1]) };
+  if (pathname === '/director/new') return { nav: 'director', cardId: null };
+  m = pathname.match(/^\/director\/(.+)$/);
+  if (m) return { nav: 'director:' + decodeId(m[1]), cardId: null };
+  m = pathname.match(/^\/agent\/(.+)$/);
+  if (m) return { nav: 'agent?:' + decodeId(m[1]), cardId: null };
+  return { nav: 'status', cardId: null };
+}
+
 function useIsMobile() {
   const query = '(max-width: 768px)';
   const [isMobile, setIsMobile] = React.useState(() => window.matchMedia(query).matches);
@@ -269,8 +311,9 @@ function MobileStepCard({ stepId, dot, name, sub, count, muted, chevron, onHeadC
 
 // ─── Status View ──────────────────────────────────────────────────────────────
 
-function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetRuntime, isMobile, onOpenDrawer }) {
-  const [selectedId, setSelectedId] = React.useState(null);
+// The selected card-modal id is owned by App (it is part of the URL state);
+// StatusView receives it as a controlled prop pair.
+function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetRuntime, isMobile, onOpenDrawer, selectedCardId, onSelectCard }) {
   const [optimisticPaused, setOptimisticPaused] = React.useState(null);
   const [pushState, setPushState] = React.useState('idle');
   const [pushError, setPushError] = React.useState(null);
@@ -412,7 +455,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             stepId="ready" dot="#E07B00" name="Ready" count={issues.ready.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
-                {issues.ready.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={setSelectedId} />)}
+                {issues.ready.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
               </div>
             }
           />
@@ -420,7 +463,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             stepId="inProgress" dot="#2D9B5A" name="In Progress" sub={`/ ${maxActive} max`} count={issues.inProgress.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
-                {issues.inProgress.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={setSelectedId} />)}
+                {issues.inProgress.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
               </div>
             }
           />
@@ -428,7 +471,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             stepId="inReview" dot="#7C5CBF" name="In Review" count={issues.inReview.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
-                {issues.inReview.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={setSelectedId} />)}
+                {issues.inReview.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
               </div>
             }
           />
@@ -440,16 +483,17 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             onHeadClick={() => setDoneExpanded(v => !v)}
             chips={doneExpanded && (
               <div data-testid="mobile-status-done-chips" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
-                {doneSlice.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={setSelectedId} />)}
+                {doneSlice.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
               </div>
             )}
           />
         </div>
 
-        {selectedId && (
+        {selectedCardId && (
           <IssueModal
-            initialId={selectedId}
-            onClose={() => setSelectedId(null)}
+            key={selectedCardId}
+            initialId={selectedCardId}
+            onClose={() => onSelectCard(null)}
             agents={agents}
             onNav={onNav}
             onSelectArchived={onSelectArchived}
@@ -548,16 +592,17 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
       )}
 
       <div style={{ flex: 1, display: 'flex', gap: 10, overflow: 'hidden', minHeight: 0 }}>
-        <KanbanColumn id="ready"      issues={issues.ready}             onCardClick={setSelectedId} />
-        <KanbanColumn id="inProgress" issues={issues.inProgress}        onCardClick={setSelectedId} />
-        <KanbanColumn id="inReview"   issues={issues.inReview}          onCardClick={setSelectedId} />
-        <KanbanColumn id="done"       issues={issues.done.slice(0, 50)} totalCount={stats.completed} onCardClick={setSelectedId} />
+        <KanbanColumn id="ready"      issues={issues.ready}             onCardClick={onSelectCard} />
+        <KanbanColumn id="inProgress" issues={issues.inProgress}        onCardClick={onSelectCard} />
+        <KanbanColumn id="inReview"   issues={issues.inReview}          onCardClick={onSelectCard} />
+        <KanbanColumn id="done"       issues={issues.done.slice(0, 50)} totalCount={stats.completed} onCardClick={onSelectCard} />
       </div>
 
-      {selectedId && (
+      {selectedCardId && (
         <IssueModal
-          initialId={selectedId}
-          onClose={() => setSelectedId(null)}
+          key={selectedCardId}
+          initialId={selectedCardId}
+          onClose={() => onSelectCard(null)}
           agents={agents}
           onNav={onNav}
           onSelectArchived={onSelectArchived}
@@ -3556,7 +3601,12 @@ function usePaneOutput(url, intervalMs) {
 }
 
 function App() {
-  const [nav, setNav] = React.useState('status');
+  // Seed the top-level view from the URL so deep links restore their view.
+  // "agent?:<id>" is an unresolved live/archived agent route; the resolve
+  // effect below turns it into "agent:<id>" or "archived:<id>" once the
+  // agents feed has loaded.
+  const [nav, setNav] = React.useState(() => urlToState(window.location.pathname).nav);
+  const [selectedCardId, setSelectedCardId] = React.useState(() => urlToState(window.location.pathname).cardId);
   const isMobile = useIsMobile();
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const edgeSwipeRef = React.useRef(null);
@@ -3588,6 +3638,61 @@ function App() {
     const defaultConfig = directorConfigs.find(c => c.name === 'claude-director') || directorConfigs[0];
     if (defaultConfig) setDirectorConfigValue(defaultConfig.name);
   }, [directorConfigs, directorConfigValue]);
+
+  // Mount: normalise the initial history entry to the canonical URL for the
+  // seeded view, so an unrecognised path (e.g. a stale link) becomes "/" and
+  // Status renders. Runs before the sync effect below, which then sees
+  // pathname === target and does not push a duplicate entry.
+  React.useEffect(() => {
+    history.replaceState(null, '', stateToURL(nav, selectedCardId));
+    // Intentionally runs once, against the URL-seeded initial state.
+  }, []);
+
+  // State -> URL: push a new history entry whenever the view state changes.
+  // The diff guard prevents duplicate consecutive entries and avoids a
+  // push/popstate feedback loop (popstate sets state that would re-push).
+  React.useEffect(() => {
+    const target = stateToURL(nav, selectedCardId);
+    if (window.location.pathname !== target) {
+      history.pushState(null, '', target);
+    }
+  }, [nav, selectedCardId]);
+
+  // URL -> state: restore the view when the user presses Back or Forward.
+  // /agent/<id> comes back as the unresolved "agent?:<id>" form; the resolve
+  // effect below turns it into the live or archived view once the feed allows.
+  // archivedTab is cleared here and re-set by that resolution, mirroring
+  // handleNav.
+  React.useEffect(() => {
+    function onPopState() {
+      const st = urlToState(window.location.pathname);
+      setArchivedTab(null);
+      setNav(st.nav);
+      setSelectedCardId(st.cardId);
+    }
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // In-app navigation away from Status closes the card modal (it used to be
+  // implicit StatusView state, lost on unmount). Keep that behaviour now that
+  // App owns the id, so returning to Status does not resurrect a stale modal.
+  React.useEffect(() => {
+    if (nav !== 'status') setSelectedCardId(null);
+  }, [nav]);
+
+  // Resolve an unresolved "/agent/<id>" deep link once the agents feed has
+  // loaded: present in the feed -> live agent view, absent -> archived view.
+  React.useEffect(() => {
+    if (!nav.startsWith('agent?:') || !agentsFeed.loaded) return;
+    const id = nav.slice('agent?:'.length);
+    const live = agents.find(a => a.id === id);
+    if (live) {
+      setNav('agent:' + id);
+    } else {
+      onSelectArchived({ id, title: id });
+    }
+  }, [nav, agentsFeed.loaded, agents]);
 
   async function handleFixCard(cardId, agentName) {
     const payload = {
@@ -3711,6 +3816,7 @@ function App() {
     : directorSessionMatch ? (activeDirectorSession ? (activeDirectorSession.label || `Director · ${directorSessionMatch[1]}`) : `Director · ${directorSessionMatch[1]}`)
     : activeAgent ? activeAgent.id
     : (archivedMatch && archivedTab) ? archivedTab.title
+    : nav.startsWith('agent?:') ? nav.slice('agent?:'.length)
     : nav;
 
   return (
@@ -3756,7 +3862,7 @@ function App() {
         </div>
 
         <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
-          {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetRuntime={handleSetRuntime} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} />}
+          {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetRuntime={handleSetRuntime} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
           {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
           {directorSessionMatch   && <DirectorSessionView sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
           {activeAgent             && <AgentView agent={activeAgent} />}
