@@ -348,6 +348,103 @@ func TestDashboardHandler_ServesCSS(t *testing.T) {
 	}
 }
 
+// TestDashboardHandler_ServesSPARoutes guards the deep-link half of the
+// dashboard SPA: the client-side routes must return the app HTML with 200 so
+// URLs like /director/d-abcd can be shared and survive a refresh.
+func TestDashboardHandler_ServesSPARoutes(t *testing.T) {
+	srv := httptest.NewServer(DashboardHandler())
+	defer srv.Close()
+
+	for _, route := range []string{
+		"/",
+		"/status/card/orcha-abc",
+		"/status/card/orcha-abc/",
+		"/director/new",
+		"/director/d-abcd",
+		"/agent/orcha-abc",
+	} {
+		t.Run(route, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + route)
+			if err != nil {
+				t.Fatalf("get %s: %v", route, err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("get %s: status = %d, want 200", route, resp.StatusCode)
+			}
+			if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+				t.Errorf("get %s: content-type = %q, want text/html", route, ct)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("read %s: %v", route, err)
+			}
+			html := string(body)
+			if !strings.Contains(html, `<div id="root">`) {
+				t.Errorf("get %s: body missing root div; got %q", route, truncate(html, 200))
+			}
+			if !strings.Contains(html, `<base href="/">`) {
+				t.Errorf("get %s: index.html missing <base href=\"/\"> — relative assets would 404 under deep links", route)
+			}
+		})
+	}
+}
+
+// TestDashboardHandler_SPARouteDoesNotShadowAssets pins the rule that an
+// asset path nested under an SPA route prefix (e.g. a mistyped relative
+// reference like /director/styles.css) must not serve the actual
+// dashboard/styles.css file. Serving index.html there is acceptable; serving
+// the CSS file is not.
+func TestDashboardHandler_SPARouteDoesNotShadowAssets(t *testing.T) {
+	srv := httptest.NewServer(DashboardHandler())
+	defer srv.Close()
+
+	for _, route := range []string{
+		"/director/styles.css",
+		"/status/card/app.jsx",
+		"/agent/favicon.ico",
+	} {
+		t.Run(route, func(t *testing.T) {
+			resp, err := http.Get(srv.URL + route)
+			if err != nil {
+				t.Fatalf("get %s: %v", route, err)
+			}
+			defer resp.Body.Close()
+			ct := resp.Header.Get("Content-Type")
+			if strings.Contains(ct, "text/css") || strings.Contains(ct, "javascript") || strings.Contains(ct, "image") {
+				t.Errorf("get %s: content-type = %q, want the SPA fallback (text/html), not a real asset", route, ct)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("read %s: %v", route, err)
+			}
+			if !strings.Contains(string(body), `<div id="root">`) {
+				t.Errorf("get %s: body missing root div; got %q", route, truncate(string(body), 200))
+			}
+		})
+	}
+}
+
+// TestDashboardHandler_NestedAssetsStillServe checks that real embedded
+// assets keep winning over the SPA fallback, including files nested in
+// subdirectories of the embed.
+func TestDashboardHandler_NestedAssetsStillServe(t *testing.T) {
+	srv := httptest.NewServer(DashboardHandler())
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/conversation/viewer.css")
+	if err != nil {
+		t.Fatalf("get /conversation/viewer.css: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get /conversation/viewer.css: status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/css") {
+		t.Errorf("get /conversation/viewer.css: content-type = %q, want text/css", ct)
+	}
+}
+
 func TestDashboardHandler_NotFound(t *testing.T) {
 	srv := httptest.NewServer(DashboardHandler())
 	defer srv.Close()
