@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
@@ -626,12 +627,20 @@ func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorse
 
 		// kind selects which kickoff prompt this handler renders. An omitted
 		// kind means the ordinary director kind; when the field is spelled
-		// explicitly it must name a recognized kind, so a literal "" is
-		// rejected instead of silently treated as absent. This must run before
-		// anything is created so a bad kind leaves zero residue.
+		// explicitly it must name a recognized kind, so a literal "" and the
+		// JSON null literal are rejected instead of silently treated as
+		// absent. (json.Unmarshal of null into a string is a no-op, which
+		// would otherwise leave the default director kind in place.) This
+		// must run before anything is created so a bad kind leaves zero
+		// residue.
 		kind := directorsess.KindDirector
 		if len(body.Kind) > 0 {
-			if err := json.Unmarshal(body.Kind, &kind); err != nil {
+			raw := bytes.TrimSpace(body.Kind)
+			if bytes.Equal(raw, []byte("null")) {
+				writeJSONError(w, http.StatusBadRequest, errors.New("kind must be a string"))
+				return
+			}
+			if err := json.Unmarshal(raw, &kind); err != nil {
 				writeJSONError(w, http.StatusBadRequest, errors.New("kind must be a string"))
 				return
 			}

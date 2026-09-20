@@ -5794,12 +5794,19 @@ func TestDirectorCreate_UnknownKindRejected(t *testing.T) {
 			t.Errorf("kind %q: status = %d, want 400; body=%v", kind, code, resp)
 		}
 	}
-	// A wrong-typed kind (e.g. a number) is also a 400; JSON null is left
-	// alone by encoding/json and counts as omitted (kind director).
+	// A wrong-typed kind (e.g. a number) is also a 400. JSON null is
+	// present-but-valueless: json.Unmarshal of null into a string is a no-op,
+	// so without an explicit check it would leave the default director kind
+	// in place and count as omitted. It is an explicitly supplied value and
+	// must be rejected like any other unrecognized kind.
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hi","kind":5}`
 	code, _ := postDirectorSession(t, mux, body)
 	if code != http.StatusBadRequest {
 		t.Errorf("kind 5: status = %d, want 400", code)
+	}
+	code, _ = postDirectorSession(t, mux, `{"agent_name":"claude","plan_mode":false,"prompt":"hi","kind":null}`)
+	if code != http.StatusBadRequest {
+		t.Errorf("kind null: status = %d, want 400", code)
 	}
 
 	if rt.spawnCalled {
