@@ -92,3 +92,33 @@ body {
 .ansi-pane.light .ansi-bright-cyan-fg { color: #008A9A; }
 .ansi-pane.light .ansi-bright-white,
 .ansi-pane.light .ansi-bright-white-fg { color: #111111; }
+
+/* ── Markdown scope bridge (card modal description / escalation) ── */
+
+/* .md-scope re-defines the --cv-* custom properties consumed by .cv-md
+ * (conversation/viewer.css) and the Prism token rules, mapped onto the
+ * dashboard theme tokens. theme.css tokens already flip under
+ * [data-theme="dark"], so markdown inside the modal follows the dashboard
+ * theme with no extra dark-mode block. It is NOT .cv-shell, which carries
+ * its own flex/padding layout. */
+.md-scope {
+  --cv-text-primary:   var(--fg);
+  --cv-text-secondary: var(--fg-soft);
+  --cv-text-dim:       var(--fg-faint);
+  --cv-border:         var(--rule);
+  --cv-border-strong:  var(--rule-strong);
+  --cv-bg-card:        var(--bg-card);
+  --cv-bg-panel:       var(--bg-panel);
+  --cv-code-bg:        var(--bg-panel);
+  --cv-accent:         var(--accent);
+  --cv-accent-success: var(--ok);
+  --cv-accent-fail:    var(--bad);
+  --cv-accent-shell:   var(--warn);
+  --cv-accent-path:    var(--accent);
+  --cv-accent-magenta: var(--warn);
+  --cv-font-ui:   inherit;
+  --cv-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Pin the markdown to the modal body type scale (12px / 1.5). */
+.md-scope .cv-md { font-size: 12px; line-height: 1.5; }

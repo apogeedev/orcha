@@ -1124,8 +1124,10 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
                     padding: '8px 12px',
                     background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
                     borderRadius: 4, color: 'var(--bad)',
-                    whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.5,
-                  }}>{data.escalationReason}</div>
+                    fontSize: 12, lineHeight: 1.5,
+                  }}>
+                    <div className="md-scope"><MarkdownContent source={data.escalationReason} /></div>
+                  </div>
                 </div>
               )}
               {data.owner && (
@@ -1197,8 +1199,10 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
                 fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em',
                 textTransform: 'uppercase', marginBottom: 6,
               }}>Description</div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.5, color: 'var(--fg)' }}>
-                {data.description ? data.description : <span style={{ color: 'var(--fg-faint)' }}>(no description)</span>}
+              <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--fg)' }}>
+                {data.description
+                  ? <div className="md-scope"><MarkdownContent source={data.description} /></div>
+                  : <span style={{ color: 'var(--fg-faint)' }}>(no description)</span>}
               </div>
             </React.Fragment>
           )}

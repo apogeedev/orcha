@@ -781,28 +781,45 @@
 
 /* ── Prism token colours (minimal, light-and-dark compatible) ────── */
 
+/* The same token table also serves the card modal (.md-scope), which
+ * re-defines the --cv-* variables without adopting .cv-shell's layout. */
 .cv-shell .token.comment,
+.md-scope .token.comment,
 .cv-shell .token.prolog,
+.md-scope .token.prolog,
 .cv-shell .token.doctype,
-.cv-shell .token.cdata {
+.md-scope .token.doctype,
+.cv-shell .token.cdata,
+.md-scope .token.cdata {
   color: var(--cv-text-dim);
   font-style: italic;
 }
-.cv-shell .token.punctuation { color: var(--cv-text-secondary); }
-.cv-shell .token.property, .cv-shell .token.tag,
-.cv-shell .token.boolean, .cv-shell .token.number,
-.cv-shell .token.constant, .cv-shell .token.symbol,
-.cv-shell .token.deleted { color: var(--cv-accent-fail); }
-.cv-shell .token.selector, .cv-shell .token.attr-name,
-.cv-shell .token.string, .cv-shell .token.char,
-.cv-shell .token.builtin, .cv-shell .token.inserted { color: var(--cv-accent-success); }
-.cv-shell .token.operator, .cv-shell .token.entity,
-.cv-shell .token.url { color: var(--cv-accent-shell); }
-.cv-shell .token.atrule, .cv-shell .token.attr-value,
-.cv-shell .token.keyword { color: var(--cv-accent-magenta); }
-.cv-shell .token.function, .cv-shell .token.class-name { color: var(--cv-accent-path); }
-.cv-shell .token.regex, .cv-shell .token.important,
-.cv-shell .token.variable { color: var(--cv-accent-shell); }
+.cv-shell .token.punctuation,
+.md-scope .token.punctuation { color: var(--cv-text-secondary); }
+.cv-shell .token.property, .md-scope .token.property,
+.cv-shell .token.tag, .md-scope .token.tag,
+.cv-shell .token.boolean, .md-scope .token.boolean,
+.cv-shell .token.number, .md-scope .token.number,
+.cv-shell .token.constant, .md-scope .token.constant,
+.cv-shell .token.symbol, .md-scope .token.symbol,
+.cv-shell .token.deleted, .md-scope .token.deleted { color: var(--cv-accent-fail); }
+.cv-shell .token.selector, .md-scope .token.selector,
+.cv-shell .token.attr-name, .md-scope .token.attr-name,
+.cv-shell .token.string, .md-scope .token.string,
+.cv-shell .token.char, .md-scope .token.char,
+.cv-shell .token.builtin, .md-scope .token.builtin,
+.cv-shell .token.inserted, .md-scope .token.inserted { color: var(--cv-accent-success); }
+.cv-shell .token.operator, .md-scope .token.operator,
+.cv-shell .token.entity, .md-scope .token.entity,
+.cv-shell .token.url, .md-scope .token.url { color: var(--cv-accent-shell); }
+.cv-shell .token.atrule, .md-scope .token.atrule,
+.cv-shell .token.attr-value, .md-scope .token.attr-value,
+.cv-shell .token.keyword, .md-scope .token.keyword { color: var(--cv-accent-magenta); }
+.cv-shell .token.function, .md-scope .token.function,
+.cv-shell .token.class-name, .md-scope .token.class-name { color: var(--cv-accent-path); }
+.cv-shell .token.regex, .md-scope .token.regex,
+.cv-shell .token.important, .md-scope .token.important,
+.cv-shell .token.variable, .md-scope .token.variable { color: var(--cv-accent-shell); }
 
 /* ── Jump-to-latest button ──────────────────────────────────────── */
 
