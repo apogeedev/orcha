@@ -2,6 +2,7 @@
  * AgentPane — tmux-style window housing the inline conversation viewer.
  * The reasoning toggle lives in the titlebar; InlineConversationViewer
  * (loaded from conversation/viewer.js) owns all message rendering.
+ * All colors come from theme.css tokens, so the pane follows data-theme.
  */
 
 const REASONING_KEY = 'orcha:viewer:showReasoning'
@@ -28,46 +29,35 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
     })
   }
 
-  // Light tinted: cool slate terminal feel (iTerm2/Alacritty-inspired)
-  const tint = {
-    bg:        '#EEF1F5',
-    titlebar:  '#E2E8F0',
-    border:    '#B8C4D4',
-    borderBot: '#C8D4E4',
-    labelColor:'#7A8A9C',
-    sepColor:  '#A0B0C4',
-    textSec:   '#5A6878',
-  }
-
   const showViewer = !!cardId
 
   return (
     <div className={`ansi-pane ${dark ? 'dark' : 'light'}`} data-readonly={String(readOnly)} style={{
-      background: dark ? '#272822' : tint.bg,
-      border: `1px solid ${dark ? '#3E3D32' : tint.border}`,
+      background: 'var(--bg-panel-2)',
+      border: '1px solid var(--rule)',
       borderRadius: 4,
       overflow: 'hidden',
       display: 'flex', flexDirection: 'column',
       height: '100%',
       minHeight: 0,
       fontFamily: 'JetBrains Mono, monospace',
-      boxShadow: dark ? '0 1px 3px rgba(39,40,34,0.08)' : `0 1px 4px rgba(10,100,130,0.10)`,
+      boxShadow: 'var(--shadow-sm)',
     }}>
       {/* Titlebar */}
       <div style={{
-        background: dark ? '#3E3D32' : tint.titlebar,
-        borderBottom: `1px solid ${dark ? '#1a1a14' : tint.borderBot}`,
+        background: 'var(--bg-chrome)',
+        borderBottom: '1px solid var(--rule)',
         padding: '5px 10px',
         display: 'flex', alignItems: 'center', gap: 8,
         flexShrink: 0,
       }}>
-        <span style={{ fontSize: 10, color: dark ? '#75715E' : tint.labelColor }}>tmux</span>
-        <span style={{ fontSize: 10, color: dark ? '#555' : tint.sepColor }}>›</span>
-        <span style={{ fontSize: 10, color: dark ? '#A6A198' : tint.textSec }}>{win || 'orcha:0'}</span>
+        <span style={{ fontSize: 10, color: 'var(--fg-soft)' }}>tmux</span>
+        <span style={{ fontSize: 10, color: 'var(--fg-faint)' }}>›</span>
+        <span style={{ fontSize: 10, color: 'var(--fg-mid)' }}>{win || 'orcha:0'}</span>
         {issue && (
           <>
-            <span style={{ fontSize: 10, color: dark ? '#555' : tint.sepColor }}>·</span>
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: dark ? '#A6E22E' : '#0A7FA3', fontWeight: 500 }}>{issue.id}</span>
+            <span style={{ fontSize: 10, color: 'var(--fg-faint)' }}>·</span>
+            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--accent)', fontWeight: 500 }}>{issue.id}</span>
             <StatusBadge status={issue.status} />
           </>
         )}
@@ -77,7 +67,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
             display: 'inline-flex', alignItems: 'center', gap: 5,
             fontFamily: 'IBM Plex Sans, sans-serif',
             fontSize: 10,
-            color: dark ? '#A6A198' : tint.textSec,
+            color: 'var(--fg-mid)',
             cursor: 'pointer',
             userSelect: 'none',
           }}>
@@ -86,7 +76,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
               checked={showReasoning}
               onChange={toggleReasoning}
               data-testid="show-reasoning-checkbox"
-              style={{ accentColor: dark ? '#A6E22E' : '#0A7FA3' }}
+              style={{ accentColor: 'var(--accent)' }}
             />
             show reasoning
           </label>
@@ -110,7 +100,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
           <div style={{
             fontFamily: 'JetBrains Mono, monospace',
             fontSize: 12,
-            color: dark ? '#555' : tint.labelColor,
+            color: 'var(--fg-soft)',
             fontStyle: 'italic',
             padding: '8px 4px',
           }}>

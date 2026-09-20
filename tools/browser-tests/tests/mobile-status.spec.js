@@ -107,7 +107,7 @@ test('human issues render pink chip treatment and review rounds appear inline', 
 
   const humanChip = page.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-review-1"]');
   await expect(humanChip).toBeVisible();
-  await expect(humanChip).toHaveCSS('background-color', 'rgb(254, 232, 241)');
+  await expect(humanChip).toHaveCSS('background-color', 'rgb(253, 184, 212)');
 
   const roundChip = page.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-inprog-1"]');
   await expect(roundChip).toContainText('round 2');

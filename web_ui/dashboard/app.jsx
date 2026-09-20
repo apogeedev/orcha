@@ -12,6 +12,25 @@ const USAGE_REFRESH_MS = 120000;
 const EMPTY_ISSUES = { ready: [], inProgress: [], inReview: [], done: [] };
 const EMPTY_STATS  = { ready: 0, inFlight: 0, maxActive: 0, completed: 0, paused: false, active: 0 };
 
+// ─── Theme ────────────────────────────────────────────────────────────────────
+// "light"/"dark" set data-theme on <html> so theme.css overrides apply; any
+// other value (or a missing key) stays unset and the beige :root defaults
+// render. Read once at load, before the first render — children read the
+// active theme through the document element rather than a literal.
+const THEME_KEY = 'orcha:theme';
+
+(function applyStoredTheme() {
+  let theme = '';
+  try { theme = localStorage.getItem(THEME_KEY) || ''; } catch {}
+  if (theme === 'light' || theme === 'dark') {
+    document.documentElement.dataset.theme = theme;
+  }
+})();
+
+function themeIsDark() {
+  return document.documentElement.dataset.theme === 'dark';
+}
+
 // ─── URL ↔ view state ─────────────────────────────────────────────────────────
 // The dashboard encodes its top-level view in the URL path (History API only,
 // never a page load):
@@ -69,7 +88,7 @@ function useIsMobile() {
 
 function MobileHamburger({ onClick }) {
   return <button data-testid="mobile-nav-toggle" onClick={onClick} aria-label="Open navigation" style={{ width: 44, height: 44, border: 'none', borderRadius: 8, background: 'transparent', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}>
-    <span style={{ width: 16, display: 'flex', flexDirection: 'column', gap: 4 }}><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /></span>
+    <span style={{ width: 16, display: 'flex', flexDirection: 'column', gap: 4 }}><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /></span>
   </button>;
 }
 
@@ -90,10 +109,10 @@ function withReviewRounds(agents, issues) {
 // ─── Push Pill ────────────────────────────────────────────────────────────────
 
 const PILL_THEME = {
-  idle:    { bg:'oklch(55% 0.18 268)', bgHover:'oklch(50% 0.18 268)', fg:'#FFFFFF', label:'Push' },
-  pushing: { bg:'oklch(53% 0.13 268)', bgHover:'oklch(53% 0.13 268)', fg:'#EDEAFB', label:'Pushing' },
-  success: { bg:'#2D9B5A',             bgHover:'#2D9B5A',             fg:'#FFFFFF', label:'Pushed' },
-  error:   { bg:'oklch(57% 0.20 22)',  bgHover:'oklch(57% 0.20 22)',  fg:'#FFFFFF', label:'Failed' },
+  idle:    { bg:'var(--accent)', bgHover:'var(--accent)', fg:'var(--fg-on-fill)', label:'Push' },
+  pushing: { bg:'var(--accent)', bgHover:'var(--accent)', fg:'var(--fg-on-fill)', label:'Pushing' },
+  success: { bg:'var(--ok)',             bgHover:'var(--ok)',             fg:'var(--fg-on-fill)', label:'Pushed' },
+  error:   { bg:'var(--bad)',  bgHover:'var(--bad)',  fg:'var(--fg-on-fill)', label:'Failed' },
 };
 
 function PushArrow({ color }) {
@@ -179,8 +198,8 @@ function KanbanCard({ issue, col, onCardClick }) {
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{
-        background: issue.human ? '#FEE8F1' : '#FFFFFF',
-        border: issue.human ? '1px solid #FDB8D4' : '1px solid #E4E2DA',
+        background: issue.human ? 'var(--bad-bg)' : 'var(--bg-card)',
+        border: issue.human ? '1px solid var(--bad-bd)' : '1px solid var(--rule)',
         borderRadius: 4,
         padding: '8px 10px',
         marginBottom: 6,
@@ -194,12 +213,12 @@ function KanbanCard({ issue, col, onCardClick }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
         <IssueId id={issue.id} active={!isDone} />
         {issue.round && (
-          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, color: '#7C5CBF', background: '#F0EBFF', border: '1px solid #C4B0EE', borderRadius: 9999, padding: '1px 5px' }}>
+          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)', border: '1px solid var(--review-bd)', borderRadius: 9999, padding: '1px 5px' }}>
             round {issue.round}
           </span>
         )}
       </div>
-      <div style={{ fontSize: 12, color: isDone ? '#B0ADA3' : '#272822', marginBottom: 6, lineHeight: 1.4, textWrap: 'pretty' }}>
+      <div style={{ fontSize: 12, color: isDone ? 'var(--fg-faint)' : 'var(--fg)', marginBottom: 6, lineHeight: 1.4, textWrap: 'pretty' }}>
         {issue.title}
       </div>
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -216,10 +235,10 @@ function KanbanCard({ issue, col, onCardClick }) {
 // ─── Kanban Column ────────────────────────────────────────────────────────────
 
 const COL_META = {
-  ready:      { label: 'Ready',       dot: '#E07B00', bg: '#F2F1EB', border: '#E4E2DA' },
-  inProgress: { label: 'In Progress', dot: '#2D9B5A', bg: '#F2F1EB', border: '#E4E2DA' },
-  inReview:   { label: 'In Review',   dot: '#7C5CBF', bg: '#F2F1EB', border: '#E4E2DA' },
-  done:       { label: 'Done',        dot: '#B0ADA3', bg: '#F2F1EB', border: '#E4E2DA' },
+  ready:      { label: 'Ready',       dot: 'var(--warn)', bg: 'var(--bg-panel)', border: 'var(--rule)' },
+  inProgress: { label: 'In Progress', dot: 'var(--ok)', bg: 'var(--bg-panel)', border: 'var(--rule)' },
+  inReview:   { label: 'In Review',   dot: 'var(--review)', bg: 'var(--bg-panel)', border: 'var(--rule)' },
+  done:       { label: 'Done',        dot: 'var(--fg-faint)', bg: 'var(--bg-panel)', border: 'var(--rule)' },
 };
 
 function KanbanColumn({ id, issues, totalCount, onCardClick }) {
@@ -228,11 +247,11 @@ function KanbanColumn({ id, issues, totalCount, onCardClick }) {
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px 8px' }}>
         <span style={{ width: 7, height: 7, borderRadius: '50%', background: meta.dot, flexShrink: 0 }} />
-        <span style={{ fontSize: 11, fontWeight: 500, color: '#75715E', letterSpacing: '0.04em' }}>{meta.label}</span>
+        <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--fg-soft)', letterSpacing: '0.04em' }}>{meta.label}</span>
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
-          color: '#B0ADA3', background: '#F2F1EB',
-          border: '1px solid #E4E2DA', borderRadius: 9999,
+          color: 'var(--fg-faint)', background: 'var(--bg-panel)',
+          border: '1px solid var(--rule)', borderRadius: 9999,
           padding: '0 5px', lineHeight: 1.6,
         }}>{totalCount != null && totalCount >= 50 ? '50+' : issues.length}</span>
       </div>
@@ -245,7 +264,7 @@ function KanbanColumn({ id, issues, totalCount, onCardClick }) {
         padding: '6px 6px 2px',
       }}>
         {issues.length === 0 ? (
-          <div style={{ fontSize: 11, color: '#CDC9BC', textAlign: 'center', padding: '20px 0', fontFamily: 'JetBrains Mono, monospace' }}>empty</div>
+          <div style={{ fontSize: 11, color: 'var(--fg-ghost)', textAlign: 'center', padding: '20px 0', fontFamily: 'JetBrains Mono, monospace' }}>empty</div>
         ) : (
           issues.map(issue => <KanbanCard key={issue.id} issue={issue} col={id} onCardClick={onCardClick} />)
         )}
@@ -266,17 +285,17 @@ function MobileStatusChip({ issue, onClick }) {
       style={{
         display: 'inline-flex', alignItems: 'center', gap: 6,
         fontFamily: 'JetBrains Mono, monospace', fontSize: 12,
-        color: issue.human ? '#B5004F' : 'oklch(40% 0.20 268)',
-        background: issue.human ? '#FEE8F1' : '#FAFAF8',
-        border: `1px solid ${issue.human ? '#FDB8D4' : '#E4E2DA'}`,
+        color: issue.human ? 'var(--bad)' : 'var(--accent)',
+        background: issue.human ? 'var(--bad-bg)' : 'var(--bg)',
+        border: `1px solid ${issue.human ? 'var(--bad-bd)' : 'var(--rule)'}`,
         borderRadius: 7, minHeight: 44, padding: '8px 11px',
         cursor: 'pointer', appearance: 'none', WebkitAppearance: 'none',
       }}>
       {issue.id}
       {issue.round > 0 && (
         <span style={{
-          fontSize: 9, color: '#7C5CBF', background: '#F0EBFF',
-          border: '1px solid #C4B0EE', borderRadius: 9999, padding: '1px 6px',
+          fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)',
+          border: '1px solid var(--review-bd)', borderRadius: 9999, padding: '1px 6px',
         }}>round {issue.round}</span>
       )}
     </button>
@@ -286,8 +305,8 @@ function MobileStatusChip({ issue, onClick }) {
 function MobileStepCard({ stepId, dot, name, sub, count, muted, chevron, onHeadClick, chips }) {
   return (
     <div data-testid="mobile-status-step" data-step={stepId} style={{
-      background: muted ? '#F2F1EB' : '#FFFFFF',
-      border: '1px solid #E4E2DA', borderRadius: 10, overflow: 'hidden',
+      background: muted ? 'var(--bg-panel)' : 'var(--bg-card)',
+      border: '1px solid var(--rule)', borderRadius: 10, overflow: 'hidden',
     }}>
       <div
         onClick={onHeadClick}
@@ -296,13 +315,13 @@ function MobileStepCard({ stepId, dot, name, sub, count, muted, chevron, onHeadC
           padding: '10px 14px', cursor: onHeadClick ? 'pointer' : 'default',
         }}>
         <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0 }} />
-        <span style={{ fontSize: 14, fontWeight: 600, color: muted ? '#75715E' : '#272822' }}>{name}</span>
-        {sub && <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B0ADA3' }}>{sub}</span>}
+        <span style={{ fontSize: 14, fontWeight: 600, color: muted ? 'var(--fg-soft)' : 'var(--fg)' }}>{name}</span>
+        {sub && <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-faint)' }}>{sub}</span>}
         <span style={{
           marginLeft: 'auto', fontFamily: 'JetBrains Mono, monospace', fontSize: 24,
-          fontWeight: 500, lineHeight: 1, color: muted ? '#75715E' : dot,
+          fontWeight: 500, lineHeight: 1, color: muted ? 'var(--fg-soft)' : dot,
         }}>{count}</span>
-        {chevron && <span style={{ fontSize: 12, color: '#B0ADA3', marginLeft: 8 }}>{chevron}</span>}
+        {chevron && <span style={{ fontSize: 12, color: 'var(--fg-faint)', marginLeft: 8 }}>{chevron}</span>}
       </div>
       {chips}
     </div>
@@ -373,9 +392,9 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
   React.useEffect(() => () => pushTimers.current.forEach(clearTimeout), []);
 
   const Stat = ({ label, value, color }) => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '10px 20px', borderRight: '1px solid #E4E2DA' }}>
-      <span style={{ fontSize: 10, color: '#B0ADA3', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{label}</span>
-      <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 22, fontWeight: 500, color: color || '#272822', lineHeight: 1 }}>{value}</span>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: '10px 20px', borderRight: '1px solid var(--rule)' }}>
+      <span style={{ fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{label}</span>
+      <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 22, fontWeight: 500, color: color || 'var(--fg)', lineHeight: 1 }}>{value}</span>
     </div>
   );
 
@@ -383,10 +402,10 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
     const doneSlice = issues.done.slice(0, 50);
     const lastDoneId = doneSlice[0] && doneSlice[0].id;
     const doneDisplayCount = doneCount >= 50 ? '50+' : doneCount;
-    const liveDotColor = error ? '#F92672'
-      : (effectivePaused && activeCount === 0) ? '#F92672'
-      : (effectivePaused && activeCount > 0) ? '#E0B400'
-      : '#2D9B5A';
+    const liveDotColor = error ? 'var(--bad)'
+      : (effectivePaused && activeCount === 0) ? 'var(--bad)'
+      : (effectivePaused && activeCount > 0) ? 'var(--warn)'
+      : 'var(--ok)';
     const liveDotAnim = error ? 'none'
       : (effectivePaused && activeCount > 0) ? 'blink 1.5s infinite'
       : effectivePaused ? 'none'
@@ -399,20 +418,20 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
 
     return (
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <div style={{ flexShrink: 0, padding: 'calc(env(safe-area-inset-top, 0px) + 6px) 14px 0', background: '#FAFAF8' }}>
+        <div style={{ flexShrink: 0, padding: 'calc(env(safe-area-inset-top, 0px) + 6px) 14px 0', background: 'var(--bg)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, height: 48 }}>
             <MobileHamburger onClick={onOpenDrawer} />
             <span style={{ fontSize: 15, fontWeight: 600 }}>Status</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: liveDotColor, animation: liveDotAnim }} />
-              <span data-testid="mobile-status-live-label" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#B0ADA3' }}>{liveLabel}</span>
+              <span data-testid="mobile-status-live-label" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-faint)' }}>{liveLabel}</span>
             </span>
             {!error && !loading && (
               <button
                 onClick={togglePause}
                 title={effectivePaused ? 'Resume daemon' : 'Pause daemon'}
                 aria-label={effectivePaused ? 'Resume daemon' : 'Pause daemon'}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px', lineHeight: 1, fontSize: 15, color: '#B0ADA3' }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 4px', lineHeight: 1, fontSize: 15, color: 'var(--fg-faint)' }}
               >{effectivePaused ? '▶' : '‖'}</button>
             )}
             <PushPill state={pushState} onClick={handlePush} compact />
@@ -422,8 +441,8 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
         {error && (
           <div style={{
             margin: '8px 14px 0', padding: '8px 12px',
-            background: '#FEE8F1', border: '1px solid #FDB8D4',
-            borderRadius: 4, color: '#B5004F',
+            background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+            borderRadius: 4, color: 'var(--bad)',
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
           }}>
             error: {error}
@@ -433,8 +452,8 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
         {pushError && (
           <div style={{
             margin: '8px 14px 0', padding: '8px 12px',
-            background: '#FEE8F1', border: '1px solid #FDB8D4',
-            borderRadius: 4, color: '#B5004F',
+            background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+            borderRadius: 4, color: 'var(--bad)',
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
             display: 'flex', alignItems: 'flex-start', gap: 8,
           }}>
@@ -444,7 +463,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
               aria-label="Dismiss push error"
               style={{
                 background: 'none', border: 'none', cursor: 'pointer',
-                color: '#B5004F', fontSize: 14, lineHeight: 1, padding: 0, flexShrink: 0,
+                color: 'var(--bad)', fontSize: 14, lineHeight: 1, padding: 0, flexShrink: 0,
               }}
             >✕</button>
           </div>
@@ -452,7 +471,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '8px 14px calc(env(safe-area-inset-bottom, 0px) + 16px)', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <MobileStepCard
-            stepId="ready" dot="#E07B00" name="Ready" count={issues.ready.length}
+            stepId="ready" dot="var(--warn)" name="Ready" count={issues.ready.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
                 {issues.ready.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
@@ -460,7 +479,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             }
           />
           <MobileStepCard
-            stepId="inProgress" dot="#2D9B5A" name="In Progress" sub={`/ ${maxActive} max`} count={issues.inProgress.length}
+            stepId="inProgress" dot="var(--ok)" name="In Progress" sub={`/ ${maxActive} max`} count={issues.inProgress.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
                 {issues.inProgress.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
@@ -468,7 +487,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             }
           />
           <MobileStepCard
-            stepId="inReview" dot="#7C5CBF" name="In Review" count={issues.inReview.length}
+            stepId="inReview" dot="var(--review)" name="In Review" count={issues.inReview.length}
             chips={
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 14px' }}>
                 {issues.inReview.map(issue => <MobileStatusChip key={issue.id} issue={issue} onClick={onSelectCard} />)}
@@ -476,7 +495,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             }
           />
           <MobileStepCard
-            stepId="done" dot="#B0ADA3" name="Done" muted
+            stepId="done" dot="var(--fg-faint)" name="Done" muted
             sub={lastDoneId ? `last: ${lastDoneId}` : undefined}
             count={doneDisplayCount}
             chevron={doneExpanded ? '⌄' : '›'}
@@ -512,16 +531,16 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 16 }}>
       <div style={{
-        display: 'flex', background: '#FFFFFF',
-        border: '1px solid #E4E2DA', borderRadius: 4,
+        display: 'flex', background: 'var(--bg-card)',
+        border: '1px solid var(--rule)', borderRadius: 4,
         overflow: 'hidden', marginBottom: 16,
         boxShadow: '0 1px 2px rgba(39,40,34,0.05)',
         flexShrink: 0,
       }}>
-        <Stat label="Ready"      value={readyCount}    color={readyCount > 0 ? '#E07B00' : '#B0ADA3'} />
-        <Stat label="In Flight"  value={inFlightCount} color={inFlightCount > 0 ? '#2D9B5A' : '#B0ADA3'} />
-        <Stat label="Max Active" value={maxActive}     color="#272822" />
-        <Stat label="Completed"  value={doneCount}     color="#75715E" />
+        <Stat label="Ready"      value={readyCount}    color={readyCount > 0 ? 'var(--warn)' : 'var(--fg-faint)'} />
+        <Stat label="In Flight"  value={inFlightCount} color={inFlightCount > 0 ? 'var(--ok)' : 'var(--fg-faint)'} />
+        <Stat label="Max Active" value={maxActive}     color="var(--fg)" />
+        <Stat label="Completed"  value={doneCount}     color="var(--fg-soft)" />
         <div style={{ flex: 1 }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 16px' }}>
           {!error && !loading && (
@@ -531,7 +550,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
               aria-label={effectivePaused ? 'Resume daemon' : 'Pause daemon'}
               style={{
                 background: 'none', border: 'none', cursor: 'pointer',
-                padding: '0 2px', lineHeight: 1, fontSize: 16, color: '#B0ADA3',
+                padding: '0 2px', lineHeight: 1, fontSize: 16, color: 'var(--fg-faint)',
                 display: 'flex', alignItems: 'center',
               }}
             >
@@ -540,16 +559,16 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
           )}
           <span style={{
             width: 6, height: 6, borderRadius: '50%',
-            background: error ? '#F92672'
-              : (effectivePaused && activeCount === 0) ? '#F92672'
-              : (effectivePaused && activeCount > 0) ? '#E0B400'
-              : '#2D9B5A',
+            background: error ? 'var(--bad)'
+              : (effectivePaused && activeCount === 0) ? 'var(--bad)'
+              : (effectivePaused && activeCount > 0) ? 'var(--warn)'
+              : 'var(--ok)',
             animation: error ? 'none'
               : (effectivePaused && activeCount > 0) ? 'blink 1.5s infinite'
               : effectivePaused ? 'none'
               : 'blink 2s infinite',
           }} />
-          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#B0ADA3' }}>
+          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-faint)' }}>
             {error ? 'error'
               : loading ? 'loading…'
               : (effectivePaused && activeCount > 0) ? 'stopping…'
@@ -563,8 +582,8 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
       {error && (
         <div style={{
           marginBottom: 12, padding: '8px 12px',
-          background: '#FEE8F1', border: '1px solid #FDB8D4',
-          borderRadius: 4, color: '#B5004F',
+          background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+          borderRadius: 4, color: 'var(--bad)',
           fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
         }}>
           error: {error}
@@ -574,8 +593,8 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
       {pushError && (
         <div style={{
           marginBottom: 12, padding: '8px 12px',
-          background: '#FEE8F1', border: '1px solid #FDB8D4',
-          borderRadius: 4, color: '#B5004F',
+          background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+          borderRadius: 4, color: 'var(--bad)',
           fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
           display: 'flex', alignItems: 'flex-start', gap: 8,
         }}>
@@ -585,7 +604,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             aria-label="Dismiss push error"
             style={{
               background: 'none', border: 'none', cursor: 'pointer',
-              color: '#B5004F', fontSize: 14, lineHeight: 1, padding: 0, flexShrink: 0,
+              color: 'var(--bad)', fontSize: 14, lineHeight: 1, padding: 0, flexShrink: 0,
             }}
           >✕</button>
         </div>
@@ -620,10 +639,10 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
 // ─── Issue Modal ──────────────────────────────────────────────────────────────
 
 const DEP_STATUS_DOT = {
-  open:             '#E07B00',
-  in_progress:      '#2D9B5A',
-  awaiting_review:  '#7C5CBF',
-  closed:           '#B0ADA3',
+  open:             'var(--warn)',
+  in_progress:      'var(--ok)',
+  awaiting_review:  'var(--review)',
+  closed:           'var(--fg-faint)',
 };
 
 const ATTACHMENT_INLINE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -648,15 +667,15 @@ function AttachmentChip({ uuid, filename, size }) {
       style={{
         display: 'flex', alignItems: 'center', gap: 6,
         padding: '5px 8px',
-        background: '#FFFFFF',
-        border: '1px solid #E4E2DA',
+        background: 'var(--bg-card)',
+        border: '1px solid var(--rule)',
         borderRadius: 3,
         fontSize: 12,
         textDecoration: 'none',
-        color: '#272822',
+        color: 'var(--fg)',
       }}>
       <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>{filename}</span>
-      <span style={{ color: '#B0ADA3' }}>{humanizeBytes(size)}</span>
+      <span style={{ color: 'var(--fg-faint)' }}>{humanizeBytes(size)}</span>
     </a>
   );
 }
@@ -677,7 +696,7 @@ function AttachmentItem({ attachment, onOpen }) {
       onError={() => setFailed(true)}
       style={{
         maxHeight: 160, maxWidth: 240, objectFit: 'contain',
-        border: '1px solid #E4E2DA', borderRadius: 3, cursor: 'pointer',
+        border: '1px solid var(--rule)', borderRadius: 3, cursor: 'pointer',
       }}
     />
   );
@@ -713,7 +732,7 @@ function ImageLightbox({ src, alt, onClose }) {
         style={{
           position: 'fixed', top: 16, right: 20,
           border: 'none', background: 'transparent', cursor: 'pointer',
-          fontSize: 28, lineHeight: 1, color: '#FAFAF8', padding: '0 4px',
+          fontSize: 28, lineHeight: 1, color: 'var(--bg)', padding: '0 4px',
         }}>×</button>
     </div>
   );
@@ -765,19 +784,19 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
         data-testid="fix-card-modal"
         onClick={e => e.stopPropagation()}
         style={{
-          width: 'min(360px, calc(100vw - 32px))', background: '#FAFAF8',
-          border: '1px solid #E4E2DA', borderRadius: 8, padding: 18,
+          width: 'min(360px, calc(100vw - 32px))', background: 'var(--bg)',
+          border: '1px solid var(--rule)', borderRadius: 8, padding: 18,
           boxShadow: '0 8px 24px rgba(39,40,34,0.22)',
         }}>
-        <div style={{ fontSize: 15, fontWeight: 600, color: '#272822', marginBottom: 14 }}>Fix {cardId}</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)', marginBottom: 14 }}>Fix {cardId}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E' }}>runtime</span>
+          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)' }}>runtime</span>
           <ConfigPill value={configValue} options={configs} onChange={setConfigValue} open={configOpen} setOpen={setConfigOpen} />
         </div>
         {error && (
           <div style={{
-            marginBottom: 12, padding: '8px 10px', background: '#FEE8F1',
-            border: '1px solid #FDB8D4', borderRadius: 4, color: '#B5004F',
+            marginBottom: 12, padding: '8px 10px', background: 'var(--bad-bg)',
+            border: '1px solid var(--bad-bd)', borderRadius: 4, color: 'var(--bad)',
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
           }}>error: {error}</div>
         )}
@@ -785,7 +804,7 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
           <button
             onClick={onClose}
             disabled={sending}
-            style={{ border: 'none', background: 'transparent', color: '#75715E', cursor: sending ? 'not-allowed' : 'pointer', padding: '6px 8px' }}
+            style={{ border: 'none', background: 'transparent', color: 'var(--fg-soft)', cursor: sending ? 'not-allowed' : 'pointer', padding: '6px 8px' }}
           >Cancel</button>
           <button
             data-testid="fix-card-play-btn"
@@ -794,7 +813,7 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
             title="Start fix session"
             style={{
               width: 28, height: 28, borderRadius: '50%', border: 'none',
-              background: sending || !configValue ? '#CCCAC0' : 'oklch(40% 0.20 268)', color: '#FFFFFF',
+              background: sending || !configValue ? 'var(--rule-strong)' : 'var(--accent)', color: 'var(--fg-on-fill)',
               cursor: sending || !configValue ? 'not-allowed' : 'pointer', fontSize: 14,
             }}>▸</button>
         </div>
@@ -853,20 +872,20 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
         data-testid="runtime-modal"
         onClick={e => e.stopPropagation()}
         style={{
-          width: 'min(360px, calc(100vw - 32px))', background: '#FAFAF8',
-          border: '1px solid #E4E2DA', borderRadius: 8, padding: 18,
+          width: 'min(360px, calc(100vw - 32px))', background: 'var(--bg)',
+          border: '1px solid var(--rule)', borderRadius: 8, padding: 18,
           boxShadow: '0 8px 24px rgba(39,40,34,0.22)',
         }}>
-        <div style={{ fontSize: 15, fontWeight: 600, color: '#272822', marginBottom: 6 }}>Runtime {cardId}</div>
-        <div style={{ fontSize: 11, color: '#75715E', marginBottom: 14 }}>Applies to the next run of this card — nothing is restarted.</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)', marginBottom: 6 }}>Runtime {cardId}</div>
+        <div style={{ fontSize: 11, color: 'var(--fg-soft)', marginBottom: 14 }}>Applies to the next run of this card — nothing is restarted.</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E' }}>agent</span>
+          <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)' }}>agent</span>
           <ConfigPill value={value} options={options} onChange={setValue} open={listOpen} setOpen={setListOpen} />
         </div>
         {error && (
           <div style={{
-            marginBottom: 12, padding: '8px 10px', background: '#FEE8F1',
-            border: '1px solid #FDB8D4', borderRadius: 4, color: '#B5004F',
+            marginBottom: 12, padding: '8px 10px', background: 'var(--bad-bg)',
+            border: '1px solid var(--bad-bd)', borderRadius: 4, color: 'var(--bad)',
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
           }}>error: {error}</div>
         )}
@@ -874,7 +893,7 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
           <button
             onClick={onClose}
             disabled={sending}
-            style={{ border: 'none', background: 'transparent', color: '#75715E', cursor: sending ? 'not-allowed' : 'pointer', padding: '6px 8px' }}
+            style={{ border: 'none', background: 'transparent', color: 'var(--fg-soft)', cursor: sending ? 'not-allowed' : 'pointer', padding: '6px 8px' }}
           >Cancel</button>
           <button
             data-testid="runtime-modal-save-btn"
@@ -882,7 +901,7 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
             disabled={sending}
             style={{
               border: 'none', borderRadius: 3,
-              background: sending ? '#CCCAC0' : 'oklch(40% 0.20 268)', color: '#FFFFFF',
+              background: sending ? 'var(--rule-strong)' : 'var(--accent)', color: 'var(--fg-on-fill)',
               cursor: sending ? 'not-allowed' : 'pointer',
               fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
               padding: '6px 12px',
@@ -993,8 +1012,8 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     <div style={{
       display: 'flex', alignItems: 'center', gap: 8,
       padding: '10px 14px',
-      borderBottom: '1px solid #E4E2DA',
-      background: '#FFFFFF',
+      borderBottom: '1px solid var(--rule)',
+      background: 'var(--bg-card)',
       flexShrink: 0,
     }}>
       {stack.length > 1 && (
@@ -1002,14 +1021,14 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           onClick={goBack}
           title="back"
           style={{
-            border: '1px solid #E4E2DA', background: '#FAFAF8',
+            border: '1px solid var(--rule)', background: 'var(--bg)',
             borderRadius: 3, padding: '2px 8px', cursor: 'pointer',
-            fontSize: 12, color: '#75715E',
+            fontSize: 12, color: 'var(--fg-soft)',
           }}>←</button>
       )}
       <IssueId id={currentId} active={true} />
       <span style={{
-        fontSize: 12, color: '#272822',
+        fontSize: 12, color: 'var(--fg)',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         flex: 1,
       }}>{data ? data.title : (loading ? 'loading…' : '')}</span>
@@ -1020,7 +1039,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           title="Change the runtime used for this card's next run"
           style={{
             border: 'none', background: 'transparent', cursor: 'pointer',
-            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E',
+            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
             padding: '2px 6px', lineHeight: 1,
           }}>runtime</button>
       )}
@@ -1031,7 +1050,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           title="Start a director session to unstick this card"
           style={{
             border: 'none', background: 'transparent', cursor: 'pointer',
-            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#B5004F',
+            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--bad)',
             padding: '2px 6px', lineHeight: 1,
           }}>Fix</button>
       )}
@@ -1042,7 +1061,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           title="Go to conversation"
           style={{
             border: 'none', background: 'transparent', cursor: 'pointer',
-            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E',
+            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
             padding: '2px 6px', lineHeight: 1,
           }}>conversation →</button>
       )}
@@ -1051,7 +1070,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
         title="close"
         style={{
           border: 'none', background: 'transparent', cursor: 'pointer',
-          fontSize: 18, lineHeight: 1, color: '#75715E', padding: '0 4px',
+          fontSize: 18, lineHeight: 1, color: 'var(--fg-soft)', padding: '0 4px',
         }}>×</button>
     </div>
   );
@@ -1060,8 +1079,8 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     <div style={{
       display: 'flex', gap: 4, flexWrap: 'wrap',
       padding: '8px 14px',
-      borderBottom: '1px solid #E4E2DA',
-      background: '#FFFFFF',
+      borderBottom: '1px solid var(--rule)',
+      background: 'var(--bg-card)',
       flexShrink: 0,
     }}>
       <HumanChip human={data.human} />
@@ -1074,12 +1093,12 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
 
   const bodyContent = (
         <div style={{ flex: 1, overflowY: 'auto', padding: 14 }}>
-          {loading && <div style={{ fontSize: 12, color: '#B0ADA3' }}>loading…</div>}
+          {loading && <div style={{ fontSize: 12, color: 'var(--fg-faint)' }}>loading…</div>}
           {error && (
             <div style={{
               padding: '8px 12px',
-              background: '#FEE8F1', border: '1px solid #FDB8D4',
-              borderRadius: 4, color: '#B5004F',
+              background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+              borderRadius: 4, color: 'var(--bad)',
               fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
             }}>error: {error}</div>
           )}
@@ -1088,8 +1107,8 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
               data-testid="conv-msg"
               style={{
                 padding: '8px 12px', marginBottom: 10,
-                background: '#F5F4F0', border: '1px solid #E4E2DA',
-                borderRadius: 4, color: '#75715E',
+                background: 'var(--bg-panel)', border: '1px solid var(--rule)',
+                borderRadius: 4, color: 'var(--fg-soft)',
                 fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
               }}>{convMsg}</div>
           )}
@@ -1098,13 +1117,13 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
               {data.escalationReason && (
                 <div style={{ marginBottom: 14 }}>
                   <div style={{
-                    fontSize: 10, color: '#B5004F', letterSpacing: '0.08em',
+                    fontSize: 10, color: 'var(--bad)', letterSpacing: '0.08em',
                     textTransform: 'uppercase', marginBottom: 6,
                   }}>Escalation Reason</div>
                   <div style={{
                     padding: '8px 12px',
-                    background: '#FEE8F1', border: '1px solid #FDB8D4',
-                    borderRadius: 4, color: '#8C0038',
+                    background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)',
+                    borderRadius: 4, color: 'var(--bad)',
                     whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.5,
                   }}>{data.escalationReason}</div>
                 </div>
@@ -1112,16 +1131,16 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
               {data.owner && (
                 <div style={{ marginBottom: 14 }}>
                   <div style={{
-                    fontSize: 10, color: '#B0ADA3', letterSpacing: '0.08em',
+                    fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em',
                     textTransform: 'uppercase', marginBottom: 6,
                   }}>Creator</div>
-                  <div style={{ fontSize: 12, color: '#272822' }}>{data.owner}</div>
+                  <div style={{ fontSize: 12, color: 'var(--fg)' }}>{data.owner}</div>
                 </div>
               )}
               {data.deps && data.deps.length > 0 && (
                 <div style={{ marginBottom: 14 }}>
                   <div style={{
-                    fontSize: 10, color: '#B0ADA3', letterSpacing: '0.08em',
+                    fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em',
                     textTransform: 'uppercase', marginBottom: 6,
                   }}>Dependencies</div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -1132,24 +1151,24 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
                         style={{
                           display: 'flex', alignItems: 'center', gap: 8,
                           padding: '5px 8px',
-                          background: '#FFFFFF',
-                          border: '1px solid #E4E2DA',
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--rule)',
                           borderRadius: 3,
                           cursor: 'pointer',
                           fontSize: 12,
                         }}>
                         <span style={{
                           width: 7, height: 7, borderRadius: '50%',
-                          background: DEP_STATUS_DOT[dep.status] || '#B0ADA3',
+                          background: DEP_STATUS_DOT[dep.status] || 'var(--fg-faint)',
                           flexShrink: 0,
                         }} />
                         <span style={{
                           fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-                          color: 'oklch(40% 0.20 268)', flexShrink: 0,
+                          color: 'var(--accent)', flexShrink: 0,
                         }}>{dep.id}</span>
-                        <span style={{ color: '#CCCAC0', flexShrink: 0 }}>—</span>
+                        <span style={{ color: 'var(--fg-ghost)', flexShrink: 0 }}>—</span>
                         <span style={{
-                          color: '#272822',
+                          color: 'var(--fg)',
                           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                         }}>{dep.title}</span>
                       </div>
@@ -1160,7 +1179,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
               {data.attachments && data.attachments.length > 0 && (
                 <div style={{ marginBottom: 14 }}>
                   <div style={{
-                    fontSize: 10, color: '#B0ADA3', letterSpacing: '0.08em',
+                    fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em',
                     textTransform: 'uppercase', marginBottom: 6,
                   }}>Attachments</div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -1175,11 +1194,11 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
                 </div>
               )}
               <div style={{
-                fontSize: 10, color: '#B0ADA3', letterSpacing: '0.08em',
+                fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.08em',
                 textTransform: 'uppercase', marginBottom: 6,
               }}>Description</div>
-              <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.5, color: '#272822' }}>
-                {data.description ? data.description : <span style={{ color: '#B0ADA3' }}>(no description)</span>}
+              <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.5, color: 'var(--fg)' }}>
+                {data.description ? data.description : <span style={{ color: 'var(--fg-faint)' }}>(no description)</span>}
               </div>
             </React.Fragment>
           )}
@@ -1197,7 +1216,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           onClick={e => e.stopPropagation()}
           style={{
             position: 'absolute', inset: 0,
-            background: '#FAFAF8',
+            background: 'var(--bg)',
             display: 'flex', flexDirection: 'column',
             overflow: 'hidden',
             paddingTop: 'env(safe-area-inset-top, 0px)',
@@ -1248,8 +1267,8 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
         data-testid="issue-modal"
         onClick={e => e.stopPropagation()}
         style={{
-          background: '#FAFAF8',
-          border: '1px solid #E4E2DA',
+          background: 'var(--bg)',
+          border: '1px solid var(--rule)',
           borderRadius: 6,
           boxShadow: '0 8px 24px rgba(39,40,34,0.18)',
           width: 'min(720px, 92vw)',
@@ -1295,17 +1314,17 @@ function ArchivedAgentView({ cardId, title }) {
   return (
     <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-        <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: '#75715E', fontStyle: 'italic' }}>{title || cardId}</span>
+        <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: 'var(--fg-soft)', fontStyle: 'italic' }}>{title || cardId}</span>
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 9,
-          color: '#B0ADA3', background: '#F2F1EB',
-          border: '1px solid #E4E2DA', borderRadius: 9999,
+          color: 'var(--fg-faint)', background: 'var(--bg-panel)',
+          border: '1px solid var(--rule)', borderRadius: 9999,
           padding: '0 5px', lineHeight: 1.6, letterSpacing: '0.08em',
           textTransform: 'uppercase',
         }}>archived</span>
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
-        <AgentPane issue={paneIssue} window={cardId} lines={[]} terminalDark={false} cardId={cardId} readOnly={true} archived={true} />
+        <AgentPane issue={paneIssue} window={cardId} lines={[]} terminalDark={themeIsDark()} cardId={cardId} readOnly={true} archived={true} />
       </div>
     </div>
   );
@@ -1360,9 +1379,9 @@ function ParamPill({ k, v }) {
     <span style={{
       fontFamily: 'JetBrains Mono, monospace',
       fontSize: 11,
-      color: '#75715E',
-      background: '#F2F1EB',
-      border: '1px solid #E4E2DA',
+      color: 'var(--fg-soft)',
+      background: 'var(--bg-panel)',
+      border: '1px solid var(--rule)',
       borderRadius: 9999,
       padding: '2px 8px',
       whiteSpace: 'nowrap',
@@ -1391,9 +1410,9 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
         style={{
           fontFamily: 'JetBrains Mono, monospace',
           fontSize: 11,
-          color: 'oklch(40% 0.20 268)',
-          background: 'oklch(97% 0.02 268)',
-          border: '1px solid oklch(85% 0.05 268)',
+          color: 'var(--accent)',
+          background: 'var(--bg-panel)',
+          border: '1px solid var(--rule)',
           borderRadius: 9999,
           padding: '2px 10px',
           cursor: 'pointer',
@@ -1409,8 +1428,8 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
           position: 'absolute',
           top: 'calc(100% + 4px)',
           left: 0,
-          background: '#FFFFFF',
-          border: '1px solid #E4E2DA',
+          background: 'var(--bg-card)',
+          border: '1px solid var(--rule)',
           borderRadius: 6,
           boxShadow: '0 4px 12px rgba(39,40,34,0.12)',
           zIndex: 100,
@@ -1423,7 +1442,7 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
               padding: '8px 12px',
               fontFamily: 'JetBrains Mono, monospace',
               fontSize: 11,
-              color: '#B0ADA3',
+              color: 'var(--fg-faint)',
             }}>loading…</div>
           ) : options.map(opt => (
             <button
@@ -1436,12 +1455,12 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
                 padding: '7px 12px',
                 fontFamily: 'JetBrains Mono, monospace',
                 fontSize: 11,
-                color: opt.name === value ? 'oklch(40% 0.20 268)' : '#272822',
-                background: opt.name === value ? 'oklch(97% 0.02 268)' : 'transparent',
+                color: opt.name === value ? 'var(--accent)' : 'var(--fg)',
+                background: opt.name === value ? 'var(--bg-panel)' : 'transparent',
                 border: 'none',
                 cursor: 'pointer',
               }}
-              onMouseEnter={e => { if (opt.name !== value) e.currentTarget.style.background = '#F2F1EB'; }}
+              onMouseEnter={e => { if (opt.name !== value) e.currentTarget.style.background = 'var(--bg-panel)'; }}
               onMouseLeave={e => { if (opt.name !== value) e.currentTarget.style.background = 'transparent'; }}
             >
               {opt.name}
@@ -1466,9 +1485,9 @@ function PlanModeSwitch({ value, onChange, disabled }) {
         gap: 6,
         fontFamily: 'JetBrains Mono, monospace',
         fontSize: 11,
-        color: value ? '#8A5A00' : '#75715E',
-        background: value ? '#FFF7E0' : '#F2F1EB',
-        border: `1px solid ${value ? '#F0D080' : '#E4E2DA'}`,
+        color: value ? 'var(--warn)' : 'var(--fg-soft)',
+        background: value ? 'var(--warn-bg)' : 'var(--bg-panel)',
+        border: `1px solid ${value ? 'var(--warn-bd)' : 'var(--rule)'}`,
         borderRadius: 9999,
         padding: '3px 10px',
         cursor: disabled ? 'default' : 'pointer',
@@ -1478,7 +1497,7 @@ function PlanModeSwitch({ value, onChange, disabled }) {
       <span style={{
         width: 10, height: 10,
         borderRadius: '50%',
-        background: value ? '#E6B800' : '#CCCAC0',
+        background: value ? 'var(--warn)' : 'var(--rule-strong)',
         transition: 'background 0.15s',
         flexShrink: 0,
       }} />
@@ -1547,9 +1566,9 @@ function AttachmentChips({ attachments, onRemove, style }) {
         <span key={a.key} style={{
           display: 'inline-flex', alignItems: 'center', gap: 4,
           fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-          background: '#F3F2ED', border: '1px solid #E4E2DA',
+          background: 'var(--bg-panel)', border: '1px solid var(--rule)',
           borderRadius: 4, padding: '2px 6px 2px 8px',
-          color: a.id ? '#272822' : '#75715E',
+          color: a.id ? 'var(--fg)' : 'var(--fg-soft)',
         }}>
           {a.id ? a.name : 'uploading…'}
           <button
@@ -1557,7 +1576,7 @@ function AttachmentChips({ attachments, onRemove, style }) {
             title="Remove attachment"
             style={{
               border: 'none', background: 'transparent', cursor: 'pointer',
-              color: '#75715E', fontSize: 12, lineHeight: 1, padding: 0,
+              color: 'var(--fg-soft)', fontSize: 12, lineHeight: 1, padding: 0,
             }}>×</button>
         </span>
       ))}
@@ -1609,8 +1628,8 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
       onDragLeave={() => setDragOver(false)}
       onDrop={e => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
       style={{
-      background: dragOver ? '#EEF0FF' : '#FFFFFF',
-      border: dragOver ? '1px dashed oklch(40% 0.20 268)' : '1px solid #E4E2DA',
+      background: dragOver ? 'var(--accent-bg)' : 'var(--bg-card)',
+      border: dragOver ? '1px dashed var(--accent)' : '1px solid var(--rule)',
       borderRadius: 8,
       boxShadow: '0 2px 8px rgba(39,40,34,0.08)',
       width: large ? 'min(640px, 92vw)' : '100%',
@@ -1623,7 +1642,7 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
         alignItems: 'center',
         gap: 6,
         padding: '8px 12px',
-        borderBottom: '1px solid #F2F1EB',
+        borderBottom: '1px solid var(--rule-soft)',
         flexWrap: 'wrap',
       }}>
         <ConfigPill
@@ -1667,7 +1686,7 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
           padding: '12px 14px',
           fontFamily: 'IBM Plex Sans, sans-serif',
           fontSize: 14,
-          color: '#272822',
+          color: 'var(--fg)',
           background: 'transparent',
           lineHeight: 1.5,
         }}
@@ -1678,7 +1697,7 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
         alignItems: 'center',
         justifyContent: 'space-between',
         padding: '6px 10px',
-        borderTop: '1px solid #F2F1EB',
+        borderTop: '1px solid var(--rule-soft)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button
@@ -1686,8 +1705,8 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
             title="Attach file"
             style={{
               flexShrink: 0, width: 24, height: 24, borderRadius: '50%',
-              border: '1px solid #E4E2DA', cursor: 'pointer',
-              background: '#FFFFFF', color: '#75715E',
+              border: '1px solid var(--rule)', cursor: 'pointer',
+              background: 'var(--bg-card)', color: 'var(--fg-soft)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1697,7 +1716,7 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
           <span style={{
             fontFamily: 'JetBrains Mono, monospace',
             fontSize: 10,
-            color: '#CCCAC0',
+            color: 'var(--fg-ghost)',
           }}>↵ to send · ⇧↵ for newline</span>
         </div>
         <button
@@ -1708,8 +1727,8 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
             width: 28, height: 28,
             borderRadius: '50%',
             border: 'none',
-            background: canSend ? 'oklch(40% 0.20 268)' : '#CCCAC0',
-            color: '#FFFFFF',
+            background: canSend ? 'var(--accent)' : 'var(--rule-strong)',
+            color: 'var(--fg-on-fill)',
             cursor: canSend ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
@@ -1754,12 +1773,12 @@ function UserEmailModal({ onSave }) {
       display: 'flex', alignItems: 'center', justifyContent: 'center',
     }}>
       <div style={{
-        background: '#FAFAF8', border: '1px solid #E4E2DA', borderRadius: 8,
+        background: 'var(--bg)', border: '1px solid var(--rule)', borderRadius: 8,
         padding: '28px 32px', minWidth: 340, maxWidth: 480,
         boxShadow: '0 8px 32px rgba(0,0,0,0.18)',
       }}>
         <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 8 }}>Your email address</div>
-        <div style={{ fontSize: 13, color: '#6B6960', marginBottom: 16 }}>
+        <div style={{ fontSize: 13, color: 'var(--fg-mid)', marginBottom: 16 }}>
           Cards you create via the Director will be stamped with your email as the author.
         </div>
         <input
@@ -1772,16 +1791,16 @@ function UserEmailModal({ onSave }) {
           style={{
             width: '100%', boxSizing: 'border-box',
             padding: '8px 10px', fontSize: 13,
-            border: '1px solid ' + (error ? '#E05252' : '#C8C5BC'),
+            border: '1px solid ' + (error ? 'var(--bad)' : 'var(--rule-strong)'),
             borderRadius: 5, outline: 'none', marginBottom: 6,
           }}
         />
-        {error && <div style={{ fontSize: 12, color: '#E05252', marginBottom: 8 }}>{error}</div>}
+        {error && <div style={{ fontSize: 12, color: 'var(--bad)', marginBottom: 8 }}>{error}</div>}
         <button
           onClick={handleSave}
           style={{
             marginTop: 4, width: '100%', padding: '9px 0', fontSize: 13,
-            background: '#272822', color: '#F8F8F2', border: 'none',
+            background: 'var(--fg)', color: 'var(--fg-on-fill)', border: 'none',
             borderRadius: 5, cursor: 'pointer', fontWeight: 500,
           }}
         >Save</button>
@@ -1852,9 +1871,9 @@ function DirectorLanding({ configs, planMode, onPlanModeChange, configValue, onC
           <div style={{
             fontFamily: 'JetBrains Mono, monospace',
             fontSize: 11,
-            color: '#B5004F',
-            background: '#FEE8F1',
-            border: '1px solid #FDB8D4',
+            color: 'var(--bad)',
+            background: 'var(--bad-bg)',
+            border: '1px solid var(--bad-bd)',
             borderRadius: 4,
             padding: '5px 10px',
           }}>{error}</div>
@@ -1863,7 +1882,7 @@ function DirectorLanding({ configs, planMode, onPlanModeChange, configValue, onC
         <span style={{
           fontFamily: 'JetBrains Mono, monospace',
           fontSize: 11,
-          color: '#B0ADA3',
+          color: 'var(--fg-faint)',
         }}>{caption}</span>
       </div>
     </div>
@@ -1880,11 +1899,11 @@ const DIR_STATUS_LABEL = {
   closed:    'ended',
 };
 const DIR_STATUS_STYLE = {
-  active:    { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  running:   { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  attention: { bg: '#FFF4E0', color: '#8A5A00', border: '#F0C060' },
-  idle:      { bg: '#F2F1EB', color: '#75715E', border: '#CCCAC0' },
-  closed:    { bg: '#F2F1EB', color: '#75715E', border: '#CCCAC0' },
+  active:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  running:   { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  attention: { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
+  idle:      { bg: 'var(--bg-panel)', color: 'var(--fg-soft)', border: 'var(--rule-strong)' },
+  closed:    { bg: 'var(--bg-panel)', color: 'var(--fg-soft)', border: 'var(--rule-strong)' },
 };
 
 // PromptBanner renders the per-tool permission dialog detected in a TUI pane.
@@ -1936,14 +1955,14 @@ function PromptBanner({ promptData, answerUrl }) {
       data-testid="prompt-banner"
       style={{
         flexShrink: 0,
-        background: '#FFF9EC', borderBottom: '1px solid #F0C060',
+        background: 'var(--warn-bg)', borderBottom: '1px solid var(--warn-bd)',
         padding: '10px 16px',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-          color: '#8A5A00', background: '#F0C060', borderRadius: 9999, padding: '2px 8px',
+          color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 8px',
         }}>{promptData.kind === 'select' ? 'Action required' : 'Tool permission'}</span>
         <div style={{ flex: 1 }} />
         {promptData.options.map((opt, i) => {
@@ -1962,9 +1981,9 @@ function PromptBanner({ promptData, answerUrl }) {
                 borderRadius: 4, padding: '4px 12px',
                 cursor: inflight ? 'not-allowed' : 'pointer',
                 opacity: inflight ? 0.6 : 1,
-                background: primary ? '#8A5A00' : 'transparent',
-                color: primary ? '#FFFFFF' : '#272822',
-                border: primary ? 'none' : '1px solid #CCCAC0',
+                background: primary ? 'var(--warn)' : 'transparent',
+                color: primary ? 'var(--fg-on-fill)' : 'var(--fg)',
+                border: primary ? 'none' : '1px solid var(--rule-strong)',
                 transition: 'opacity 0.12s',
               }}
             >{opt.label}</button>
@@ -1974,21 +1993,21 @@ function PromptBanner({ promptData, answerUrl }) {
       {promptData.context && (
         <pre style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
-          background: '#FFF3D0', border: '1px solid #F0C060', color: '#4A3800',
+          background: 'var(--warn-bg)', border: '1px solid var(--warn-bd)', color: 'var(--warn)',
           borderRadius: 4, padding: '6px 8px', margin: '6px 0 0 0',
           whiteSpace: 'pre-wrap', wordBreak: 'break-all', overflowX: 'auto',
         }}>{promptData.context}</pre>
       )}
       {promptData.question && (
         <div style={{
-          fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#272822',
+          fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg)',
           marginTop: 4,
         }}>
           {promptData.question}
         </div>
       )}
       {error && (
-        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F', marginTop: 4 }}>
+        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 4 }}>
           {error}
         </div>
       )}
@@ -2008,18 +2027,18 @@ function AskUserQuestionDiagnosticBanner({ message }) {
       data-testid="askuserquestion-diagnostic-banner"
       style={{
         flexShrink: 0,
-        background: '#FFF9EC', borderBottom: '1px solid #F0C060',
+        background: 'var(--warn-bg)', borderBottom: '1px solid var(--warn-bd)',
         padding: '10px 16px',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-          color: '#8A5A00', background: '#F0C060', borderRadius: 9999, padding: '2px 8px',
+          color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 8px',
         }}>AskUserQuestion</span>
       </div>
       <div style={{
-        fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#4A3800',
+        fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--warn)',
         marginTop: 6,
       }}>
         {message}
@@ -2265,8 +2284,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
       appearance: 'none', WebkitAppearance: 'none',
       width: 18, height: 18, flexShrink: 0, marginTop: 1,
       borderRadius: multiSelect ? 4 : '50%',
-      border: selected ? '5.5px solid #D97706' : '1.5px solid #CCCAC0',
-      background: '#FFFFFF', cursor: submitting ? 'not-allowed' : 'pointer',
+      border: selected ? '5.5px solid var(--warn)' : '1.5px solid var(--rule-strong)',
+      background: 'var(--bg-card)', cursor: submitting ? 'not-allowed' : 'pointer',
     });
     return (
       <div
@@ -2276,7 +2295,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
         style={{
           position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 40,
           height: sheetHeight,
-          background: '#FFFBEB', borderTop: '1px solid #FCD34D',
+          background: 'var(--warn-bg)', borderTop: '1px solid var(--warn-bd)',
           borderRadius: '18px 18px 0 0', boxShadow: '0 -8px 28px rgba(39,40,34,0.14)',
           display: 'flex', flexDirection: 'column', overflow: 'hidden',
           transition: dragging ? 'none' : 'height 240ms ease-out',
@@ -2292,18 +2311,18 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
           style={{ flexShrink: 0, touchAction: 'none', cursor: 'ns-resize', userSelect: 'none' }}
         >
           <div style={{ display: 'flex', justifyContent: 'center', padding: '8px 0 2px' }}>
-            <span style={{ width: 40, height: 5, borderRadius: 3, background: '#FCD34D' }} />
+            <span style={{ width: 40, height: 5, borderRadius: 3, background: 'var(--warn-bd)' }} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 18px 6px' }}>
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600, color: '#92400E', background: '#FDE68A', borderRadius: 9999, padding: '2px 9px' }}>Question</span>
+            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600, color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 9px' }}>Question</span>
             {questions.length === 1 && questions[0].header && (
-              <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, fontWeight: 600, color: '#92400E', background: '#FDE68A', borderRadius: 9999, padding: '2px 7px', letterSpacing: '0.06em', textTransform: 'uppercase' }}>{questions[0].header}</span>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, fontWeight: 600, color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 7px', letterSpacing: '0.06em', textTransform: 'uppercase' }}>{questions[0].header}</span>
             )}
             <button
               type="button"
               aria-label="Collapse question sheet"
               onClick={() => setSheetSnap('peek')}
-              style={{ marginLeft: 'auto', minWidth: 44, minHeight: 44, fontFamily: 'JetBrains Mono, monospace', fontSize: 16, lineHeight: 1, color: '#92400E', background: 'none', border: 'none', cursor: 'pointer' }}
+              style={{ marginLeft: 'auto', minWidth: 44, minHeight: 44, fontFamily: 'JetBrains Mono, monospace', fontSize: 16, lineHeight: 1, color: 'var(--warn)', background: 'none', border: 'none', cursor: 'pointer' }}
             >⌄</button>
           </div>
         </div>
@@ -2316,26 +2335,26 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
             return (
               <div key={qIdx} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {questions.length > 1 && q.header && (
-                  <div><span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, fontWeight: 600, color: '#92400E', background: '#FDE68A', borderRadius: 9999, padding: '2px 7px', letterSpacing: '0.06em', textTransform: 'uppercase' }}>{q.header}</span></div>
+                  <div><span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, fontWeight: 600, color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 7px', letterSpacing: '0.06em', textTransform: 'uppercase' }}>{q.header}</span></div>
                 )}
-                <div style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 14.5, lineHeight: 1.5, fontWeight: 500, color: '#272822' }}>{q.question}</div>
+                <div style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 14.5, lineHeight: 1.5, fontWeight: 500, color: 'var(--fg)' }}>{q.question}</div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {Array.isArray(q.options) && q.options.map((opt, oIdx) => {
                     const selected = ans.selectedOptions.includes(opt.label);
                     return (
-                      <label key={oIdx} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 44, cursor: submitting ? 'not-allowed' : 'pointer', background: selected ? '#FEF3C7' : '#FFFFFF', border: selected ? '1.5px solid #FCD34D' : '1px solid #E4E2DA', borderRadius: 10, padding: '11px 13px' }}>
+                      <label key={oIdx} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 44, cursor: submitting ? 'not-allowed' : 'pointer', background: selected ? 'var(--warn-bg)' : 'var(--bg-card)', border: selected ? '1.5px solid var(--warn-bd)' : '1px solid var(--rule)', borderRadius: 10, padding: '11px 13px' }}>
                         <input type={q.multiSelect ? 'checkbox' : 'radio'} name={inputName} checked={selected} onChange={() => toggleOption(qIdx, opt.label, q.multiSelect)} disabled={submitting} style={optionControlStyle(selected, q.multiSelect)} />
                         <span style={{ minWidth: 0 }}>
-                          <span style={{ display: 'block', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13.5, fontWeight: 500, color: '#272822' }}>{opt.label}</span>
-                          {opt.description && <span style={{ display: 'block', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: '#75715E', marginTop: 2 }}>{opt.description}</span>}
+                          <span style={{ display: 'block', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13.5, fontWeight: 500, color: 'var(--fg)' }}>{opt.label}</span>
+                          {opt.description && <span style={{ display: 'block', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: 'var(--fg-soft)', marginTop: 2 }}>{opt.description}</span>}
                         </span>
                       </label>
                     );
                   })}
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, cursor: submitting ? 'not-allowed' : 'pointer', background: otherOn ? '#FEF3C7' : '#FFFFFF', border: otherOn ? '1.5px solid #FCD34D' : '1px solid #E4E2DA', borderRadius: 10, padding: '11px 13px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, cursor: submitting ? 'not-allowed' : 'pointer', background: otherOn ? 'var(--warn-bg)' : 'var(--bg-card)', border: otherOn ? '1.5px solid var(--warn-bd)' : '1px solid var(--rule)', borderRadius: 10, padding: '11px 13px' }}>
                     <input type={q.multiSelect ? 'checkbox' : 'radio'} name={inputName} checked={otherOn} onChange={() => toggleOther(qIdx, q.multiSelect)} disabled={submitting} style={optionControlStyle(otherOn, q.multiSelect)} />
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E', flexShrink: 0 }}>{isPreviewLayout ? 'Notes' : 'Other'}</span>
-                    <input type="text" placeholder={isPreviewLayout ? 'Custom guidance…' : 'Type something…'} value={ans.customText} onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)} ref={el => { otherInputRefs.current[qIdx] = el; }} disabled={submitting} style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13, color: '#272822', background: 'transparent' }} />
+                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)', flexShrink: 0 }}>{isPreviewLayout ? 'Notes' : 'Other'}</span>
+                    <input type="text" placeholder={isPreviewLayout ? 'Custom guidance…' : 'Type something…'} value={ans.customText} onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)} ref={el => { otherInputRefs.current[qIdx] = el; }} disabled={submitting} style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13, color: 'var(--fg)', background: 'transparent' }} />
                   </label>
                 </div>
               </div>
@@ -2343,8 +2362,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
           })}
         </div>}
         {!peeked && <div style={{ flexShrink: 0, padding: '10px 18px calc(env(safe-area-inset-bottom, 0px) + 12px)', boxShadow: '0 -10px 14px -12px rgba(146,64,14,0.35)' }}>
-          {error && <div role="alert" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F', marginBottom: 8 }}>{error}</div>}
-          <button type="button" onClick={handleSubmit} disabled={submitting || !isSubmittable()} style={{ width: '100%', height: 46, borderRadius: 12, border: 'none', background: submitting || !isSubmittable() ? '#CCCAC0' : '#D97706', color: '#FFFFFF', fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 500, cursor: submitting || !isSubmittable() ? 'not-allowed' : 'pointer' }}>{submitting ? 'Submitting…' : 'Submit'}</button>
+          {error && <div role="alert" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginBottom: 8 }}>{error}</div>}
+          <button type="button" onClick={handleSubmit} disabled={submitting || !isSubmittable()} style={{ width: '100%', height: 46, borderRadius: 12, border: 'none', background: submitting || !isSubmittable() ? 'var(--rule-strong)' : 'var(--warn)', color: 'var(--fg-on-fill)', fontFamily: 'JetBrains Mono, monospace', fontSize: 13, fontWeight: 500, cursor: submitting || !isSubmittable() ? 'not-allowed' : 'pointer' }}>{submitting ? 'Submitting…' : 'Submit'}</button>
         </div>}
       </div>
     );
@@ -2355,7 +2374,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
       data-testid="director-pinned-ask-question"
       style={{
         flexShrink: 0,
-        background: '#FFFBEB', borderTop: '1px solid #FCD34D',
+        background: 'var(--warn-bg)', borderTop: '1px solid var(--warn-bd)',
         padding: '10px 16px',
         maxHeight: 320, overflowY: 'auto',
       }}
@@ -2363,7 +2382,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-          color: '#92400E', background: '#FDE68A', borderRadius: 9999, padding: '2px 8px',
+          color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 8px',
         }}>Question</span>
       </div>
       {questions.map((q, qIdx) => {
@@ -2377,11 +2396,11 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
               {q.header && (
                 <span style={{
                   fontFamily: 'JetBrains Mono, monospace', fontSize: 9, fontWeight: 600,
-                  color: '#92400E', background: '#FDE68A', borderRadius: 9999, padding: '1px 6px',
+                  color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '1px 6px',
                   letterSpacing: '0.06em', textTransform: 'uppercase',
                 }}>{q.header}</span>
               )}
-              <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: '#272822' }}>
+              <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: 'var(--fg)' }}>
                 {q.question}
               </span>
             </div>
@@ -2391,8 +2410,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                 return (
                   <label key={oIdx} style={{
                     display: 'flex', alignItems: 'flex-start', gap: 6, cursor: submitting ? 'not-allowed' : 'pointer',
-                    background: selected ? '#FEF3C7' : 'transparent',
-                    border: `1px solid ${selected ? '#FCD34D' : '#E4E2DA'}`,
+                    background: selected ? 'var(--warn-bg)' : 'transparent',
+                    border: `1px solid ${selected ? 'var(--warn-bd)' : 'var(--rule)'}`,
                     borderRadius: 4, padding: '4px 8px',
                   }}>
                     <input
@@ -2401,14 +2420,14 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                       checked={selected}
                       onChange={() => toggleOption(qIdx, opt.label, q.multiSelect)}
                       disabled={submitting}
-                      style={{ marginTop: 2, accentColor: '#D97706', flexShrink: 0 }}
+                      style={{ marginTop: 2, accentColor: 'var(--warn)', flexShrink: 0 }}
                     />
                     <div>
-                      <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: '#272822' }}>
+                      <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12, color: 'var(--fg)' }}>
                         {opt.label}
                       </span>
                       {opt.description && (
-                        <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 11, color: '#75715E', marginLeft: 6 }}>
+                        <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 11, color: 'var(--fg-soft)', marginLeft: 6 }}>
                           {opt.description}
                         </span>
                       )}
@@ -2419,9 +2438,9 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
               <label style={{
                 display: 'flex', alignItems: 'center', gap: 6,
                 cursor: submitting ? 'not-allowed' : 'pointer',
-                border: `1px solid ${otherOn ? '#FCD34D' : '#E4E2DA'}`,
+                border: `1px solid ${otherOn ? 'var(--warn-bd)' : 'var(--rule)'}`,
                 borderRadius: 4, padding: '4px 8px',
-                background: otherOn ? '#FEF3C7' : 'transparent',
+                background: otherOn ? 'var(--warn-bg)' : 'transparent',
               }}>
                 <input
                   type={q.multiSelect ? 'checkbox' : 'radio'}
@@ -2429,9 +2448,9 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                   checked={otherOn}
                   onChange={() => toggleOther(qIdx, q.multiSelect)}
                   disabled={submitting}
-                  style={{ marginTop: 2, accentColor: '#D97706', flexShrink: 0 }}
+                  style={{ marginTop: 2, accentColor: 'var(--warn)', flexShrink: 0 }}
                 />
-                <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#75715E', flexShrink: 0 }}>
+                <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-soft)', flexShrink: 0 }}>
                   {isPreviewLayout ? 'Notes' : 'Other'}
                 </span>
                 <input
@@ -2444,7 +2463,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                   style={{
                     flex: 1, border: 'none', outline: 'none',
                     fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 12,
-                    color: '#272822', background: 'transparent',
+                    color: 'var(--fg)', background: 'transparent',
                   }}
                 />
               </label>
@@ -2453,7 +2472,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
         );
       })}
       {error && (
-        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F', marginTop: 8 }}>
+        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 8 }}>
           {error}
         </div>
       )}
@@ -2465,8 +2484,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
           marginTop: 10,
           fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
           borderRadius: 4, padding: '5px 14px',
-          background: submitting || !isSubmittable() ? '#CCCAC0' : '#D97706',
-          color: '#FFFFFF', border: 'none',
+          background: submitting || !isSubmittable() ? 'var(--rule-strong)' : 'var(--warn)',
+          color: 'var(--fg-on-fill)', border: 'none',
           cursor: submitting || !isSubmittable() ? 'not-allowed' : 'pointer',
           transition: 'background 0.12s',
         }}
@@ -2958,10 +2977,10 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
         padding: '8px 16px',
-        borderBottom: '1px solid #E4E2DA',
-        background: '#FAFAF8', flexShrink: 0, display: isMobile ? 'none' : 'flex',
+        borderBottom: '1px solid var(--rule)',
+        background: 'var(--bg)', flexShrink: 0, display: isMobile ? 'none' : 'flex',
       }}>
-        <span style={{ fontSize: 12, color: '#272822', fontWeight: 500 }}>
+        <span style={{ fontSize: 12, color: 'var(--fg)', fontWeight: 500 }}>
           {session?.label || sessionId}
         </span>
         {derivedStatus && (
@@ -2979,8 +2998,8 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
         {session?.agentName && (
           <span style={{
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-            color: 'oklch(40% 0.20 268)', background: 'oklch(97% 0.02 268)',
-            border: '1px solid oklch(85% 0.05 268)', borderRadius: 9999, padding: '2px 10px',
+            color: 'var(--accent)', background: 'var(--bg-panel)',
+            border: '1px solid var(--rule)', borderRadius: 9999, padding: '2px 10px',
           }}>{session.agentName}</span>
         )}
         {(() => {
@@ -2998,14 +3017,14 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
         <label style={{
           display: 'inline-flex', alignItems: 'center', gap: 5,
           fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 10,
-          color: '#75715E', cursor: 'pointer', userSelect: 'none',
+          color: 'var(--fg-soft)', cursor: 'pointer', userSelect: 'none',
         }}>
           <input
             type="checkbox"
             checked={showReasoning}
             onChange={toggleReasoning}
             data-testid="show-reasoning-checkbox"
-            style={{ accentColor: 'oklch(40% 0.20 268)' }}
+            style={{ accentColor: 'var(--accent)' }}
           />
           show reasoning
         </label>
@@ -3018,9 +3037,9 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
             disabled={ending}
             style={{
               fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-              color: ending ? '#CCCAC0' : '#B5004F',
+              color: ending ? 'var(--rule-strong)' : 'var(--bad)',
               background: 'transparent',
-              border: `1px solid ${ending ? '#CCCAC0' : '#FDB8D4'}`,
+              border: `1px solid ${ending ? 'var(--rule-strong)' : 'var(--bad-bd)'}`,
               borderRadius: 9999, padding: '2px 10px', cursor: ending ? 'default' : 'pointer',
             }}
           >{ending ? 'Ending…' : 'End session'}</button>
@@ -3029,21 +3048,21 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
 
       {isMobile && <>
         <button data-testid="mobile-director-nav-toggle" onClick={onOpenDrawer} aria-label="Open navigation" style={{ ...mobileFloatingStyle, top: 'calc(env(safe-area-inset-top, 0px) + 10px)', left: 12, width: 44, height: 44, border: '1px solid rgba(228,226,218,0.9)', borderRadius: '50%', background: 'rgba(250,250,248,0.72)', boxShadow: '0 2px 10px rgba(39,40,34,0.10)', cursor: 'pointer' }}>
-          <span style={{ width: 16, display: 'inline-flex', flexDirection: 'column', gap: 4 }}><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /><i style={{ height: 2, background: '#272822', borderRadius: 2 }} /></span>
-          {attentionCount > 0 && <span data-testid="mobile-attention-badge" style={{ position: 'absolute', top: -3, right: -3, minWidth: 17, height: 17, boxSizing: 'border-box', borderRadius: 9999, background: '#F92672', border: '2px solid #FAFAF8', color: '#fff', fontFamily: 'JetBrains Mono, monospace', fontWeight: 700, fontSize: 10, lineHeight: '13px', padding: '0 3px' }}>{attentionCount}</span>}
+          <span style={{ width: 16, display: 'inline-flex', flexDirection: 'column', gap: 4 }}><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /><i style={{ height: 2, background: 'var(--fg)', borderRadius: 2 }} /></span>
+          {attentionCount > 0 && <span data-testid="mobile-attention-badge" style={{ position: 'absolute', top: -3, right: -3, minWidth: 17, height: 17, boxSizing: 'border-box', borderRadius: 9999, background: 'var(--bad)', border: '2px solid var(--bg)', color: 'var(--bg-card)', fontFamily: 'JetBrains Mono, monospace', fontWeight: 700, fontSize: 10, lineHeight: '13px', padding: '0 3px' }}>{attentionCount}</span>}
         </button>
         {derivedStatus && <div style={{ ...mobileFloatingStyle, top: 'calc(env(safe-area-inset-top, 0px) + 16px)', right: 12 }}>
           <button data-testid="mobile-director-status" onClick={() => derivedStatus === 'active' && setStopOpen(v => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: statusStyle.color, background: statusStyle.bg, border: `1px solid ${statusStyle.border}`, borderRadius: 9999, padding: '5px 12px', cursor: derivedStatus === 'active' ? 'pointer' : 'default' }}><span style={{ width: 5, height: 5, borderRadius: '50%', background: statusStyle.color, animation: derivedStatus === 'active' ? 'blink 2s infinite' : 'none' }} />{statusLabel}</button>
-          {derivedStatus === 'active' && stopOpen && <button data-testid="mobile-director-stop" onClick={handleInterrupt} disabled={interruptInflight} style={{ display: 'block', marginTop: 6, marginLeft: 'auto', border: '1px solid #FDB8D4', borderRadius: 9999, background: '#FEE8F1', color: '#B5004F', fontFamily: 'JetBrains Mono, monospace', fontSize: 11, padding: '5px 12px', cursor: interruptInflight ? 'default' : 'pointer' }}>{interruptInflight ? 'stopping…' : 'stop'}</button>}
-          {derivedStatus === 'active' && interruptError && <div style={{ marginTop: 4, color: '#B5004F', fontFamily: 'JetBrains Mono, monospace', fontSize: 10 }}>{interruptError}</div>}
+          {derivedStatus === 'active' && stopOpen && <button data-testid="mobile-director-stop" onClick={handleInterrupt} disabled={interruptInflight} style={{ display: 'block', marginTop: 6, marginLeft: 'auto', border: '1px solid var(--bad-bd)', borderRadius: 9999, background: 'var(--bad-bg)', color: 'var(--bad)', fontFamily: 'JetBrains Mono, monospace', fontSize: 11, padding: '5px 12px', cursor: interruptInflight ? 'default' : 'pointer' }}>{interruptInflight ? 'stopping…' : 'stop'}</button>}
+          {derivedStatus === 'active' && interruptError && <div style={{ marginTop: 4, color: 'var(--bad)', fontFamily: 'JetBrains Mono, monospace', fontSize: 10 }}>{interruptError}</div>}
         </div>}
         <div style={{ ...mobileFloatingStyle, top: 'calc(env(safe-area-inset-top, 0px) + 60px)', left: 14 }}>
-          <button data-testid="mobile-director-overflow" onClick={() => setOverflowOpen(v => !v)} aria-label="Session controls" style={{ width: 36, height: 30, borderRadius: 9999, border: '1px solid rgba(228,226,218,0.9)', background: 'rgba(250,250,248,0.72)', color: '#75715E', fontSize: 18, cursor: 'pointer' }}>⋯</button>
-          {overflowOpen && <div data-testid="mobile-director-overflow-menu" style={{ marginTop: 5, width: 220, background: '#FAFAF8', border: '1px solid #E4E2DA', borderRadius: 10, boxShadow: '0 4px 16px rgba(39,40,34,0.16)', padding: 10 }}>
-            <label style={{ display: 'flex', gap: 7, alignItems: 'center', fontSize: 12, color: '#75715E' }}><input type="checkbox" checked={showReasoning} onChange={toggleReasoning} />show reasoning</label>
+          <button data-testid="mobile-director-overflow" onClick={() => setOverflowOpen(v => !v)} aria-label="Session controls" style={{ width: 36, height: 30, borderRadius: 9999, border: '1px solid rgba(228,226,218,0.9)', background: 'rgba(250,250,248,0.72)', color: 'var(--fg-soft)', fontSize: 18, cursor: 'pointer' }}>⋯</button>
+          {overflowOpen && <div data-testid="mobile-director-overflow-menu" style={{ marginTop: 5, width: 220, background: 'var(--bg)', border: '1px solid var(--rule)', borderRadius: 10, boxShadow: '0 4px 16px rgba(39,40,34,0.16)', padding: 10 }}>
+            <label style={{ display: 'flex', gap: 7, alignItems: 'center', fontSize: 12, color: 'var(--fg-soft)' }}><input type="checkbox" checked={showReasoning} onChange={toggleReasoning} />show reasoning</label>
             {session?.status !== 'closed' && <div style={{ marginTop: 8 }}><PlanModeSwitch value={sessionPlanMode} onChange={handleSetPlanMode} disabled={planModeInflight} /></div>}
             <div style={{ marginTop: 8, display: 'flex', gap: 4, flexWrap: 'wrap' }}>{session?.agentName && <ParamPill k="config" v={session.agentName} />}{config?.runtime && <ParamPill k="runtime" v={config.runtime} />}{config?.model && <ParamPill k="model" v={config.model} />}{config?.effort && <ParamPill k="effort" v={config.effort} />}{session?.userEmail && <ParamPill k="user" v={session.userEmail} />}</div>
-            {session?.status !== 'closed' && <button onClick={handleEndSession} disabled={ending} style={{ marginTop: 10, border: '1px solid #FDB8D4', borderRadius: 9999, padding: '4px 10px', background: 'transparent', color: '#B5004F', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>{ending ? 'Ending…' : 'End session'}</button>}
+            {session?.status !== 'closed' && <button onClick={handleEndSession} disabled={ending} style={{ marginTop: 10, border: '1px solid var(--bad-bd)', borderRadius: 9999, padding: '4px 10px', background: 'transparent', color: 'var(--bad)', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>{ending ? 'Ending…' : 'End session'}</button>}
           </div>}
         </div>
       </>}
@@ -3054,48 +3073,48 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
           data-testid="director-permission-banner"
           style={{
             flexShrink: 0,
-            background: '#FEE8F1', borderBottom: '1px solid #FDB8D4',
+            background: 'var(--bad-bg)', borderBottom: '1px solid var(--bad-bd)',
             padding: '10px 16px',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
             <span style={{
               fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-              color: '#B5004F', background: '#FDB8D4', borderRadius: 9999, padding: '2px 8px',
+              color: 'var(--bad)', background: 'var(--bad-bd)', borderRadius: 9999, padding: '2px 8px',
             }}>Approval needed</span>
             {permissionData.toolName && (
-              <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#272822' }}>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg)' }}>
                 {permissionData.toolName}
               </span>
             )}
             {permissionData.risk && (
               <span style={{
                 fontFamily: 'JetBrains Mono, monospace', fontSize: 9,
-                color: '#B5004F', background: '#FDB8D4', borderRadius: 9999, padding: '1px 6px',
+                color: 'var(--bad)', background: 'var(--bad-bd)', borderRadius: 9999, padding: '1px 6px',
                 letterSpacing: '0.08em', textTransform: 'uppercase',
               }}>{permissionData.risk}</span>
             )}
             <div style={{ flex: 1 }} />
             <button disabled={permissionInflight} onClick={() => handlePermissionDecide(permissionData.requestId, 'allow')} style={{
-              ...btnBase, background: permissionInflight ? '#CCCAC0' : 'oklch(40% 0.20 268)',
-              color: '#FFFFFF', border: 'none',
+              ...btnBase, background: permissionInflight ? 'var(--rule-strong)' : 'var(--accent)',
+              color: 'var(--fg-on-fill)', border: 'none',
             }}>Allow</button>
             <button disabled={permissionInflight} onClick={() => handlePermissionDecide(permissionData.requestId, 'allow_once')} style={{
-              ...btnBase, background: 'transparent', color: '#272822', border: '1px solid #CCCAC0',
+              ...btnBase, background: 'transparent', color: 'var(--fg)', border: '1px solid var(--rule-strong)',
             }}>Allow once</button>
             <button disabled={permissionInflight} onClick={() => handlePermissionDecide(permissionData.requestId, 'deny')} style={{
-              ...btnBase, background: 'transparent', color: '#B5004F', border: '1px solid #FDB8D4',
+              ...btnBase, background: 'transparent', color: 'var(--bad)', border: '1px solid var(--bad-bd)',
             }}>Deny</button>
           </div>
           {permissionError && (
-            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F' }}>
+            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)' }}>
               {permissionError}
             </div>
           )}
           {permissionData.input && Object.keys(permissionData.input).length > 0 && (
             <pre style={{
               fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
-              background: '#FEF0F6', border: '1px solid #FDB8D4', color: '#6B002F',
+              background: 'var(--bad-bg)', border: '1px solid var(--bad-bd)', color: 'var(--bad)',
               borderRadius: 4, padding: '6px 8px', margin: '4px 0 0 0',
               whiteSpace: 'pre-wrap', wordBreak: 'break-all', overflowX: 'auto',
             }}>{JSON.stringify(permissionData.input, null, 2)}</pre>
@@ -3109,14 +3128,14 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
           data-testid="director-plan-banner"
           style={{
             flexShrink: 0,
-            background: 'oklch(97% 0.02 268)', borderBottom: '1px solid oklch(85% 0.05 268)',
+            background: 'var(--bg-panel)', borderBottom: '1px solid var(--rule)',
             padding: '10px 16px',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{
                 fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-                color: 'oklch(40% 0.20 268)', background: 'oklch(92% 0.05 268)',
+                color: 'var(--accent)', background: 'var(--accent-bg)',
                 borderRadius: 9999, padding: '2px 8px',
               }}>Plan proposed</span>
               <div style={{ flex: 1 }} />
@@ -3129,7 +3148,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                   borderRadius: 4, padding: '4px 12px',
                   cursor: planDecideInflight ? 'not-allowed' : 'pointer',
                   opacity: planDecideInflight ? 0.6 : 1,
-                  background: 'oklch(40% 0.20 268)', color: '#FFFFFF', border: 'none',
+                  background: 'var(--accent)', color: 'var(--fg-on-fill)', border: 'none',
                   transition: 'opacity 0.12s',
                 }}
               >Accept</button>
@@ -3142,14 +3161,14 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                   borderRadius: 4, padding: '4px 12px',
                   cursor: planDecideInflight ? 'not-allowed' : 'pointer',
                   opacity: planDecideInflight ? 0.6 : 1,
-                  background: 'transparent', color: 'oklch(40% 0.20 268)',
-                  border: '1px solid oklch(85% 0.05 268)',
+                  background: 'transparent', color: 'var(--accent)',
+                  border: '1px solid var(--rule)',
                   transition: 'opacity 0.12s',
                 }}
               >Reject</button>
             </div>
           {planDecideError && (
-            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F', marginTop: 4 }}>
+            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 4 }}>
               {planDecideError}
             </div>
           )}
@@ -3168,17 +3187,17 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
           data-testid="director-reminder-banner"
           style={{
             flexShrink: 0,
-            background: 'oklch(97% 0.02 268)', borderBottom: '1px solid oklch(85% 0.05 268)',
+            background: 'var(--bg-panel)', borderBottom: '1px solid var(--rule)',
             padding: '10px 16px',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={{
               fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
-              color: '#8A5A00', background: '#FFF4E0',
+              color: 'var(--warn)', background: 'var(--warn-bg)',
               borderRadius: 9999, padding: '2px 8px',
             }}>Reminder not delivered</span>
-            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'oklch(40% 0.20 268)' }}>
+            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--accent)' }}>
               Plan approved, but the Director reminder could not be confirmed delivered.
             </div>
             <div style={{ flex: 1 }} />
@@ -3191,13 +3210,13 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                 borderRadius: 4, padding: '4px 12px',
                 cursor: resendReminderInflight ? 'not-allowed' : 'pointer',
                 opacity: resendReminderInflight ? 0.6 : 1,
-                background: 'oklch(40% 0.20 268)', color: '#FFFFFF', border: 'none',
+                background: 'var(--accent)', color: 'var(--fg-on-fill)', border: 'none',
                 transition: 'opacity 0.12s',
               }}
             >{resendReminderInflight ? 'Resending…' : 'Resend Director reminder'}</button>
           </div>
           {planDecideError && (
-            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#B5004F', marginTop: 4 }}>
+            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 4 }}>
               {planDecideError}
             </div>
           )}
@@ -3223,7 +3242,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
         <InlineConversationViewer
           messagesUrl={`/api/director/sessions/${encodeURIComponent(sessionId)}/messages`}
           showReasoning={showReasoning}
-          dark={false}
+          dark={themeIsDark()}
           extraMessages={optimisticMessages}
           onMessages={handleMessages}
           onWorking={setWorking}
@@ -3252,17 +3271,17 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       {/* Pinned prompt input — hidden when session is ended */}
       {session?.status === 'closed' ? (
         <div style={{
-          padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid #E4E2DA', flexShrink: 0,
+          padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid var(--rule)', flexShrink: 0,
           textAlign: 'center',
-          fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#75715E',
+          fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
         }}>Session ended</div>
       ) : (!isMobile || !pendingQuestion) ? (
-        <div style={{ padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid #E4E2DA', background: isMobile ? '#FAFAF8' : undefined, flexShrink: 0 }}>
+        <div style={{ padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid var(--rule)', background: isMobile ? 'var(--bg)' : undefined, flexShrink: 0 }}>
           {sendError && (
             <div style={{
               fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-              color: '#B5004F', background: '#FEE8F1',
-              border: '1px solid #FDB8D4', borderRadius: 4,
+              color: 'var(--bad)', background: 'var(--bad-bg)',
+              border: '1px solid var(--bad-bd)', borderRadius: 4,
               padding: '4px 10px', marginBottom: 8,
             }}>{sendError}</div>
           )}
@@ -3272,8 +3291,8 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
             onDrop={e => { e.preventDefault(); setDragOver(false); attach.handleFiles(e.dataTransfer.files); }}
             style={{
               display: 'flex', flexDirection: 'column', gap: 6,
-              background: dragOver ? '#EEF0FF' : '#FFFFFF',
-              border: dragOver ? '1px dashed oklch(40% 0.20 268)' : '1px solid #E4E2DA',
+              background: dragOver ? 'var(--accent-bg)' : 'var(--bg-card)',
+              border: dragOver ? '1px dashed var(--accent)' : '1px solid var(--rule)',
               borderRadius: isMobile ? 22 : 8, padding: isMobile ? '8px 8px 8px 16px' : '6px 8px',
             }}>
             <AttachmentChips attachments={attach.attachments} onRemove={attach.removeAttachment} />
@@ -3283,8 +3302,8 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                 title="Attach file"
                 style={{
                   flexShrink: 0, width: isMobile ? 30 : 28, height: isMobile ? 30 : 28, borderRadius: '50%',
-                  border: '1px solid #E4E2DA', cursor: 'pointer',
-                  background: '#FFFFFF', color: '#75715E',
+                  border: '1px solid var(--rule)', cursor: 'pointer',
+                  background: 'var(--bg-card)', color: 'var(--fg-soft)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                 }}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -3310,7 +3329,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                 style={{
                   flex: 1, border: 'none', outline: 'none', resize: 'none',
                   fontFamily: 'IBM Plex Sans, sans-serif', fontSize: isMobile ? 14 : 13,
-                  color: '#272822', background: 'transparent',
+                  color: 'var(--fg)', background: 'transparent',
                   lineHeight: 1.5, overflowY: 'hidden',
                 }}
               />
@@ -3322,14 +3341,14 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
                   flexShrink: 0, width: isMobile ? 30 : 28, height: isMobile ? 30 : 28, borderRadius: '50%',
                   border: 'none',
                   cursor: canSendMessage ? 'pointer' : 'default',
-                  background: canSendMessage ? 'oklch(40% 0.20 268)' : '#CCCAC0',
-                  color: '#FFFFFF', fontSize: 14,
+                  background: canSendMessage ? 'var(--accent)' : 'var(--rule-strong)',
+                  color: 'var(--fg-on-fill)', fontSize: 14,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   transition: 'background 0.15s',
                 }}>▸</button>
             </div>
           </div>
-          <div style={{ marginTop: 4, fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#CCCAC0' }}>
+          <div style={{ marginTop: 4, fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-ghost)' }}>
             ↵ to send · ⇧↵ for newline
           </div>
         </div>
@@ -3352,10 +3371,10 @@ function AgentView({ agent }) {
   const pane = usePaneOutput(`/api/agent/${encodeURIComponent(agent.window)}/output`, PANE_REFRESH_MS);
 
   const statusColors = {
-    running:   '#2D9B5A',
-    attention: '#F92672',
-    review:    '#7C5CBF',
-    idle:      '#B0ADA3',
+    running:   'var(--ok)',
+    attention: 'var(--bad)',
+    review:    'var(--review)',
+    idle:      'var(--fg-faint)',
   };
 
   const paneIssue = {
@@ -3369,8 +3388,8 @@ function AgentView({ agent }) {
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-        <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, color: '#272822', fontWeight: 500 }}>{agent.window}</span>
-        <span style={{ fontSize: 11, color: '#CCCAC0' }}>·</span>
+        <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, color: 'var(--fg)', fontWeight: 500 }}>{agent.window}</span>
+        <span style={{ fontSize: 11, color: 'var(--fg-ghost)' }}>·</span>
         <RoleTag role={agent.role} />
         <RuntimeChip runtime={agent.runtime} />
         <ModelChip model={agent.model} />
@@ -3378,10 +3397,10 @@ function AgentView({ agent }) {
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
           color: statusColors[agent.status],
-          background: agent.status === 'attention' ? '#FEE8F1' : 'transparent',
+          background: agent.status === 'attention' ? 'var(--bad-bg)' : 'transparent',
           padding: agent.status === 'attention' ? '2px 8px' : '0',
           borderRadius: 9999,
-          border: agent.status === 'attention' ? '1px solid #FDB8D4' : 'none',
+          border: agent.status === 'attention' ? '1px solid var(--bad-bd)' : 'none',
         }}>{AGENT_STATUS_LABEL[agent.status]}</span>
       </div>
 
@@ -3392,7 +3411,7 @@ function AgentView({ agent }) {
       />
 
       <div style={{ flex: 1, minHeight: 0, padding: '0 16px 16px' }}>
-        <AgentPane issue={paneIssue} window={agent.window} lines={pane.lines} error={pane.error} terminalDark={false} cardId={agent.card_id || agent.issueId || agent.id} />
+        <AgentPane issue={paneIssue} window={agent.window} lines={pane.lines} error={pane.error} terminalDark={themeIsDark()} cardId={agent.card_id || agent.issueId || agent.id} />
       </div>
     </div>
   );
@@ -3529,7 +3548,7 @@ function UsageIndicator({ usage }) {
       marginRight: 8,
       fontFamily: 'JetBrains Mono, monospace',
       fontSize: 11,
-      color: warn ? '#E07B00' : '#75715E',
+      color: warn ? 'var(--warn)' : 'var(--fg-soft)',
     }}>
       {text}
     </span>
@@ -3852,13 +3871,13 @@ function App() {
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
         <div style={{
           padding: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 2px) 12px 2px 4px' : '10px 16px',
-          borderBottom: '1px solid #E4E2DA',
+          borderBottom: '1px solid var(--rule)',
           display: isMobile && (directorSessionMatch || nav === 'status') ? 'none' : 'flex', alignItems: 'center', gap: 8,
-          background: '#FAFAF8', flexShrink: 0,
+          background: 'var(--bg)', flexShrink: 0,
         }}>
           {isMobile && !(directorSessionMatch || nav === 'status') && <MobileHamburger onClick={() => setDrawerOpen(true)} />}
-          <span data-testid="page-title" style={{ fontSize: isMobile ? 15 : 13, fontWeight: isMobile ? 600 : 500, color: '#272822' }}>{pageTitle}</span>
-          {!isMobile && <><span style={{ fontSize: 11, color: '#CCCAC0' }}>·</span><span data-testid="project-name" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: '#B0ADA3' }}>{projectName || '-'}</span><UsageIndicator usage={usage} /></>}
+          <span data-testid="page-title" style={{ fontSize: isMobile ? 15 : 13, fontWeight: isMobile ? 600 : 500, color: 'var(--fg)' }}>{pageTitle}</span>
+          {!isMobile && <><span style={{ fontSize: 11, color: 'var(--fg-ghost)' }}>·</span><span data-testid="project-name" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-faint)' }}>{projectName || '-'}</span><UsageIndicator usage={usage} /></>}
         </div>
 
         <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>

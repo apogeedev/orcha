@@ -78,7 +78,7 @@ test('escalated card shows needs-human pill and red tint; ordinary card does not
   await expect(normalCard.getByText('round 2')).toBeVisible();
   await expect(normalCard.getByText('needs human')).not.toBeAttached();
 
-  await expect(escalatedCard).toHaveCSS('background-color', 'rgb(254, 232, 241)');
+  await expect(escalatedCard).toHaveCSS('background-color', 'rgb(253, 184, 212)');
   await expect(normalCard).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
 

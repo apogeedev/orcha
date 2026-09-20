@@ -1,9 +1,9 @@
 const SEARCH_STATUS_COLORS = {
-  running:   '#2D9B5A',
-  attention: '#F92672',
-  review:    '#7C5CBF',
-  done:      '#B0ADA3',
-  idle:      '#B0ADA3',
+  running:   'var(--ok)',
+  attention: 'var(--bad)',
+  review:    'var(--review)',
+  done:      'var(--fg-faint)',
+  idle:      'var(--fg-faint)',
 };
 
 const SEARCH_STATUS_LABELS = {
@@ -20,7 +20,7 @@ function highlight(text, query) {
   return (
     <span>
       {text.slice(0, idx)}
-      <mark style={{ background: 'oklch(93% 0.04 268)', color: 'oklch(40% 0.20 268)', borderRadius: 2, padding: '0 1px' }}>
+      <mark style={{ background: 'var(--accent-bg)', color: 'var(--accent)', borderRadius: 2, padding: '0 1px' }}>
         {text.slice(idx, idx + query.length)}
       </mark>
       {text.slice(idx + query.length)}
@@ -117,16 +117,16 @@ function AgentSearch({ onSelect }) {
       {/* Input */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: 5,
-        background: isActive ? '#FFFFFF' : '#E9E8E0',
-        border: `1px solid ${isActive ? 'oklch(72% 0.12 268)' : '#DDDBD2'}`,
+        background: isActive ? 'var(--bg-card)' : 'var(--bg-panel-2)',
+        border: `1px solid ${isActive ? 'var(--accent-bd)' : 'var(--rule-strong)'}`,
         borderRadius: 4,
         padding: '4px 8px',
         transition: 'all 0.12s ease',
-        boxShadow: isActive ? '0 0 0 2px oklch(93% 0.04 268)' : 'none',
+        boxShadow: isActive ? '0 0 0 2px var(--accent-bg)' : 'none',
       }}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style={{ flexShrink: 0, opacity: isActive ? 0.6 : 0.4 }}>
-          <circle cx="4" cy="4" r="2.8" stroke={isActive ? 'oklch(48% 0.18 268)' : '#75715E'} strokeWidth="1.2"/>
-          <line x1="6.2" y1="6.2" x2="9" y2="9" stroke={isActive ? 'oklch(48% 0.18 268)' : '#75715E'} strokeWidth="1.2" strokeLinecap="round"/>
+          <circle cx="4" cy="4" r="2.8" stroke={isActive ? 'var(--accent)' : 'var(--fg-soft)'} strokeWidth="1.2"/>
+          <line x1="6.2" y1="6.2" x2="9" y2="9" stroke={isActive ? 'var(--accent)' : 'var(--fg-soft)'} strokeWidth="1.2" strokeLinecap="round"/>
         </svg>
 
         <input
@@ -143,7 +143,7 @@ function AgentSearch({ onSelect }) {
             background: 'transparent',
             fontFamily: 'JetBrains Mono, monospace',
             fontSize: 11,
-            color: '#272822',
+            color: 'var(--fg)',
             lineHeight: 1.4,
             minWidth: 0,
           }}
@@ -154,13 +154,13 @@ function AgentSearch({ onSelect }) {
             onMouseDown={e => { e.preventDefault(); setQuery(''); inputRef.current?.focus(); }}
             style={{
               border: 'none', background: 'none', cursor: 'pointer',
-              padding: '0 1px', color: '#B0ADA3', fontSize: 11, lineHeight: 1,
+              padding: '0 1px', color: 'var(--fg-faint)', fontSize: 11, lineHeight: 1,
               display: 'flex', alignItems: 'center',
             }}
           >
             <svg width="9" height="9" viewBox="0 0 9 9" fill="none">
-              <line x1="1.5" y1="1.5" x2="7.5" y2="7.5" stroke="#B0ADA3" strokeWidth="1.4" strokeLinecap="round"/>
-              <line x1="7.5" y1="1.5" x2="1.5" y2="7.5" stroke="#B0ADA3" strokeWidth="1.4" strokeLinecap="round"/>
+              <line x1="1.5" y1="1.5" x2="7.5" y2="7.5" stroke="var(--fg-faint)" strokeWidth="1.4" strokeLinecap="round"/>
+              <line x1="7.5" y1="1.5" x2="1.5" y2="7.5" stroke="var(--fg-faint)" strokeWidth="1.4" strokeLinecap="round"/>
             </svg>
           </button>
         )}
@@ -174,8 +174,8 @@ function AgentSearch({ onSelect }) {
             position: 'absolute',
             top: 'calc(100% + 3px)',
             left: 8, right: 8,
-            background: '#FFFFFF',
-            border: '1px solid #CCCAC0',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--rule-strong)',
             borderRadius: 4,
             boxShadow: '0 4px 14px rgba(39,40,34,0.12), 0 1px 3px rgba(39,40,34,0.08)',
             zIndex: 100,
@@ -186,18 +186,18 @@ function AgentSearch({ onSelect }) {
           {/* Header */}
           <div style={{
             padding: '5px 10px 4px',
-            borderBottom: '1px solid #E4E2DA',
+            borderBottom: '1px solid var(--rule)',
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           }}>
             <span style={{
               fontFamily: 'IBM Plex Sans, sans-serif',
               fontSize: 9, fontWeight: 500,
               letterSpacing: '0.1em', textTransform: 'uppercase',
-              color: '#B0ADA3',
+              color: 'var(--fg-faint)',
             }}>
               {query ? `${results.length} result${results.length !== 1 ? 's' : ''}` : 'Recent'}
             </span>
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, color: '#CDC9BC' }}>esc to close</span>
+            <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 9, color: 'var(--fg-ghost)' }}>esc to close</span>
           </div>
 
           {/* Results list */}
@@ -206,7 +206,7 @@ function AgentSearch({ onSelect }) {
               <div style={{
                 padding: '14px 10px',
                 fontFamily: 'JetBrains Mono, monospace',
-                fontSize: 11, color: '#CDC9BC',
+                fontSize: 11, color: 'var(--fg-ghost)',
                 textAlign: 'center',
               }}>
                 search unavailable
@@ -215,14 +215,14 @@ function AgentSearch({ onSelect }) {
               <div style={{
                 padding: '14px 10px',
                 fontFamily: 'JetBrains Mono, monospace',
-                fontSize: 11, color: '#CDC9BC',
+                fontSize: 11, color: 'var(--fg-ghost)',
                 textAlign: 'center',
               }}>
                 no match for "{query}"
               </div>
             ) : results.map((agent, i) => {
               const isHighlighted = i === activeIdx;
-              const dotColor = SEARCH_STATUS_COLORS[agent.status] || '#B0ADA3';
+              const dotColor = SEARCH_STATUS_COLORS[agent.status] || 'var(--fg-faint)';
 
               return (
                 <div
@@ -236,8 +236,8 @@ function AgentSearch({ onSelect }) {
                     padding: '6px 10px',
                     display: 'flex', flexDirection: 'column', gap: 2,
                     cursor: 'pointer',
-                    background: isHighlighted ? '#F2F1EB' : 'transparent',
-                    borderBottom: i < results.length - 1 ? '1px solid #F2F1EB' : 'none',
+                    background: isHighlighted ? 'var(--bg-panel)' : 'transparent',
+                    borderBottom: i < results.length - 1 ? '1px solid var(--rule-soft)' : 'none',
                     transition: 'background 0.08s',
                   }}
                 >
@@ -251,7 +251,7 @@ function AgentSearch({ onSelect }) {
                     <span style={{
                       fontFamily: 'JetBrains Mono, monospace',
                       fontSize: 11, fontWeight: 500,
-                      color: agent.status === 'done' ? '#A8A69C' : '#272822',
+                      color: agent.status === 'done' ? 'var(--fg-faint)' : 'var(--fg)',
                       letterSpacing: '-0.01em',
                     }}>
                       {highlight(agent.id, query)}
@@ -270,7 +270,7 @@ function AgentSearch({ onSelect }) {
                   <div style={{
                     fontFamily: 'IBM Plex Sans, sans-serif',
                     fontSize: 11,
-                    color: agent.status === 'done' ? '#B0ADA3' : '#75715E',
+                    color: agent.status === 'done' ? 'var(--fg-faint)' : 'var(--fg-soft)',
                     paddingLeft: 11,
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                     lineHeight: 1.3,
@@ -285,18 +285,18 @@ function AgentSearch({ onSelect }) {
           {/* Footer hint */}
           <div style={{
             padding: '4px 10px',
-            borderTop: '1px solid #F2F1EB',
+            borderTop: '1px solid var(--rule-soft)',
             display: 'flex', gap: 10, alignItems: 'center',
           }}>
             {[['↑↓', 'navigate'], ['↵', 'open']].map(([key, label]) => (
               <div key={key} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                 <kbd style={{
                   fontFamily: 'JetBrains Mono, monospace',
-                  fontSize: 9, color: '#75715E',
-                  background: '#F2F1EB', border: '1px solid #DDDBD2',
+                  fontSize: 9, color: 'var(--fg-soft)',
+                  background: 'var(--bg-panel)', border: '1px solid var(--rule-strong)',
                   borderRadius: 2, padding: '1px 4px', lineHeight: 1.5,
                 }}>{key}</kbd>
-                <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 9, color: '#CDC9BC' }}>{label}</span>
+                <span style={{ fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 9, color: 'var(--fg-ghost)' }}>{label}</span>
               </div>
             ))}
           </div>

@@ -138,7 +138,9 @@ async function mountWithFixture(page, messages) {
   await page.evaluate(() => {
     const container = document.createElement('div')
     container.id = 'test-viewer-mount'
-    container.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#fff;z-index:99999'
+    // Flex column like the real panes, so .cv-shell (flex:1 + overflow-y)
+    // owns scrolling and Playwright can scroll rows into view.
+    container.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#fff;z-index:99999;display:flex;flex-direction:column;min-height:0'
     document.body.appendChild(container)
     window._testViewerContainer = container
   })
@@ -212,13 +214,16 @@ test.describe('opencode todo block rendering', () => {
     test.setTimeout(30_000)
     await mountWithFixture(page, TODO_FIXTURE_MESSAGES)
 
-    // The bash tool call must appear with verb "Ran".
+    // The bash tool call must appear with verb "Ran"; its output is collapsed
+    // until the row is expanded.
     const toolMsg = page.locator('.cv-message--tool').first()
     await expect(toolMsg).toBeVisible({ timeout: 5_000 })
     await expect(toolMsg.locator('.cv-tool-call__name')).toContainText('bash')
     await expect(toolMsg.locator('.cv-tool-call__verb')).toContainText('Ran')
 
-    // Tool output must be visible.
+    await toolMsg.locator('.cv-tool-call__header').click()
+
+    // Tool output must be visible after expanding the row.
     await expect(toolMsg.locator('.cv-tool-output')).toContainText('file.txt')
   })
 
@@ -236,21 +241,34 @@ test.describe('opencode todo block rendering', () => {
     test.setTimeout(30_000)
     await mountWithFixture(page, OPENCODE_118_MESSAGES)
 
-    const explored = page.locator('.cv-exploring')
-    await expect(explored).toContainText('Read')
-    await expect(explored).toContainText('Search')
+    // The five consecutive read/grep/bash/edit/write calls coalesce into a
+    // single cluster; expanding it lists each as its own collapsed row.
+    const cluster = page.locator('.cv-tool-cluster')
+    await expect(cluster).toHaveCount(1, { timeout: 5_000 })
+    await expect(cluster.locator('.cv-tool-cluster__title')).toContainText('Ran 5 tools')
+    await cluster.locator('.cv-tool-cluster__header').click()
 
-    const bash = page.locator('.cv-message--tool').filter({ hasText: 'printf' }).last()
-    await expect(bash.locator('code.language-bash')).toContainText('printf')
-    await expect(bash.locator('.cv-tool-output__expand')).toBeVisible()
+    const clusterRows = cluster.locator('.cv-tool-call')
+    await expect(clusterRows).toHaveCount(5)
 
-    const edit = page.locator('.cv-message--tool').filter({ hasText: 'edit' })
+    const bashRow = clusterRows.filter({ hasText: 'printf' })
+    await bashRow.locator('.cv-tool-call__header').click()
+    await expect(bashRow.locator('code.language-bash')).toContainText('printf')
+    await expect(bashRow.locator('.cv-tool-output__expand')).toBeVisible()
+
+    const edit = clusterRows.filter({ hasText: 'edit' })
     await expect(edit).toContainText('Edited')
     await expect(edit).toContainText('/work/main.go')
-    const write = page.locator('.cv-message--tool').filter({ hasText: 'write' })
+    const write = clusterRows.filter({ hasText: 'write' })
     await expect(write).toContainText('Wrote')
     await expect(write).toContainText('/work/new.go')
-    await expect(page.locator('.cv-message--tool.failed').filter({ hasText: 'glob' })).toContainText('permission denied')
+
+    // The trailing failed glob call is a standalone row: failure glyph color
+    // and Failed verb, output only after expanding the row.
+    const glob = page.locator('.cv-message--tool.failed').filter({ hasText: 'glob' })
+    await expect(glob.locator('.cv-tool-call__verb')).toContainText('Failed')
+    await glob.locator('.cv-tool-call__header').click()
+    await expect(glob).toContainText('permission denied')
 
     const checkpoints = page.locator('.cv-message--checkpoint')
     await expect(checkpoints).toHaveCount(2)
@@ -278,11 +296,14 @@ test.describe('opencode todo block rendering', () => {
     test.setTimeout(30_000)
     await mountWithFixture(page, LEGACY_SHELL_MESSAGES)
 
-    const claudeBash = page.locator('.cv-message--tool').filter({ hasText: 'echo claude' })
-    const codexShell = page.locator('.cv-message--tool').filter({ hasText: 'echo codex' })
-    await expect(claudeBash).toContainText('Bash')
-    await expect(codexShell).toContainText('shell')
-    await expect(claudeBash.locator('code.language-bash')).toHaveCount(0)
-    await expect(codexShell.locator('code.language-bash')).toHaveCount(0)
+    // The consecutive Bash and shell calls coalesce into one cluster.
+    const cluster = page.locator('.cv-tool-cluster')
+    await expect(cluster).toHaveCount(1, { timeout: 5_000 })
+    await cluster.locator('.cv-tool-cluster__header').click()
+
+    const rows = cluster.locator('.cv-tool-call')
+    await expect(rows.filter({ hasText: 'echo claude' })).toContainText('Bash')
+    await expect(rows.filter({ hasText: 'echo codex' })).toContainText('shell')
+    await expect(cluster.locator('code.language-bash')).toHaveCount(0)
   })
 })

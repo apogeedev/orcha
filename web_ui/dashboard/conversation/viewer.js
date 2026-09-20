@@ -10,21 +10,6 @@
 
 const POLL_INTERVAL_MS = 1500
 
-/* ── Explore tool set ────────────────────────────────────────────── */
-
-const EXPLORE_TOOLS = new Set([
-  'Read', 'Glob', 'Grep', 'LS',
-  'read_file', 'list_files', 'search_files',
-  // OpenCode 1.18.x uses lowercase tool names.
-  'read', 'grep', 'glob', 'task', 'todowrite',
-])
-
-const VERB_BY_TOOL = {
-  Read: 'Read', Glob: 'Glob', Grep: 'Search', LS: 'List',
-  read_file: 'Read', list_files: 'List', search_files: 'Search',
-  read: 'Read', grep: 'Search', glob: 'Find', task: 'Task', todowrite: 'Updated todos',
-}
-
 /* ── Runtime detection ───────────────────────────────────────────── */
 
 // isOpencodePayload identifies payloads that came from the opencode SQLite
@@ -168,7 +153,6 @@ function oneLine(s, max) {
   if (t.length > max) t = t.slice(0, max - 1) + '…'
   return t
 }
-function isExploreTool(name) { return !!name && EXPLORE_TOOLS.has(name) }
 function isExitPlanModeTool(name) { return name === 'ExitPlanMode' }
 function isAskUserQuestionTool(name) { return name === 'AskUserQuestion' }
 function getExitPlanModePlan(input) {
@@ -342,7 +326,6 @@ function buildToolCallViews(rows) {
       argRaw: rawArgsBlock(toolName, argInput),
       outputText,
       outputIsError,
-      isExploring: !outputIsError && isExploreTool(toolName),
     })
   }
   return out
@@ -681,6 +664,20 @@ function stripImageAttachmentMarkers(text) {
   return { text: stripped, images }
 }
 
+function Avatar({ kind, lead }) {
+  // kind: 'user' | 'assistant' | null. A null kind renders the empty
+  // placeholder that keeps the alignment rail continuous. `lead` marks the
+  // first assistant message after a user turn, which is the only one that
+  // shows the C avatar.
+  return (
+    <div className="cv-message__bullet" aria-hidden>
+      <div className={`cv-avatar${lead ? ' cv-avatar--lead' : ''}`}>
+        {kind === 'user' ? 'ME' : lead ? 'C' : ''}
+      </div>
+    </div>
+  )
+}
+
 function UserMessage({ row }) {
   let text = ''
   const rt = detectRuntime(row.payload)
@@ -696,7 +693,7 @@ function UserMessage({ row }) {
   const { text: displayText, images } = stripImageAttachmentMarkers(text)
   return (
     <div className="cv-message cv-message--user">
-      <div className="cv-message__bullet" aria-hidden>›</div>
+      <Avatar kind="user" />
       <div className="cv-message__body">
         {displayText && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{displayText}</div>}
         {images.length > 0 && (
@@ -713,7 +710,7 @@ function UserMessage({ row }) {
 
 /* ── AssistantMessage ────────────────────────────────────────────── */
 
-function AssistantMessage({ row }) {
+function AssistantMessage({ row, lead }) {
   let text = ''
   const rt = detectRuntime(row.payload)
   if (rt === 'claude') text = extractClaudeAssistantText(row.payload)
@@ -721,7 +718,7 @@ function AssistantMessage({ row }) {
   else text = (row.rendered_text || '').replace(/^ASSISTANT:\s*/, '').replace(/\n+$/, '')
   return (
     <div className="cv-message cv-message--assistant">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <Avatar kind="assistant" lead={lead} />
       <div className="cv-message__body">
         <MarkdownContent source={text} />
       </div>
@@ -740,7 +737,7 @@ function Reasoning({ row }) {
   if (!text.trim()) return null
   return (
     <div className="cv-message cv-message--reasoning">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{text}</div>
     </div>
   )
@@ -800,39 +797,77 @@ function toolVerb(view) {
   return 'Ran'
 }
 
-function ToolCall({ view }) {
+// toolGlyph returns (character, css-class) for the status mark at the head of
+// a collapsed tool row: check for success, cross for failure, half-circle for
+// still-running.
+function toolGlyph(view) {
+  if (view.outputIsError) return { ch: '✕', cls: 'fail' }
+  if (!view.toolResult) return { ch: '◐', cls: 'run' }
+  return { ch: '✓', cls: 'ok' }
+}
+
+// ToolRow is the collapsed-by-default tool line itself: one clickable header
+// plus, when expanded, a detail block holding the args and the tool output.
+// Expansion is local (never persisted — a poll-driven list would need an
+// unbounded storage story) and a resultless call renders no caret and does
+// not respond to clicks. ToolCall wraps it with the message chrome (grid row
+// + avatar placeholder); ToolCluster renders bare ToolRows.
+function ToolRow({ view }) {
+  const [expanded, setExpanded] = React.useState(false)
   const failed = view.outputIsError
   const verb = toolVerb(view)
+  const glyph = toolGlyph(view)
   const isShell = SHELL_TOOLS.has(view.toolName)
   // Claude's Bash and Codex's shell calls already have established compact
   // rendering. The highlighted command block is specific to OpenCode bash.
   const showOpenCodeShellCommand = view.toolName === 'bash'
-  const isAskUserQuestion = view.toolName === 'AskUserQuestion'
+  const hasResult = !!view.toolResult
+  const clickable = hasResult
   const headLines = isShell ? 40 : 3
   const tailLines = isShell ? 10 : 2
   return (
-    <div className={`cv-message cv-message--tool${isAskUserQuestion ? ' cv-message--ask-user-question' : ''}${failed ? ' failed' : ''}`}>
-      <div className="cv-message__bullet" aria-hidden>•</div>
-      <div className="cv-message__body">
-        <div className="cv-tool-call__header">
-          <span className={`cv-tool-call__verb${failed ? ' failed' : ''}`}>{verb}</span>
-          <span className="cv-tool-call__name">{view.toolName || 'tool'}</span>
-          {view.argSummary && <span className="cv-tool-call__summary">{view.argSummary}</span>}
+    <div className={`cv-tool-call${failed ? ' failed' : ''}`}>
+      <div
+        className={`cv-tool-call__header${clickable ? ' cv-tool-call__header--clickable' : ''}`}
+        onClick={clickable ? () => setExpanded(v => !v) : undefined}
+        role={clickable ? 'button' : undefined}
+      >
+        <span className={`cv-tool-call__glyph cv-tool-call__glyph--${glyph.cls}`} aria-hidden>{glyph.ch}</span>
+        <span className={`cv-tool-call__verb${failed ? ' failed' : ''}`}>{verb}</span>
+        <span className="cv-tool-call__name">{view.toolName || 'tool'}</span>
+        {view.argSummary && <span className="cv-tool-call__summary">{view.argSummary}</span>}
+        {hasResult && <span className="cv-tool-call__caret" aria-hidden>{expanded ? '▾' : '▸'}</span>}
+      </div>
+      {expanded && (
+        <div className="cv-tool-call__detail">
+          {showOpenCodeShellCommand && view.argRaw && (
+            <HighlightedCode language="bash" value={view.argRaw} />
+          )}
+          {!isShell && view.argRaw && view.argRaw !== view.argSummary && (
+            <details>
+              <summary style={{ cursor: 'pointer', color: 'var(--cv-text-dim)', fontFamily: 'var(--cv-font-mono)', fontSize: 12 }}>
+                args
+              </summary>
+              <div style={{ marginTop: 4 }}>
+                <HighlightedCode language={view.argLanguage} value={view.argRaw} />
+              </div>
+            </details>
+          )}
+          <ToolOutput text={view.outputText} headLines={headLines} tailLines={tailLines} isError={failed} />
         </div>
-        {showOpenCodeShellCommand && view.argRaw && (
-          <HighlightedCode language="bash" value={view.argRaw} />
-        )}
-        {!isShell && view.argRaw && view.argRaw !== view.argSummary && (
-          <details>
-            <summary style={{ cursor: 'pointer', color: 'var(--cv-text-dim)', fontFamily: 'var(--cv-font-mono)', fontSize: 12 }}>
-              args
-            </summary>
-            <div style={{ marginTop: 4 }}>
-              <HighlightedCode language={view.argLanguage} value={view.argRaw} />
-            </div>
-          </details>
-        )}
-        <ToolOutput text={view.outputText} headLines={headLines} tailLines={tailLines} isError={failed} />
+      )}
+    </div>
+  )
+}
+
+function ToolCall({ view }) {
+  const failed = view.outputIsError
+  const isAskUserQuestion = view.toolName === 'AskUserQuestion'
+  return (
+    <div className={`cv-message cv-message--tool${isAskUserQuestion ? ' cv-message--ask-user-question' : ''}${failed ? ' failed' : ''}`}>
+      <div className="cv-message__bullet" aria-hidden />
+      <div className="cv-message__body">
+        <ToolRow view={view} />
       </div>
     </div>
   )
@@ -846,7 +881,7 @@ function PlanBlock({ view }) {
   if (!plan.trim()) return <ToolCall view={view} />
   return (
     <div className={`cv-message cv-message--plan${view.outputIsError ? ' failed' : ''}`}>
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-plan">
           <div className="cv-plan__header">
@@ -874,7 +909,7 @@ function OpencodeToDoBlock({ row }) {
   const items = Array.isArray(payload.items) ? payload.items : []
   if (!items.length) return (
     <div className="cv-message cv-message--plan">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-plan">
           <div className="cv-plan__header">
@@ -892,7 +927,7 @@ function OpencodeToDoBlock({ row }) {
 
   return (
     <div className="cv-message cv-message--plan">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-plan">
           <div className="cv-plan__header">
@@ -920,7 +955,7 @@ function OpencodeToDoBlock({ row }) {
 function AskUserQuestionAnsweredView({ questions, resolvedAnswers }) {
   return (
     <div className="cv-message cv-message--tool cv-message--ask-user-question">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-askq">
           <div className="cv-askq__header">
@@ -999,7 +1034,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
     const summary = view.outputText ? oneLine(view.outputText, 120) : ''
     return (
       <div className="cv-message cv-message--tool cv-message--ask-user-question">
-        <div className="cv-message__bullet" aria-hidden>•</div>
+        <div className="cv-message__bullet" aria-hidden />
         <div className="cv-message__body">
           <div className="cv-tool-call__header">
             <span className="cv-tool-call__verb">Answered</span>
@@ -1108,7 +1143,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
 
   return (
     <div className="cv-message cv-message--tool cv-message--ask-user-question">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-askq">
           <div className="cv-askq__header">
@@ -1225,7 +1260,7 @@ function ApplyPatchBlock({ view }) {
   const patch = extractApplyPatchText(view)
   return (
     <div className={`cv-message cv-message--tool${failed ? ' failed' : ''}`}>
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-tool-call__header">
           <span className={`cv-tool-call__verb${failed ? ' failed' : ''}`}>{failed ? 'Failed' : 'Applied'}</span>
@@ -1254,7 +1289,7 @@ function FileCheckpointBlock({ row }) {
   const diff = extractCheckpointDiff(payload)
   return (
     <div className="cv-message cv-message--checkpoint">
-      <div className="cv-message__bullet" aria-hidden>•</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-checkpoint__header">
           <span>Checkpoint</span>{hash && <code>{hash}</code>}
@@ -1300,7 +1335,7 @@ function RuntimeErrorBlock({ row }) {
   const message = sanitizeRuntimeErrorMessage(payload.message)
   return (
     <div className="cv-message cv-message--runtime-error" role="alert">
-      <div className="cv-message__bullet" aria-hidden>!</div>
+      <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
         <div className="cv-runtime-error__title">OpenCode failed{status ? ` · ${status}` : ''}</div>
         <div className="cv-runtime-error__name">{name}</div>
@@ -1315,20 +1350,50 @@ function CompactionBlock({ row }) {
   return <div className="cv-compaction">Context compacted{payload.auto ? ' automatically' : ''}.</div>
 }
 
-/* ── ExploringBlock ──────────────────────────────────────────────── */
+/* ── ToolCluster ─────────────────────────────────────────────────── */
 
-function ExploringBlock({ views }) {
+// ToolCluster groups any 2+ consecutive tool rows into one card. The header
+// reads "Ran N tools" with per-status counts; collapsed it peeks at the first
+// tool with a "+N more" hint, expanded it lists every tool as its own
+// collapsed row. Plan blocks, diffs and AskUserQuestion widgets are classified
+// separately and never land here.
+function ToolCluster({ views }) {
+  const [expanded, setExpanded] = React.useState(false)
+  const okCount = views.filter(v => v.toolResult && !v.outputIsError).length
+  const failCount = views.filter(v => v.outputIsError).length
+  const runCount = views.length - okCount - failCount
+  const first = views[0]
+  const firstGlyph = toolGlyph(first)
   return (
-    <div className="cv-exploring">
-      <div className="cv-exploring__bullet" aria-hidden>•</div>
-      <div>
-        <div className="cv-exploring__title">Explored</div>
-        {views.map(v => (
-          <div className="cv-exploring__row" key={v.toolCall.seq}>
-            <span className="cv-exploring__verb">{VERB_BY_TOOL[v.toolName] || v.toolName}</span>
-            <span className="cv-exploring__arg">{v.argSummary || '(no args)'}</span>
+    <div className="cv-message cv-message--tool cv-tool-cluster">
+      <div className="cv-message__bullet" aria-hidden />
+      <div className="cv-message__body">
+        <div
+          className="cv-tool-cluster__header cv-tool-call__header--clickable"
+          onClick={() => setExpanded(v => !v)}
+          role="button"
+        >
+          <span className="cv-tool-cluster__title">Ran {views.length} tool{views.length !== 1 ? 's' : ''}</span>
+          {okCount > 0 && <span className="cv-tool-cluster__count-ok">{okCount} ok</span>}
+          {failCount > 0 && <span className="cv-tool-cluster__count-fail">{failCount} failed</span>}
+          {runCount > 0 && <span className="cv-tool-cluster__count-run">{runCount} running</span>}
+          <span className="cv-tool-cluster__caret" aria-hidden>{expanded ? '▾' : '▸'}</span>
+        </div>
+        {expanded ? (
+          <div className="cv-tool-cluster__rows">
+            {views.map(v => <ToolRow key={messageKey(v.toolCall)} view={v} />)}
           </div>
-        ))}
+        ) : (
+          <div className="cv-tool-cluster__peek cv-tool-call__header">
+            <span className={`cv-tool-call__glyph cv-tool-call__glyph--${firstGlyph.cls}`} aria-hidden>{firstGlyph.ch}</span>
+            <span className={`cv-tool-call__verb${first.outputIsError ? ' failed' : ''}`}>{toolVerb(first)}</span>
+            <span className="cv-tool-call__name">{first.toolName || 'tool'}</span>
+            {first.argSummary && <span className="cv-tool-call__summary">{first.argSummary}</span>}
+            {views.length > 1 && (
+              <span className="cv-tool-cluster__more">+{views.length - 1} more</span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1404,20 +1469,23 @@ function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs) {
   return null
 }
 
-function coalesceExploring(items) {
+// coalesceToolClusters groups any 2+ consecutive tool rows into one cluster
+// card. Only plain 'tool' items group — plan, askuserquestion and apply_patch
+// keep rendering as their own rows.
+function coalesceToolClusters(items) {
   const out = []
   let run = []
   const flush = () => {
     if (!run.length) return
     if (run.length >= 2) {
-      out.push({ kind: 'exploring', views: run, key: `expl-${messageKey(run[0].toolCall)}-${messageKey(run[run.length - 1].toolCall)}` })
+      out.push({ kind: 'tool_cluster', views: run.map(i => i.view), key: `cluster-${messageKey(run[0].view.toolCall)}-${messageKey(run[run.length - 1].view.toolCall)}` })
     } else {
-      out.push({ kind: 'tool', view: run[0], key: `m-${messageKey(run[0].toolCall)}` })
+      out.push(run[0])
     }
     run = []
   }
   for (const item of items) {
-    if (item.kind === 'tool' && item.view.isExploring) { run.push(item.view); continue }
+    if (item.kind === 'tool') { run.push(item); continue }
     flush()
     out.push(item)
   }
@@ -1425,10 +1493,31 @@ function coalesceExploring(items) {
   return out
 }
 
+// stampAvatars walks the coalesced items and marks which assistant message is
+// the first after a user turn (the only one that renders the C avatar); all
+// other rows keep the rail with an empty placeholder.
+function stampAvatars(items) {
+  let pendingLead = false
+  return items.map(item => {
+    if (item.kind === 'user') {
+      pendingLead = true
+      return item
+    }
+    if (item.kind === 'assistant') {
+      if (pendingLead) {
+        pendingLead = false
+        return { ...item, lead: true }
+      }
+      return item
+    }
+    return item
+  })
+}
+
 function RenderedItem({ item, directorSessionId, answeredMap }) {
   switch (item.kind) {
     case 'user': return <UserMessage row={item.row} />
-    case 'assistant': return <AssistantMessage row={item.row} />
+    case 'assistant': return <AssistantMessage row={item.row} lead={item.lead} />
     case 'reasoning': return <Reasoning row={item.row} />
     case 'plan': return <PlanBlock view={item.view} />
     case 'opencode_todo': return <OpencodeToDoBlock row={item.row} />
@@ -1438,7 +1527,7 @@ function RenderedItem({ item, directorSessionId, answeredMap }) {
     case 'askuserquestion': return <AskUserQuestionWidget view={item.view} directorSessionId={directorSessionId} answeredMap={answeredMap} />
     case 'tool': return <ToolCall view={item.view} />
     case 'apply_patch': return <ApplyPatchBlock view={item.view} />
-    case 'exploring': return <ExploringBlock views={item.views} />
+    case 'tool_cluster': return <ToolCluster views={item.views} />
     default: return null
   }
 }
@@ -1458,7 +1547,7 @@ function MessageList({ messages, showReasoning, directorSessionId, answeredMap }
       if (row.role === 'opencode_todo' && row.seq !== lastTodoSeq) return null
       return classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs)
     }).filter(Boolean)
-    return coalesceExploring(raw)
+    return stampAvatars(coalesceToolClusters(raw))
   }, [messages, showReasoning])
 
   return (

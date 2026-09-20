@@ -1,0 +1,131 @@
+/*
+ * Dashboard design tokens.
+ *
+ * :root is the default warm beige theme (today's literals, named).
+ * [data-theme="light"] and [data-theme="dark"] are set on <html> by App via
+ * document.documentElement.dataset.theme, read from localStorage["orcha:theme"].
+ * An unset data-theme renders the beige :root block, keeping the pre-token
+ * appearance. Foreground and semantic tokens intentionally inherit from :root
+ * in the light override — only surfaces and rules differ there.
+ */
+
+:root {
+  --bg:          #FAFAF8;
+  --bg-panel:    #F2F1EB;
+  --bg-panel-2:  #E9E8E0;
+  --bg-card:     #FFFFFF;
+  --bg-chrome:   #EDEBE3;
+  --bg-hover:    #E4E2DA;
+
+  --rule:         #E4E2DA;
+  --rule-soft:    #ECEAE2;
+  --rule-strong:  #CCCAC0;
+
+  --fg:         #272822;
+  --fg-mid:     #5A5850;
+  --fg-soft:    #75715E;
+  --fg-faint:   #B0ADA3;
+  --fg-ghost:   #CDC9BC;
+  --fg-on-fill: #FFFFFF;
+
+  --accent:    oklch(48% 0.18 268);
+  --accent-bg: oklch(88% 0.08 268);
+  --accent-bd: oklch(68% 0.16 268);
+
+  --shadow-sm: 0 1px 2px rgba(39, 40, 34, 0.05);
+  --shadow-md: 0 2px 6px rgba(39, 40, 34, 0.10);
+  --shadow-lg: 0 10px 28px rgba(39, 40, 34, 0.18);
+
+  /* Semantic triads: --<role> / --<role>-bg / --<role>-bd */
+  --ok:        #2D7D46;
+  --ok-bg:     #D6F0E2;
+  --ok-bd:     #7DCB9E;
+
+  --work:      #1F6FB2;
+  --work-bg:   #DCEAF9;
+  --work-bd:   #8FBEE6;
+
+  --queued:     #6A4FC4;
+  --queued-bg:  #EAE4FB;
+  --queued-bd:  #B9A8EB;
+
+  --warn:      #8A5A00;
+  --warn-bg:   #FFF4E0;
+  --warn-bd:   #F0C060;
+
+  --bad:      #B5004F;
+  --bad-bg:   #FDB8D4;
+  --bad-bd:   #F9609E;
+
+  --review:     #7C5CBF;
+  --review-bg:  #F0EBFF;
+  --review-bd:  #C4B0EE;
+
+  --info:      #0A6F8F;
+  --info-bg:   #DAEEF8;
+  --info-bd:   #8DCCE0;
+}
+
+[data-theme="light"] {
+  --bg:          #FCFCFB;
+  --bg-panel:    #F6F6F4;
+  --bg-panel-2:  #EFEEEA;
+  --bg-card:     #FFFFFF;
+  --bg-chrome:   #F2F1ED;
+  --bg-hover:    #E9E8E1;
+
+  --rule:         #E6E5DF;
+  --rule-soft:    #EFEEE8;
+  --rule-strong:  #D2D0C7;
+}
+
+[data-theme="dark"] {
+  --bg:          #181815;
+  --bg-panel:    #1F1F1B;
+  --bg-panel-2:  #25241F;
+  --bg-card:     #25241F;
+  --bg-chrome:   #1B1B17;
+  --bg-hover:    #2E2D27;
+
+  --rule:         #2F2E27;
+  --rule-soft:    #26251F;
+  --rule-strong:  #3D3B33;
+
+  --fg:         #E8E6DA;
+  --fg-mid:     #BDBAA8;
+  --fg-soft:    #8A8772;
+  --fg-faint:   #5F5C50;
+  --fg-ghost:   #46443B;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.50);
+  --shadow-lg: 0 10px 28px rgba(0, 0, 0, 0.60);
+
+  --ok:        #7DD8A0;
+  --ok-bg:     #1E3526;
+  --ok-bd:     #2E5C40;
+
+  --work:      #7FBEEA;
+  --work-bg:   #16293A;
+  --work-bd:   #2C4C6B;
+
+  --queued:     #A492E0;
+  --queued-bg:  #241E38;
+  --queued-bd:  #423769;
+
+  --warn:      #E8B860;
+  --warn-bg:   #3A2D14;
+  --warn-bd:   #6E4F1F;
+
+  --bad:      #F36D9C;
+  --bad-bg:   #3A1726;
+  --bad-bd:   #6C2848;
+
+  --review:     #B49EE8;
+  --review-bg:  #2B2244;
+  --review-bd:  #4A3D78;
+
+  --info:      #76C3DE;
+  --info-bg:   #14323F;
+  --info-bd:   #2A5566;
+}

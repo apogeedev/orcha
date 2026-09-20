@@ -1,33 +1,34 @@
 /**
- * StatusBadge — reusable status indicator (light theme)
- * Exports: StatusBadge, RuntimeChip, RoleTag, IssueId, STATUS_STYLES
+ * StatusBadge — reusable status indicator, token-driven.
+ * Colors come from theme.css semantic triads, so every chip follows the
+ * active data-theme. Exports: StatusBadge, RuntimeChip, RoleTag, IssueId, STATUS_STYLES
  */
 
-const HUMAN_STYLE = { bg: '#FEE8F1', color: '#B5004F', border: '#FDB8D4' };
+const HUMAN_STYLE = { bg: 'var(--bad-bg)', color: 'var(--bad)', border: 'var(--bad-bd)' };
 
 const STATUS_STYLES = {
-  running:    { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  queued:     { bg: '#FCDFA8', color: '#7A4000', border: '#F0A830' },
-  failed:     { bg: '#FDB8D4', color: '#8C0038', border: '#F9609E' },
-  review:     { bg: '#E2D5FF', color: '#42237A', border: '#A880F0' },
-  info:       { bg: '#B8E4F5', color: '#034D6A', border: '#5CC0E0' },
-  idle:       { bg: '#E9E8E0', color: '#75715E', border: '#CCCAC0' },
-  healthy:    { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  classified: { bg: 'oklch(88% 0.08 268)', color: 'oklch(40% 0.20 268)', border: 'oklch(68% 0.16 268)' },
+  running:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  queued:     { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
+  failed:     { bg: 'var(--bad-bg)', color: 'var(--bad)', border: 'var(--bad-bd)' },
+  review:     { bg: 'var(--review-bg)', color: 'var(--review)', border: 'var(--review-bd)' },
+  info:       { bg: 'var(--info-bg)', color: 'var(--info)', border: 'var(--info-bd)' },
+  idle:       { bg: 'var(--bg-panel-2)', color: 'var(--fg-soft)', border: 'var(--rule-strong)' },
+  healthy:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  classified: { bg: 'var(--accent-bg)', color: 'var(--accent)', border: 'var(--accent-bd)' },
 };
 
 const RUNTIME_STYLES = {
-  claude:   { bg: '#B8E4F5', color: '#034D6A', border: '#5CC0E0' },
-  codex:    { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  opencode: { bg: '#FCDFA8', color: '#7A4000', border: '#F0A830' },
+  claude:   { bg: 'var(--info-bg)', color: 'var(--info)', border: 'var(--info-bd)' },
+  codex:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  opencode: { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
 };
 
-const MODEL_STYLE = { bg: '#E9E8E0', color: '#75715E', border: '#CCCAC0' };
+const MODEL_STYLE = { bg: 'var(--bg-panel-2)', color: 'var(--fg-soft)', border: 'var(--rule-strong)' };
 
 const EFFORT_STYLES = {
-  low:    { bg: '#C8EEDA', color: '#155C34', border: '#7DCB9E' },
-  medium: { bg: '#FCDFA8', color: '#7A4000', border: '#F0A830' },
-  high:   { bg: '#FDB8D4', color: '#8C0038', border: '#F9609E' },
+  low:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  medium: { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
+  high:   { bg: 'var(--bad-bg)', color: 'var(--bad)', border: 'var(--bad-bd)' },
 };
 
 function StatusBadge({ status, label }) {
@@ -102,8 +103,8 @@ function RoleTag({ role }) {
     <span style={{
       display: 'inline-flex', alignItems: 'center',
       padding: '1px 6px', borderRadius: 3,
-      fontSize: 10, fontFamily: 'JetBrains Mono, monospace', color: '#75715E',
-      background: '#F2F1EB', border: '1px solid #CCCAC0',
+      fontSize: 10, fontFamily: 'JetBrains Mono, monospace', color: 'var(--fg-soft)',
+      background: 'var(--bg-panel)', border: '1px solid var(--rule-strong)',
     }}>[{role}]</span>
   );
 }
@@ -112,7 +113,7 @@ function IssueId({ id, active }) {
   return (
     <span style={{
       fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
-      color: active ? 'oklch(40% 0.20 268)' : '#B0ADA3',
+      color: active ? 'var(--accent)' : 'var(--fg-faint)',
     }}>{id}</span>
   );
 }

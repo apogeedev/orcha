@@ -1,14 +1,14 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html, body, #root { height: 100%; }
 body {
-  background: #FAFAF8;
+  background: var(--bg);
   font-family: 'IBM Plex Sans', sans-serif;
-  color: #272822;
+  color: var(--fg);
   -webkit-font-smoothing: antialiased;
 }
 ::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: #F2F1EB; }
-::-webkit-scrollbar-thumb { background: #CCCAC0; border-radius: 2px; }
+::-webkit-scrollbar-track { background: var(--bg-panel); }
+::-webkit-scrollbar-thumb { background: var(--rule-strong); border-radius: 2px; }
 @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pushPop { 0%{transform:scale(0.4);opacity:0} 60%{transform:scale(1.12)} 100%{transform:scale(1);opacity:1} }

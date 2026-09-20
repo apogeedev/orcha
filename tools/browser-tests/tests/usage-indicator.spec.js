@@ -103,5 +103,5 @@ test('warning color applied when any percentage >= 80', async ({ page }) => {
   const chip = page.getByText(/Codex\s+10%\s*\/\s*20%\s*\|\s*Claude\s+85%\s*\/\s*30%/);
   await expect(chip).toBeVisible();
   const color = await chip.evaluate((el) => getComputedStyle(el).color);
-  expect(color).toBe('rgb(224, 123, 0)');
+  expect(color).toBe('rgb(138, 90, 0)');
 });

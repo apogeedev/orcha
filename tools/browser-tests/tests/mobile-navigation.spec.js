@@ -136,7 +136,7 @@ test('navigation closes the drawer and displays status-derived counts, rounds, a
   await expect(countBadges.nth(1)).toHaveText('3');
   const usage = page.getByTestId('mobile-drawer').locator('div').last();
   await expect(usage).toContainText('Codex 82% / 61%');
-  await expect(usage.locator('span')).toHaveCSS('color', 'rgb(224, 123, 0)');
+  await expect(usage.locator('span')).toHaveCSS('color', 'rgb(138, 90, 0)');
   const agent = page.getByTestId('mobile-agent-orcha-review');
   await expect(agent).toContainText('round 2');
   await agent.click();
