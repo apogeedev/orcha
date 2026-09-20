@@ -13,7 +13,129 @@ const WINDOW_STATUS_COLORS = {
   idle:      'var(--fg-faint)',
 };
 
-function Sidebar({ active, onNav, project, daemonRunning, agents, error, archivedTab, onSelectArchived, directors, onRenameSession, isMobile, drawerOpen, onCloseDrawer, stats, usage }) {
+// SidebarSessionRow renders one director-session row and is shared by the
+// Director and Bug Report sections: both navigate to `director:<id>`, which
+// DirectorSessionView renders regardless of the session's kind. Rename state
+// and handlers come in via `shared` so both sections edit consistently.
+function SidebarSessionRow({ session, active, shared, testid }) {
+  const isActive = active === `director:${session.id}`;
+  const isAttention = session.windowStatus === 'attention';
+  const dotColor = WINDOW_STATUS_COLORS[session.windowStatus] || 'var(--fg-faint)';
+  const isEditing = shared.editingId === session.id;
+  return (
+    <div
+      {...(testid ? { 'data-testid': testid } : {})}
+      onClick={() => { if (!isEditing) shared.onNav(`director:${session.id}`); }}
+      onMouseEnter={() => shared.setHoveredId(session.id)}
+      onMouseLeave={() => shared.setHoveredId(null)}
+      style={{
+        padding: '5px 8px',
+        borderRadius: 4,
+        marginBottom: 1,
+        fontSize: 12,
+        fontFamily: 'JetBrains Mono, monospace',
+        color: isAttention ? 'var(--warn)' : isActive ? 'var(--fg)' : 'var(--fg-soft)',
+        background: isAttention ? 'var(--warn-bg)'
+          : isActive ? 'var(--bg-panel-2)'
+          : session.windowStatus === 'running' ? 'var(--ok-bg)'
+          : 'transparent',
+        border: isActive && isAttention ? '2px solid var(--warn-bd)' : isAttention ? '1px solid var(--warn-bd)' : '1px solid transparent',
+        cursor: 'pointer',
+        transition: 'background 0.1s',
+        display: 'flex', alignItems: 'center', gap: 6,
+      }}
+    >
+      <span style={{
+        width: 5, height: 5, borderRadius: '50%',
+        background: dotColor, flexShrink: 0,
+        animation: isAttention ? 'blink 1.4s infinite' : 'none',
+      }} />
+      {isEditing ? (
+        <input
+          autoFocus
+          value={shared.draftLabel}
+          onChange={e => shared.setDraftLabel(e.target.value)}
+          onClick={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()}
+          onKeyDown={e => {
+            if (e.key === 'Enter') { e.preventDefault(); shared.commitEdit(session); }
+            if (e.key === 'Escape') { e.preventDefault(); shared.cancelEdit(); }
+          }}
+          onBlur={() => shared.commitEdit(session)}
+          style={{
+            flex: 1,
+            fontFamily: 'JetBrains Mono, monospace',
+            fontSize: 12,
+            background: 'transparent',
+            border: 'none',
+            outline: 'none',
+            color: 'inherit',
+            padding: 0,
+            minWidth: 0,
+          }}
+        />
+      ) : (
+        <>
+          <span title={session.label || ''} style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+            {session.label || `Director · ${session.id}`}
+          </span>
+          {shared.hoveredId === session.id && (
+            <span
+              onClick={e => shared.startEdit(e, session)}
+              title="Rename session"
+              style={{ fontSize: 13, color: 'var(--fg-faint)', cursor: 'pointer', lineHeight: 1, padding: '0 2px', userSelect: 'none', flexShrink: 0 }}
+            >✎</span>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ReportBugButton is the sidebar's bug-report entry point: a small icon
+// button that sits next to the version string in the sidebar footer (and in
+// the mobile drawer's footer). Faint at rest, brightens on hover.
+function ReportBugButton({ onClick, style }) {
+  const [hover, setHover] = React.useState(false);
+  return (
+    <button
+      type="button"
+      data-testid="report-bug-button"
+      aria-label="Report bug"
+      title="Report bug"
+      onClick={onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setHover(true)}
+      onBlur={() => setHover(false)}
+      style={{
+        flexShrink: 0,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        width: 20, height: 20, padding: 0,
+        borderRadius: 4,
+        border: 'none', background: 'transparent',
+        color: hover ? 'var(--fg)' : 'var(--fg-ghost)',
+        cursor: 'pointer',
+        transition: 'color 0.15s',
+        ...style,
+      }}
+    >
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m8 2 1.88 1.88" />
+        <path d="M14.12 3.88 16 2" />
+        <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
+        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
+        <path d="M12 20v-9" />
+        <path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
+        <path d="M6 13.12H3" />
+        <path d="M17.47 9c1.93-.2 3.53-1.9 3.53-4" />
+        <path d="M21 13.12h-3" />
+      </svg>
+    </button>
+  );
+}
+
+function Sidebar({ active, onNav, project, daemonRunning, agents, error, archivedTab, onSelectArchived, directors, bugReports, onRenameSession, onReportBug, isMobile, drawerOpen, onCloseDrawer, stats, usage }) {
   const [hoveredId, setHoveredId] = React.useState(null);
   const [editingId, setEditingId] = React.useState(null);
   const [draftLabel, setDraftLabel] = React.useState('');
@@ -25,6 +147,13 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
       .then(d => setBuildVersion(`v${d.version} (${d.commit})`))
       .catch(() => {});
   }, []);
+
+  const sessionRowShared = {
+    onNav,
+    hoveredId, setHoveredId,
+    editingId, draftLabel, setDraftLabel,
+    startEdit, cancelEdit, commitEdit,
+  };
 
   function startEdit(e, session) {
     e.stopPropagation();
@@ -56,7 +185,8 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
     return drawerOpen ? <MobileDrawer
       active={active} onNav={onNav} project={project} daemonRunning={daemonRunning}
       agents={agents} error={error} archivedTab={archivedTab} onSelectArchived={onSelectArchived}
-      directors={directors} onRenameSession={onRenameSession} buildVersion={buildVersion}
+      directors={directors} bugReports={bugReports} onRenameSession={onRenameSession}
+      onReportBug={onReportBug} buildVersion={buildVersion}
       onClose={onCloseDrawer} stats={stats} usage={usage}
     /> : null;
   }
@@ -143,80 +273,9 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
           New session
         </div>
         {/* Director session rows */}
-        {(directors || []).map(session => {
-          const isActive = active === `director:${session.id}`;
-          const isAttention = session.windowStatus === 'attention';
-          const dotColor = WINDOW_STATUS_COLORS[session.windowStatus] || 'var(--fg-faint)';
-          const isEditing = editingId === session.id;
-          return (
-            <div
-              key={session.id}
-              onClick={() => { if (!isEditing) onNav(`director:${session.id}`); }}
-              onMouseEnter={() => setHoveredId(session.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              style={{
-                padding: '5px 8px',
-                borderRadius: 4,
-                marginBottom: 1,
-                fontSize: 12,
-                fontFamily: 'JetBrains Mono, monospace',
-                color: isAttention ? 'var(--warn)' : isActive ? 'var(--fg)' : 'var(--fg-soft)',
-                background: isAttention ? 'var(--warn-bg)'
-                  : isActive ? 'var(--bg-panel-2)'
-                  : session.windowStatus === 'running' ? 'var(--ok-bg)'
-                  : 'transparent',
-                border: isActive && isAttention ? '2px solid var(--warn-bd)' : isAttention ? '1px solid var(--warn-bd)' : '1px solid transparent',
-                cursor: 'pointer',
-                transition: 'background 0.1s',
-                display: 'flex', alignItems: 'center', gap: 6,
-              }}
-            >
-              <span style={{
-                width: 5, height: 5, borderRadius: '50%',
-                background: dotColor, flexShrink: 0,
-                animation: isAttention ? 'blink 1.4s infinite' : 'none',
-              }} />
-              {isEditing ? (
-                <input
-                  autoFocus
-                  value={draftLabel}
-                  onChange={e => setDraftLabel(e.target.value)}
-                  onClick={e => e.stopPropagation()}
-                  onMouseDown={e => e.stopPropagation()}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') { e.preventDefault(); commitEdit(session); }
-                    if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
-                  }}
-                  onBlur={() => commitEdit(session)}
-                  style={{
-                    flex: 1,
-                    fontFamily: 'JetBrains Mono, monospace',
-                    fontSize: 12,
-                    background: 'transparent',
-                    border: 'none',
-                    outline: 'none',
-                    color: 'inherit',
-                    padding: 0,
-                    minWidth: 0,
-                  }}
-                />
-              ) : (
-                <>
-                  <span title={session.label || ''} style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                    {session.label || `Director · ${session.id}`}
-                  </span>
-                  {hoveredId === session.id && (
-                    <span
-                      onClick={e => startEdit(e, session)}
-                      title="Rename session"
-                      style={{ fontSize: 13, color: 'var(--fg-faint)', cursor: 'pointer', lineHeight: 1, padding: '0 2px', userSelect: 'none', flexShrink: 0 }}
-                    >✎</span>
-                  )}
-                </>
-              )}
-            </div>
-          );
-        })}
+        {(directors || []).map(session => (
+          <SidebarSessionRow key={session.id} session={session} active={active} shared={sessionRowShared} />
+        ))}
       </div>
 
       {/* Agents section */}
@@ -299,15 +358,34 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
         </div>
       </div>
 
+      {/* Bug Report section — only while at least one bug-report session is
+          open in the feed; ending the last one removes header and rows.
+          flexShrink: 0 so the Agents block above keeps absorbing the spare
+          height and these rows are never squashed. The footer button is the
+          only entry point, so there is deliberately no "+ New session" row. */}
+      {(bugReports || []).length > 0 && (
+        <div data-testid="bug-report-section" style={{ flexShrink: 0, display: 'flex', flexDirection: 'column', padding: '8px 0 4px' }}>
+          <div data-testid="bug-report-header" style={{ fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.1em', textTransform: 'uppercase', padding: '0 14px', marginBottom: 5, userSelect: 'none' }}>
+            Bug Report
+          </div>
+          <div style={{ padding: '0 8px' }}>
+            {(bugReports || []).map(session => (
+              <SidebarSessionRow key={session.id} session={session} active={active} shared={sessionRowShared} testid={`bug-report-row-${session.id}`} />
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Footer */}
-      <div style={{ padding: '10px 16px', borderTop: '1px solid var(--rule)' }}>
-        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-ghost)' }}>{buildVersion || 'v…'}</div>
+      <div style={{ padding: '10px 16px', borderTop: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-ghost)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{buildVersion || 'v…'}</div>
+        <ReportBugButton onClick={onReportBug} />
       </div>
     </div>
   );
 }
 
-function MobileDrawer({ active, onNav, project, daemonRunning, agents, error, archivedTab, onSelectArchived, directors, onRenameSession, buildVersion, onClose, stats, usage }) {
+function MobileDrawer({ active, onNav, project, daemonRunning, agents, error, archivedTab, onSelectArchived, directors, bugReports, onRenameSession, onReportBug, buildVersion, onClose, stats, usage }) {
   const [editingId, setEditingId] = React.useState(null);
   const [draftLabel, setDraftLabel] = React.useState('');
   const startRef = React.useRef(null);
@@ -360,11 +438,11 @@ function MobileDrawer({ active, onNav, project, daemonRunning, agents, error, ar
   const rowBase = { minHeight: 44, padding: '0 12px', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' };
   const mono = { fontFamily: 'JetBrains Mono, monospace', fontSize: 12.5 };
   const dot = (color, attention) => <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0, animation: attention ? 'blink 1.4s infinite' : 'none' }} />;
-  const sessionRow = session => {
+  const sessionRow = (session, testid) => {
     const attention = session.windowStatus === 'attention';
     const running = session.windowStatus === 'running';
     const editing = editingId === session.id;
-    return <div key={session.id} data-testid={`mobile-director-session-${session.id}`} onPointerDown={event => !editing && beginLongPress(session, event)} onPointerMove={cancelLongPressForMovement} onPointerUp={() => { const longPressed = longPressedRef.current; const moved = pressMovedRef.current; clearLongPress(); if (!editing && !moved && !longPressed) navigate(`director:${session.id}`); }} onPointerCancel={clearLongPress}
+    return <div key={session.id} data-testid={testid || `mobile-director-session-${session.id}`} onPointerDown={event => !editing && beginLongPress(session, event)} onPointerMove={cancelLongPressForMovement} onPointerUp={() => { const longPressed = longPressedRef.current; const moved = pressMovedRef.current; clearLongPress(); if (!editing && !moved && !longPressed) navigate(`director:${session.id}`); }} onPointerCancel={clearLongPress}
       style={{ ...rowBase, marginBottom: 2, background: attention ? 'var(--warn-bg)' : running ? 'var(--ok-bg)' : active === `director:${session.id}` ? 'var(--bg-panel-2)' : 'transparent', border: attention ? '1px solid var(--warn-bd)' : active === `director:${session.id}` ? '1px solid var(--rule-strong)' : '1px solid transparent' }}>
       {dot(WINDOW_STATUS_COLORS[session.windowStatus] || 'var(--fg-faint)', attention)}
       {editing ? <input autoFocus value={draftLabel} onChange={e => setDraftLabel(e.target.value)} onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Enter') commitRename(session); if (e.key === 'Escape') setEditingId(null); }} onBlur={() => commitRename(session)} style={{ ...mono, color: 'var(--fg)', flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent' }} /> : <span title={session.label || ''} style={{ ...mono, color: attention ? 'var(--warn)' : 'var(--fg-soft)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{session.label || `Director · ${session.id}`}</span>}
@@ -391,15 +469,22 @@ function MobileDrawer({ active, onNav, project, daemonRunning, agents, error, ar
         <div data-testid="mobile-status-nav" onClick={() => navigate('status')} style={{ ...rowBase, background: 'var(--bg-panel-2)', border: '1px solid var(--rule-strong)', fontSize: 14, fontWeight: 500 }}><span style={{ width: 6, height: 6, borderRadius: 2, background: 'var(--accent)' }} />Status <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}><span style={{ ...mono, fontSize: 10, color: 'var(--warn)', background: 'var(--bg-card)', border: '1px solid var(--rule)', borderRadius: 9999, padding: '1px 7px' }}>{stats?.ready || 0}</span><span style={{ ...mono, fontSize: 10, color: 'var(--ok)', background: 'var(--bg-card)', border: '1px solid var(--rule)', borderRadius: 9999, padding: '1px 7px' }}>{stats?.inFlight || 0}</span></span></div>
         <div style={{ padding: '14px 8px 4px', fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>Director</div>
         <div data-testid="mobile-new-session" onClick={() => navigate('director')} style={{ ...rowBase, border: '1px dashed var(--rule-strong)', marginBottom: 2 }}><span style={{ fontSize: 15, color: 'var(--fg-soft)' }}>＋</span><span style={{ ...mono, color: 'var(--fg-soft)' }}>New session</span></div>
-        {(directors || []).map(sessionRow)}
+        {(directors || []).map(session => sessionRow(session))}
         <div style={{ padding: '14px 8px 4px', fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>Agents</div>
         <AgentSearch onSelect={agent => { onSelectArchived?.(agent); onClose(); }} />
         {error && <div style={{ ...mono, fontSize: 10, color: 'var(--bad)', padding: '8px' }}>error</div>}
         {!error && !(agents || []).length && <div style={{ ...mono, fontSize: 10, color: 'var(--fg-faint)', padding: '8px' }}>no windows</div>}
         {(agents || []).map(agent => agentRow(agent, false))}
         {archivedTab && agentRow({ ...archivedTab, status: 'idle' }, true)}
+        {(bugReports || []).length > 0 && <React.Fragment>
+          <div data-testid="mobile-bug-report-header" style={{ padding: '14px 8px 4px', fontSize: 10, color: 'var(--fg-faint)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>Bug Report</div>
+          {(bugReports || []).map(session => sessionRow(session, `mobile-bug-report-${session.id}`))}
+        </React.Fragment>}
       </div>
-      <div style={{ padding: '12px 16px calc(env(safe-area-inset-bottom, 0px) + 12px)', borderTop: '1px solid var(--rule)' }}>{usageText && <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: usageWarning ? 'var(--warn)' : 'var(--fg-soft)' }}>{usageText}</span>}</div>
+      <div style={{ padding: '12px 16px calc(env(safe-area-inset-bottom, 0px) + 12px)', borderTop: '1px solid var(--rule)', display: 'flex', alignItems: 'center', gap: 8 }}>
+        {usageText && <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: usageWarning ? 'var(--warn)' : 'var(--fg-soft)' }}>{usageText}</span>}
+        <ReportBugButton onClick={onReportBug} style={{ marginLeft: 'auto' }} />
+      </div>
     </aside>
   </>;
 }

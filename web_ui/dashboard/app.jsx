@@ -3655,6 +3655,7 @@ function App() {
   const runtimes = useRuntimes();
   const [directorPlanMode, setDirectorPlanMode] = React.useState(true);
   const [directorConfigValue, setDirectorConfigValue] = React.useState('');
+  const [bugReportOpen, setBugReportOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (!directorConfigs || directorConfigValue) return;
@@ -3764,6 +3765,31 @@ function App() {
     setNav('director:' + body.id);
   }
 
+  // handleBugReportSubmit backs the Report bug modal. The client sends the
+  // raw description as the prompt and only contributes context_url — the
+  // kickoff template is rendered server-side from it, the version and the
+  // commit. window.location.href is read HERE, at submit time, so it captures
+  // the page the user was on before the navigation below takes them to the
+  // new session.
+  async function handleBugReportSubmit(description, agentName) {
+    const payload = {
+      kind: 'bug_report',
+      agent_name: agentName,
+      plan_mode: false,
+      prompt: description,
+      context_url: window.location.href,
+    };
+    if (askUserEmail && userEmail) payload.user_email = userEmail;
+    const resp = await fetch('/api/director/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (resp.status !== 201) throw new Error(body.error || ('HTTP ' + resp.status));
+    handleNav('director:' + body.id);
+  }
+
   function handleNav(target) {
     if (!target.startsWith('archived:')) {
       setArchivedTab(null);
@@ -3831,6 +3857,11 @@ function App() {
   const activeDirectorSession = directorSessionMatch
     ? directorFeed.sessions.find(s => s.id === directorSessionMatch[1])
     : null;
+  // Group the feed by kind, defensively: only an explicit "bug_report" kind
+  // is a bug report — anything else, including a missing kind (a session
+  // created before kinds existed), stays a director session.
+  const directors = directorFeed.sessions.filter(s => s.kind !== 'bug_report');
+  const bugReports = directorFeed.sessions.filter(s => s.kind === 'bug_report');
   const mobileAttentionCount = directorFeed.sessions.filter(s => s.windowStatus === 'attention' || s.status === 'attention').length
     + agents.filter(a => a.windowStatus === 'attention' || a.status === 'attention').length;
 
@@ -3845,6 +3876,7 @@ function App() {
   return (
     <div onPointerDown={onShellPointerDown} onPointerUp={onShellPointerUp} onPointerCancel={() => { edgeSwipeRef.current = null; }} style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
       {askUserEmail && !userEmail && <UserEmailModal onSave={setUserEmail} />}
+      {bugReportOpen && <BugReportModal configs={directorConfigs} onSubmit={handleBugReportSubmit} onClose={() => setBugReportOpen(false)} />}
       <Sidebar
         active={nav}
         onNav={handleNav}
@@ -3854,7 +3886,9 @@ function App() {
         error={agentsFeed.error}
         archivedTab={archivedTab}
         onSelectArchived={onSelectArchived}
-        directors={directorFeed.sessions}
+        directors={directors}
+        bugReports={bugReports}
+        onReportBug={() => setBugReportOpen(true)}
         isMobile={isMobile}
         drawerOpen={drawerOpen}
         onCloseDrawer={() => setDrawerOpen(false)}
