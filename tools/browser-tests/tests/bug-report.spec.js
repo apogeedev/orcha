@@ -129,14 +129,14 @@ test('the sidebar footer shows the mocked version next to an accessible Report b
 test('clicking the button opens the modal without navigating', async ({ page }) => {
   await mockBugReportApis(page);
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  const pathnameBefore = new URL(page.url()).pathname;
+  const urlBefore = page.url();
 
   const modal = await openBugReportModal(page);
 
   await expect(page.getByTestId('report-bug-textarea')).toBeVisible();
   // The agent picker is the ConfigPill button inside the modal.
   await expect(modal.getByRole('button', { name: /codex-director/ })).toBeVisible();
-  expect(new URL(page.url()).pathname).toBe(pathnameBefore);
+  expect(page.url()).toBe(urlBefore);
 });
 
 test('the agent picker is preselected to codex-director when the configs include it', async ({ page }) => {
@@ -198,7 +198,7 @@ test('sending from a deep-linked agent page POSTs the bug_report payload with th
 
   await page.getByTestId('report-bug-send').click();
 
-  expect(mock.posts).toHaveLength(1);
+  await expect.poll(() => mock.posts.length).toBe(1);
   const body = mock.posts[0];
   expect(body.kind).toBe('bug_report');
   expect(body.plan_mode).toBe(false);
@@ -229,7 +229,7 @@ test('context_url reflects in-app navigation since mount, not the mount-time URL
 
   await page.getByTestId('report-bug-send').click();
 
-  expect(mock.posts).toHaveLength(1);
+  await expect.poll(() => mock.posts.length).toBe(1);
   expect(mock.posts[0].context_url).toBe(clickedUrl);
 });
 
@@ -250,7 +250,7 @@ test('on a 201 the modal closes and the dashboard navigates to the returned dire
 
 test('a failed POST keeps the modal open with the typed text and shows an error', async ({ page }) => {
   const mock = await mockBugReportApis(page);
-  await mock.setPostStatus(500);
+  mock.setPostStatus(500);
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const modal = await openBugReportModal(page);
   const textarea = page.getByTestId('report-bug-textarea');
@@ -266,7 +266,7 @@ test('a failed POST keeps the modal open with the typed text and shows an error'
 
 test('sending again after a failure issues another POST and completes', async ({ page }) => {
   const mock = await mockBugReportApis(page);
-  await mock.setPostStatus(500);
+  mock.setPostStatus(500);
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const modal = await openBugReportModal(page);
   await page.getByTestId('report-bug-textarea').fill('typed before the failure');
@@ -274,10 +274,10 @@ test('sending again after a failure issues another POST and completes', async ({
   await page.getByTestId('report-bug-send').click();
   await expect(modal).toContainText('boom: director unavailable');
 
-  await mock.setPostStatus(201);
+  mock.setPostStatus(201);
   await page.getByTestId('report-bug-send').click();
 
-  expect(mock.posts).toHaveLength(2);
+  await expect.poll(() => mock.posts.length).toBe(2);
   expect(mock.posts[1].prompt).toBe('typed before the failure');
   await expect(modal).not.toBeAttached();
   await expect(page).toHaveURL(new RegExp(`/director/${NEW_BUG_ID}$`));
