@@ -1,6 +1,6 @@
 APP := orcha
 
-.PHONY: build test smoke smoke-bootstrap smoke-stuck-paste smoke-conversation \
+.PHONY: build test smoke smoke-bootstrap smoke-markdown-desc smoke-stuck-paste smoke-conversation \
         smoke-daemon smoke-opencode smoke-working smoke-dirsess smoke-plan-approval \
         e2e run
 
@@ -13,10 +13,13 @@ test:
 # Every smoke target runs against an isolated orcha instance under /tmp with
 # its own bdd workspace and tmux session — never the live daemon.
 
-smoke: smoke-bootstrap smoke-daemon smoke-stuck-paste smoke-conversation smoke-opencode # hermetic smokes (fake claude/opencode; LLM optional)
+smoke: smoke-bootstrap smoke-markdown-desc smoke-daemon smoke-stuck-paste smoke-conversation smoke-opencode # hermetic smokes (fake claude/opencode; LLM optional)
 
 smoke-bootstrap: # orcha init → setup → daemon bootstrap path (requires bdd, git, tmux)
 	@bash tests/smoke_bootstrap.sh
+
+smoke-markdown-desc: # markdown description round-trip: CLI → JSON → web API → search → update (bdd orcha-2jfse2)
+	@bash tests/markdown_description_smoke.sh
 
 smoke-daemon: # dispatch → awaiting_review → review card → approve → merge → close (fake claude)
 	@bash tests/smoke.sh
