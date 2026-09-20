@@ -20,6 +20,18 @@ import (
 // ErrSessionNotFound is returned by Get when no session matches the given id.
 var ErrSessionNotFound = errors.New("directorsess: session not found")
 
+// Session kinds. A session's kind selects which kickoff prompt the create
+// handler renders; persistence, renaming, ending and the conversation viewer
+// are shared across kinds. Only these two values are valid.
+const (
+	// KindDirector is the ordinary director session kind, and the default for
+	// rows that predate the kind column.
+	KindDirector = "director"
+	// KindBugReport marks an investigation session that produces a
+	// copy/paste-able orcha bug report and never edits orcha code.
+	KindBugReport = "bug_report"
+)
+
 // Session is one director session row.
 type Session struct {
 	ID             string
@@ -30,6 +42,7 @@ type Session struct {
 	TmuxWindow     string
 	StartedAt      time.Time
 	LastActivityAt time.Time
+	Kind           string
 	UserEmail      string // optional; when set, stamped as GIT_AUTHOR_EMAIL and BDD_ACTOR on the spawned window
 	// ClaudeSessionID is the UUID orcha generated and passed to `claude
 	// --session-id <uuid>` for this session's spawn, when the session's
@@ -67,7 +80,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     tmux_window      TEXT NOT NULL,
     started_at       DATETIME NOT NULL,
     last_activity_at DATETIME NOT NULL,
-    user_email       TEXT NOT NULL DEFAULT ''
+    user_email       TEXT NOT NULL DEFAULT '',
+    kind             TEXT NOT NULL DEFAULT 'director'
 );
 CREATE TABLE IF NOT EXISTS messages (
     session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -115,6 +129,14 @@ func Open(projectDir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("directorsess: migrate claude_session_id: %w", err)
 	}
+	// Idempotent migration: add kind to existing DBs that predate the column.
+	// Existing rows default to 'director' — the only kind that existed before
+	// bug_report sessions were introduced.
+	_, err = db.Exec(`ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'director'`)
+	if err != nil && !isDuplicateColumnError(err) {
+		db.Close()
+		return nil, fmt.Errorf("directorsess: migrate kind: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -159,9 +181,18 @@ func DefaultLabel(t time.Time) string {
 	return "Director · " + t.Format("3:04 PM")
 }
 
-// Create inserts a new session. Label is set to "Director · <12-hour time>" if
-// empty. Status is "active"; StartedAt == LastActivityAt == now.
+// Create inserts a new ordinary director session (kind "director"). Label is
+// set to "Director · <12-hour time>" if empty. Status is "active";
+// StartedAt == LastActivityAt == now.
 func (s *Store) Create(ctx context.Context, agentName string, planMode bool, label string, tmuxWindow string) (Session, error) {
+	return s.CreateKind(ctx, KindDirector, agentName, planMode, label, tmuxWindow)
+}
+
+// CreateKind inserts a new session of the given kind (KindDirector or
+// KindBugReport). Otherwise identical to Create: label defaults to
+// "Director · <12-hour time>" when empty, status is "active", and
+// StartedAt == LastActivityAt == now.
+func (s *Store) CreateKind(ctx context.Context, kind string, agentName string, planMode bool, label string, tmuxWindow string) (Session, error) {
 	now := time.Now()
 	if label == "" {
 		label = DefaultLabel(now)
@@ -193,9 +224,9 @@ func (s *Store) Create(ctx context.Context, agentName string, planMode bool, lab
 	}
 	nowUTC := now.UTC()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at)
-		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
-		id, label, agentName, planModeInt, tmuxWindow, nowUTC, nowUTC)
+		`INSERT INTO sessions (id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, kind)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+		id, label, agentName, planModeInt, tmuxWindow, nowUTC, nowUTC, kind)
 	if err != nil {
 		return Session{}, fmt.Errorf("directorsess: create: %w", err)
 	}
@@ -208,6 +239,7 @@ func (s *Store) Create(ctx context.Context, agentName string, planMode bool, lab
 		TmuxWindow:     tmuxWindow,
 		StartedAt:      nowUTC,
 		LastActivityAt: nowUTC,
+		Kind:           kind,
 	}, nil
 }
 
@@ -215,7 +247,7 @@ func (s *Store) Create(ctx context.Context, agentName string, planMode bool, lab
 // such session exists.
 func (s *Store) Get(ctx context.Context, id string) (Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, user_email, claude_session_id
+		`SELECT id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, user_email, claude_session_id, kind
 		 FROM sessions WHERE id = ?`, id)
 	sess, err := scanSession(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -230,7 +262,7 @@ func (s *Store) Get(ctx context.Context, id string) (Session, error) {
 // List returns all sessions ordered newest-first by started_at. When
 // includeClosed is false, sessions with status=="closed" are omitted.
 func (s *Store) List(ctx context.Context, includeClosed bool) ([]Session, error) {
-	q := `SELECT id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, user_email, claude_session_id
+	q := `SELECT id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, user_email, claude_session_id, kind
 	      FROM sessions`
 	if !includeClosed {
 		q += ` WHERE status != 'closed'`
@@ -389,7 +421,7 @@ func scanSession(row interface {
 	var sess Session
 	var planModeInt int
 	if err := row.Scan(&sess.ID, &sess.Label, &sess.AgentName, &planModeInt, &sess.Status,
-		&sess.TmuxWindow, &sess.StartedAt, &sess.LastActivityAt, &sess.UserEmail, &sess.ClaudeSessionID); err != nil {
+		&sess.TmuxWindow, &sess.StartedAt, &sess.LastActivityAt, &sess.UserEmail, &sess.ClaudeSessionID, &sess.Kind); err != nil {
 		return Session{}, err
 	}
 	sess.PlanMode = planModeInt != 0

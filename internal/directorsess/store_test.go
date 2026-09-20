@@ -2,8 +2,11 @@ package directorsess_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
@@ -459,5 +462,161 @@ func TestOpenIdempotentMigration(t *testing.T) {
 	}
 	if legacyGot.ClaudeSessionID != "" {
 		t.Errorf("ClaudeSessionID for session with no stored UUID = %q, want empty", legacyGot.ClaudeSessionID)
+	}
+}
+
+func TestCreateKindRoundTrip(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	bug, err := s.CreateKind(ctx, directorsess.KindBugReport, "claude-director", true, "Report the crash", "win-bug")
+	if err != nil {
+		t.Fatalf("CreateKind(bug_report): %v", err)
+	}
+	if bug.Kind != directorsess.KindBugReport {
+		t.Errorf("CreateKind returned Kind = %q, want bug_report", bug.Kind)
+	}
+
+	dirKind, err := s.CreateKind(ctx, directorsess.KindDirector, "claude-director", false, "", "")
+	if err != nil {
+		t.Fatalf("CreateKind(director): %v", err)
+	}
+	if dirKind.Kind != directorsess.KindDirector {
+		t.Errorf("CreateKind returned Kind = %q, want director", dirKind.Kind)
+	}
+
+	// The unchanged Create keeps producing director-kind sessions.
+	plain, err := s.Create(ctx, "claude-director", false, "plain", "")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if plain.Kind != directorsess.KindDirector {
+		t.Errorf("Create returned Kind = %q, want director", plain.Kind)
+	}
+
+	got, err := s.Get(ctx, bug.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Kind != directorsess.KindBugReport {
+		t.Errorf("Get Kind = %q, want bug_report", got.Kind)
+	}
+
+	list, err := s.List(ctx, true)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	kinds := make(map[string]string, len(list))
+	for _, sess := range list {
+		kinds[sess.ID] = sess.Kind
+	}
+	if kinds[bug.ID] != directorsess.KindBugReport {
+		t.Errorf("List Kind for bug session = %q, want bug_report", kinds[bug.ID])
+	}
+	if kinds[dirKind.ID] != directorsess.KindDirector {
+		t.Errorf("List Kind for director session = %q, want director", kinds[dirKind.ID])
+	}
+	if kinds[plain.ID] != directorsess.KindDirector {
+		t.Errorf("List Kind for Create session = %q, want director", kinds[plain.ID])
+	}
+}
+
+// TestOpenMigratesLegacyDBWithoutKindColumn hand-builds a database with the
+// pre-kind sessions schema (the state every directorsess DB was in before
+// bug-report sessions existed), points Open at it, and verifies the migration
+// adds the column with rows reading back as "director". A second Open on the
+// same directory must also succeed — the ALTER is guarded against duplicate
+// column errors.
+func TestOpenMigratesLegacyDBWithoutKindColumn(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbDir := filepath.Join(dir, ".orcha", "director_sessions")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	dbPath := filepath.Join(dbDir, "db.sqlite")
+
+	legacyDB, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	legacySchema := `
+CREATE TABLE IF NOT EXISTS sessions (
+    id               TEXT PRIMARY KEY,
+    label            TEXT NOT NULL,
+    agent_name       TEXT NOT NULL,
+    plan_mode        INTEGER NOT NULL DEFAULT 0,
+    status           TEXT NOT NULL,
+    tmux_window      TEXT NOT NULL,
+    started_at       DATETIME NOT NULL,
+    last_activity_at DATETIME NOT NULL,
+    user_email       TEXT NOT NULL DEFAULT '',
+    claude_session_id TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS messages (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    seq        INTEGER NOT NULL,
+    type       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
+`
+	if _, err := legacyDB.Exec(legacySchema); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	started := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := legacyDB.Exec(
+		`INSERT INTO sessions (id, label, agent_name, plan_mode, status, tmux_window, started_at, last_activity_at, user_email, claude_session_id)
+		 VALUES (?, ?, ?, ?, 'active', ?, ?, ?, 'legacy@example.com', '')`,
+		"d-legacy", "legacy session", "claude-director", 0, "win", started, started); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	// Open must migrate the legacy DB without error.
+	s1, err := directorsess.Open(dir)
+	if err != nil {
+		t.Fatalf("Open on legacy db: %v", err)
+	}
+	got, err := s1.Get(ctx, "d-legacy")
+	if err != nil {
+		t.Fatalf("Get legacy row: %v", err)
+	}
+	if got.Kind != directorsess.KindDirector {
+		t.Errorf("legacy row Kind = %q, want director (column default)", got.Kind)
+	}
+	if err := s1.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	// A second Open must also succeed: the migration is idempotent.
+	s2, err := directorsess.Open(dir)
+	if err != nil {
+		t.Fatalf("second Open on legacy db: %v", err)
+	}
+	defer s2.Shutdown()
+	got2, err := s2.Get(ctx, "d-legacy")
+	if err != nil {
+		t.Fatalf("Get legacy row after reopen: %v", err)
+	}
+	if got2.Kind != directorsess.KindDirector {
+		t.Errorf("legacy row Kind after reopen = %q, want director", got2.Kind)
+	}
+
+	// The migrated table still accepts new sessions of both kinds.
+	created, err := s2.CreateKind(ctx, directorsess.KindBugReport, "claude-director", false, "", "")
+	if err != nil {
+		t.Fatalf("CreateKind after migration: %v", err)
+	}
+	fresh, err := s2.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get after migration: %v", err)
+	}
+	if fresh.Kind != directorsess.KindBugReport {
+		t.Errorf("new session Kind after migration = %q, want bug_report", fresh.Kind)
 	}
 }

@@ -69,7 +69,7 @@ func startWebServer(listener net.Listener, store *conversation.Store, trackerSto
 	mux.Handle("/api/conversations", webapi.ConversationsHandler(store, logger))
 	mux.Handle("GET /api/conversation/{cardID}/messages", webapi.MessagesHandler(store, buildAgentWorkingStatusFn(projectDir, mon), logger))
 	mux.Handle("/api/conversation/", webapi.ConversationHandler(store, logger))
-	webapi.DirectorHandlers(mux, registry, dirSess, store, dirRuntime, mon, logger, llmClient, projectDir)
+	webapi.DirectorHandlers(mux, registry, dirSess, store, dirRuntime, mon, logger, llmClient, projectDir, webapi.BuildInfo{Version: Version, Commit: Commit})
 	mux.Handle("/api/usage", webapi.UsageHandler(usageFetcher, codexUsageFetcher, logger))
 	mux.Handle("/", webui.DashboardHandler())
 

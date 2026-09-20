@@ -457,7 +457,7 @@ func runDirectorAnswerQuestionHTTPEndToEnd(t *testing.T, useManagedHook bool) {
 	// behind an httptest server so the POST in this test goes through actual
 	// HTTP transport, not an in-process ServeHTTP call.
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, convStore, rt, nil, nil, nil, "")
+	DirectorHandlers(mux, reg, store, convStore, rt, nil, nil, nil, "", BuildInfo{})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
@@ -801,7 +801,7 @@ func TestDirectorCreate_StaleOrMissingHook_NeverExposesAUQAsGenericPrompt(t *tes
 		rt := newStubRuntime(store)
 
 		mux := http.NewServeMux()
-		DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+		DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 		server := httptest.NewServer(mux)
 		t.Cleanup(server.Close)
 

@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,19 +170,19 @@ func defaultTestRegistry(t *testing.T) *agentcfg.Registry {
 
 func buildDirectorMux(registry *agentcfg.Registry, store *directorsess.Store, rt DirectorRuntime) *http.ServeMux {
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, registry, store, nil, rt, nil, nil, nil, "")
+	DirectorHandlers(mux, registry, store, nil, rt, nil, nil, nil, "", BuildInfo{})
 	return mux
 }
 
 func buildDirectorMuxWithProjectDir(registry *agentcfg.Registry, store *directorsess.Store, rt DirectorRuntime, projectDir string) *http.ServeMux {
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, registry, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, registry, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 	return mux
 }
 
 func buildDirectorMuxWithConv(registry *agentcfg.Registry, store *directorsess.Store, convStore *conversation.Store, rt DirectorRuntime) *http.ServeMux {
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, registry, store, convStore, rt, nil, nil, nil, "")
+	DirectorHandlers(mux, registry, store, convStore, rt, nil, nil, nil, "", BuildInfo{})
 	return mux
 }
 
@@ -752,7 +755,7 @@ func TestDirectorMessages_TotalCount(t *testing.T) {
 func TestDirectorHandlers_SkipRegistrationWhenNil(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, nil, nil, nil, nil, nil, nil, nil, "")
+	DirectorHandlers(mux, nil, nil, nil, nil, nil, nil, nil, "", BuildInfo{})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/director/configs", nil)
 	rr := httptest.NewRecorder()
@@ -5231,7 +5234,7 @@ func TestDirectorCreate_TitleGeneratedWhenLLMReachable(t *testing.T) {
 	_, client := buildLLMTitleServer(t, "Refactor Auth")
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, client, "")
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, client, "", BuildInfo{})
 
 	sess := createDirectorSession(t, mux, "refactor the auth module")
 
@@ -5267,7 +5270,7 @@ func TestDirectorCreate_TitleNotOverriddenWhenPreRenamed(t *testing.T) {
 	client := llm.New(slowSrv.URL, "test-model")
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, client, "")
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, client, "", BuildInfo{})
 
 	sess := createDirectorSession(t, mux, "do something")
 
@@ -5625,5 +5628,281 @@ func TestComputeWindowStatus_NilRuntimeFallback(t *testing.T) {
 	}
 	if persisted.Status != "attention" {
 		t.Errorf("persisted status = %q, want %q (nil runtime must not mutate the DB)", persisted.Status, "attention")
+	}
+}
+
+// ─── session kind (director / bug_report) ──────────────────────────────────────
+
+// postDirectorSession posts a raw JSON payload to POST /api/director/sessions
+// and returns the status code and decoded response body.
+func postDirectorSession(t *testing.T, mux *http.ServeMux, body string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	var resp map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil && rr.Code == http.StatusCreated {
+		t.Fatalf("decode response: %v; body=%s", err, rr.Body.String())
+	}
+	return rr.Code, resp
+}
+
+// TestDirectorCreate_NoKindPromptVerbatim is the regression guard for AC5: a
+// request without any kind field must behave exactly as before kinds existed —
+// session created (201, kind "director" in the response and the store) and the
+// caller's prompt delivered to Spawn verbatim (no attachments, so no markers).
+func TestDirectorCreate_NoKindPromptVerbatim(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, "", BuildInfo{Version: "9.9.9-test", Commit: "cafe1234"})
+
+	code, resp := postDirectorSession(t, mux, `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%v", code, resp)
+	}
+	if resp["kind"] != directorsess.KindDirector {
+		t.Errorf("response kind = %v, want director", resp["kind"])
+	}
+
+	persisted, err := store.Get(context.Background(), resp["id"].(string))
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if persisted.Kind != directorsess.KindDirector {
+		t.Errorf("stored kind = %q, want director", persisted.Kind)
+	}
+	if !rt.spawnCalled {
+		t.Fatal("Spawn was not called")
+	}
+	if rt.lastInitialPrompt != "hello" {
+		t.Errorf("kickoff prompt = %q, want the caller's prompt verbatim", rt.lastInitialPrompt)
+	}
+}
+
+// TestDirectorCreate_KindDirectorEquivalentToOmitted verifies AC6: an explicit
+// "kind": "director" must be indistinguishable from omitting the field.
+func TestDirectorCreate_KindDirectorEquivalentToOmitted(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, "", BuildInfo{})
+
+	code, resp := postDirectorSession(t, mux, `{"agent_name":"claude","plan_mode":false,"prompt":"hello","kind":"director"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%v", code, resp)
+	}
+	if resp["kind"] != directorsess.KindDirector {
+		t.Errorf("response kind = %v, want director", resp["kind"])
+	}
+	persisted, err := store.Get(context.Background(), resp["id"].(string))
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if persisted.Kind != directorsess.KindDirector {
+		t.Errorf("stored kind = %q, want director", persisted.Kind)
+	}
+	if rt.lastInitialPrompt != "hello" {
+		t.Errorf("kickoff prompt = %q, want the caller's prompt verbatim", rt.lastInitialPrompt)
+	}
+}
+
+// TestDirectorCreate_BugReportKindRendersTemplate verifies AC7 and AC14: a
+// bug_report session persists kind "bug_report", its kickoff prompt handed to
+// Spawn is the rendered server-side template — not the caller's raw prompt —
+// carrying the submitted context_url, the build version/commit threaded
+// through DirectorHandlers, and the caller's prompt as the trailing block.
+// The label is left to the default (no synthesis), which the title generator
+// may later replace.
+func TestDirectorCreate_BugReportKindRendersTemplate(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, "", BuildInfo{Version: "9.9.9-test", Commit: "cafe1234"})
+
+	const desc = "the app crashes when I close the window with two unsaved tabs"
+	body := `{"agent_name":"claude","plan_mode":false,"prompt":` + fmt.Sprintf("%q", desc) +
+		`,"kind":"bug_report","context_url":"https://dashboard.example/app?tab=director"}`
+	code, resp := postDirectorSession(t, mux, body)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%v", code, resp)
+	}
+	if resp["kind"] != directorsess.KindBugReport {
+		t.Errorf("response kind = %v, want bug_report", resp["kind"])
+	}
+
+	persisted, err := store.Get(context.Background(), resp["id"].(string))
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if persisted.Kind != directorsess.KindBugReport {
+		t.Errorf("stored kind = %q, want bug_report", persisted.Kind)
+	}
+	labelRe := regexp.MustCompile(`^Director · \d{1,2}:\d{2} (AM|PM)$`)
+	if !labelRe.MatchString(persisted.Label) {
+		t.Errorf("label = %q, want the default label (handler must not synthesise one)", persisted.Label)
+	}
+
+	if !rt.spawnCalled {
+		t.Fatal("Spawn was not called")
+	}
+	got := rt.lastInitialPrompt
+	if got == desc {
+		t.Fatal("kickoff prompt is the caller's raw prompt; want the rendered template")
+	}
+	// Positions the template puts the substitutions in:
+	// - context_url in the "I was on ... when I hit this" sentence,
+	// - version and commit together in the build sentence,
+	// - the caller's prompt as the trailing block.
+	if !strings.Contains(got, "I was on https://dashboard.example/app?tab=director when I hit this") {
+		t.Errorf("rendered prompt missing context_url in place; got:\n%s", got)
+	}
+	if !strings.Contains(got, "orcha 9.9.9-test (commit cafe1234)") {
+		t.Errorf("rendered prompt missing version/commit in place; got:\n%s", got)
+	}
+	if !strings.HasSuffix(got, desc+"\n") {
+		t.Errorf("caller's prompt must be the trailing block of the rendered prompt; got:\n%s", got)
+	}
+	if !strings.Contains(got, "help me debug orcha") {
+		t.Errorf("rendered prompt should carry the template's opening line; got:\n%s", got)
+	}
+}
+
+// TestDirectorCreate_UnknownKindRejected verifies AC8: any kind value other
+// than the two recognized ones — including an explicitly spelled empty string,
+// which must not silently count as omitted — is a 400 that creates no session
+// row and spawns no tmux window.
+func TestDirectorCreate_UnknownKindRejected(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, "", BuildInfo{})
+
+	for _, kind := range []string{"agent", "", "BUG_REPORT", "Bug_Report"} {
+		body := fmt.Sprintf(`{"agent_name":"claude","plan_mode":false,"prompt":"hi","kind":%q}`, kind)
+		code, resp := postDirectorSession(t, mux, body)
+		if code != http.StatusBadRequest {
+			t.Errorf("kind %q: status = %d, want 400; body=%v", kind, code, resp)
+		}
+	}
+	// A wrong-typed kind (e.g. a number) is also a 400; JSON null is left
+	// alone by encoding/json and counts as omitted (kind director).
+	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hi","kind":5}`
+	code, _ := postDirectorSession(t, mux, body)
+	if code != http.StatusBadRequest {
+		t.Errorf("kind 5: status = %d, want 400", code)
+	}
+
+	if rt.spawnCalled {
+		t.Error("Spawn was called for a rejected kind; expected zero residue")
+	}
+	sessions, err := store.List(context.Background(), true)
+	if err != nil {
+		t.Fatalf("store.List: %v", err)
+	}
+	if len(sessions) != 0 {
+		t.Errorf("session rows created for rejected kinds: %+v", sessions)
+	}
+}
+
+// TestDirectorCreate_BugReportEmptyContextURL verifies AC9: context_url is a
+// cosmetic, optional field — a bug_report request without one still returns
+// 201 and the rendered prompt carries the literal "<unknown>" placeholder
+// where the URL would have gone.
+func TestDirectorCreate_BugReportEmptyContextURL(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, "", BuildInfo{Version: "9.9.9-test", Commit: "cafe1234"})
+
+	for _, ctxURL := range []string{"absent", "", "   "} {
+		body := `{"agent_name":"claude","plan_mode":false,"prompt":"log pane is blank","kind":"bug_report"`
+		if ctxURL != "absent" {
+			body += `,"context_url":` + fmt.Sprintf("%q", ctxURL)
+		}
+		body += `}`
+		code, resp := postDirectorSession(t, mux, body)
+		if code != http.StatusCreated {
+			t.Errorf("context_url %q: status = %d, want 201; body=%v", ctxURL, code, resp)
+			continue
+		}
+		if !rt.spawnCalled {
+			t.Fatalf("context_url %q: Spawn was not called", ctxURL)
+		}
+		got := rt.lastInitialPrompt
+		if !strings.Contains(got, "I was on <unknown> when I hit this") {
+			t.Errorf("context_url %q: rendered prompt missing <unknown> placeholder; got:\n%s", ctxURL, got)
+		}
+		rt.spawnCalled = false
+		rt.lastInitialPrompt = ""
+	}
+}
+
+// TestDirectorCreate_BugReportTitleGenUsesRawDescription verifies AC13: the
+// async LLM title generator is fed the user's raw description, never the
+// rendered template — so generated titles reflect the reported bug and not
+// the template's boilerplate.
+func TestDirectorCreate_BugReportTitleGenUsesRawDescription(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := &stubRuntime{store: store}
+
+	var mu sync.Mutex
+	var recorded string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		recorded = string(b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"Crash On Close"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := llm.New(srv.URL, "test-model")
+
+	mux := http.NewServeMux()
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, client, "", BuildInfo{Version: "9.9.9-test", Commit: "cafe1234"})
+
+	const desc = "the app crashes when I close the window with two unsaved tabs"
+	body := `{"agent_name":"claude","plan_mode":false,"prompt":` + fmt.Sprintf("%q", desc) +
+		`,"kind":"bug_report","context_url":"https://dashboard.example/app"}`
+	code, resp := postDirectorSession(t, mux, body)
+	if code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%v", code, resp)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got := recorded
+		mu.Unlock()
+		if got != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	got := recorded
+	mu.Unlock()
+	if got == "" {
+		t.Fatal("title generator was never called")
+	}
+	if !strings.Contains(got, desc) {
+		t.Errorf("title generator payload missing the raw description; got:\n%s", got)
+	}
+	if strings.Contains(got, "help me debug orcha") || strings.Contains(got, "https://dashboard.example/app") {
+		t.Errorf("title generator payload must be the raw description, not the rendered template; got:\n%s", got)
 	}
 }

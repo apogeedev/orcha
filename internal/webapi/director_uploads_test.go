@@ -344,7 +344,7 @@ func TestDirectorCreateSession_AttachmentsMovedAndMarkersAppended(t *testing.T) 
 		spawnedPrompt = prompt
 	}}
 	mux2 := http.NewServeMux()
-	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	payload := `{"agent_name":"claude","prompt":"look at these","attachments":["` + id1 + `","` + id2 + `"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(payload))
@@ -491,7 +491,7 @@ func TestDirectorCreateSession_SpawnFailureCleansUpMovedAttachments(t *testing.T
 
 	rt := &stubRuntime{store: store, spawnErr: fmt.Errorf("spawn failed")}
 	mux2 := http.NewServeMux()
-	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	payload := `{"agent_name":"claude","prompt":"hi","attachments":["` + id + `"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(payload))
@@ -572,7 +572,7 @@ func TestDirectorSendMessage_AttachmentsMovedAndMarkersAppended(t *testing.T) {
 		sentText = text
 	}}
 	mux2 := http.NewServeMux()
-	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	payload := `{"text":"see attached","attachments":["` + id + `"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions/"+sess.ID+"/messages", strings.NewReader(payload))
@@ -644,7 +644,7 @@ func TestDirectorSendMessage_DuplicateAttachmentRejected(t *testing.T) {
 
 	rt := newStubRuntime(store)
 	mux2 := http.NewServeMux()
-	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	payload := `{"text":"hi","attachments":["` + id + `","` + id + `"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions/"+sess.ID+"/messages", strings.NewReader(payload))
@@ -679,7 +679,7 @@ func TestDirectorSendMessage_EmptyTextWithAttachmentSucceeds(t *testing.T) {
 
 	rt := newStubRuntime(store)
 	mux2 := http.NewServeMux()
-	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux2, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	payload := `{"text":"","attachments":["` + id + `"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions/"+sess.ID+"/messages", strings.NewReader(payload))

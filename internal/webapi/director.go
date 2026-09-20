@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 	"time"
 	"unicode/utf8"
 
@@ -384,6 +385,15 @@ type DirectorRuntime interface {
 	EndSession(ctx context.Context, sessionID string) error
 }
 
+// BuildInfo carries the binary's build identity so handlers can embed the
+// running version and commit in rendered content (e.g. bug-report kickoff
+// prompts). cmd/orcha populates it from the package main vars the build
+// injects via -X main.Commit=... so it always matches GET /api/version.
+type BuildInfo struct {
+	Version string
+	Commit  string
+}
+
 // DirectorHandlers registers all /api/director/* routes on mux.
 // If registry, store, or rt are nil, the routes are not registered.
 // convStore is optional; when provided, assistant responses captured via
@@ -395,7 +405,9 @@ type DirectorRuntime interface {
 // projectDir is the project directory whose .claude/settings.json is checked
 // for a valid PreToolUse hook before a new director session is spawned; when
 // empty, the pre-spawn hook check is skipped.
-func DirectorHandlers(mux *http.ServeMux, registry *agentcfg.Registry, store *directorsess.Store, convStore *conversation.Store, rt DirectorRuntime, mon WorkingMonitor, logger *slog.Logger, llmClient *llm.Client, projectDir string) {
+// buildInfo is the running binary's build identity; it is embedded in
+// rendered bug-report kickoff prompts.
+func DirectorHandlers(mux *http.ServeMux, registry *agentcfg.Registry, store *directorsess.Store, convStore *conversation.Store, rt DirectorRuntime, mon WorkingMonitor, logger *slog.Logger, llmClient *llm.Client, projectDir string, buildInfo BuildInfo) {
 	if registry == nil || store == nil || rt == nil {
 		return
 	}
@@ -403,7 +415,7 @@ func DirectorHandlers(mux *http.ServeMux, registry *agentcfg.Registry, store *di
 		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
 	}
 	mux.Handle("GET /api/director/configs", directorConfigsHandler(registry, logger))
-	mux.Handle("POST /api/director/sessions", directorCreateSessionHandler(registry, store, rt, llmClient, logger, projectDir))
+	mux.Handle("POST /api/director/sessions", directorCreateSessionHandler(registry, store, rt, llmClient, logger, projectDir, buildInfo))
 	mux.Handle("GET /api/director/sessions", directorListSessionsHandler(store, convStore, rt, mon, logger))
 	mux.Handle("GET /api/director/sessions/{id}", directorGetSessionHandler(store, convStore, rt, mon, logger))
 	mux.Handle("GET /api/director/sessions/{id}/messages", directorGetMessagesHandler(store, convStore, mon, logger))
@@ -441,6 +453,7 @@ type directorSessionJSON struct {
 	TmuxWindow                string                    `json:"tmuxWindow"`
 	StartedAt                 string                    `json:"startedAt"`
 	LastActivityAt            string                    `json:"lastActivityAt"`
+	Kind                      string                    `json:"kind"`
 	PendingPrompt             *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 	AskUserQuestionDiagnostic string                    `json:"askUserQuestionDiagnostic,omitempty"`
 	UserEmail                 string                    `json:"userEmail,omitempty"`
@@ -472,6 +485,7 @@ func toDirectorSessionJSON(s directorsess.Session) directorSessionJSON {
 		TmuxWindow:     s.TmuxWindow,
 		StartedAt:      s.StartedAt.UTC().Format(time.RFC3339Nano),
 		LastActivityAt: s.LastActivityAt.UTC().Format(time.RFC3339Nano),
+		Kind:           s.Kind,
 		UserEmail:      s.UserEmail,
 	}
 }
@@ -569,20 +583,66 @@ func checkPreToolUseHookForSpawn(projectDir string) error {
 	}
 }
 
-func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorsess.Store, rt DirectorRuntime, llmClient *llm.Client, logger *slog.Logger, projectDir string) http.Handler {
+// bugReportPromptData carries the substitutions for the bug_report kickoff
+// prompt template (see prompts/bug_report.md).
+type bugReportPromptData struct {
+	PageURL     string
+	Version     string
+	Commit      string
+	Description string
+}
+
+// renderBugReportPrompt renders prompts.BugReport with the given data. The
+// embedded template is static and its fields are plain strings, so execution
+// can only fail if the template itself is malformed.
+func renderBugReportPrompt(data bugReportPromptData) (string, error) {
+	tmpl, err := template.New("bug_report").Parse(prompts.BugReport)
+	if err != nil {
+		return "", fmt.Errorf("parse bug report prompt template: %w", err)
+	}
+	var sb strings.Builder
+	if err := tmpl.Execute(&sb, data); err != nil {
+		return "", fmt.Errorf("render bug report prompt: %w", err)
+	}
+	return sb.String(), nil
+}
+
+func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorsess.Store, rt DirectorRuntime, llmClient *llm.Client, logger *slog.Logger, projectDir string, buildInfo BuildInfo) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			AgentName   string   `json:"agent_name"`
-			Label       string   `json:"label"`
-			PlanMode    bool     `json:"plan_mode"`
-			Prompt      string   `json:"prompt"`
-			UserEmail   string   `json:"user_email"`
-			Attachments []string `json:"attachments"`
+			AgentName   string          `json:"agent_name"`
+			Label       string          `json:"label"`
+			PlanMode    bool            `json:"plan_mode"`
+			Prompt      string          `json:"prompt"`
+			UserEmail   string          `json:"user_email"`
+			Kind        json.RawMessage `json:"kind"`
+			ContextURL  string          `json:"context_url"`
+			Attachments []string        `json:"attachments"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSONError(w, http.StatusBadRequest, errors.New("invalid JSON body"))
 			return
 		}
+
+		// kind selects which kickoff prompt this handler renders. An omitted
+		// kind means the ordinary director kind; when the field is spelled
+		// explicitly it must name a recognized kind, so a literal "" is
+		// rejected instead of silently treated as absent. This must run before
+		// anything is created so a bad kind leaves zero residue.
+		kind := directorsess.KindDirector
+		if len(body.Kind) > 0 {
+			if err := json.Unmarshal(body.Kind, &kind); err != nil {
+				writeJSONError(w, http.StatusBadRequest, errors.New("kind must be a string"))
+				return
+			}
+			switch kind {
+			case directorsess.KindDirector, directorsess.KindBugReport:
+			default:
+				writeJSONError(w, http.StatusBadRequest, fmt.Errorf("unknown kind %q (must be %q or %q)", kind, directorsess.KindDirector, directorsess.KindBugReport))
+				return
+			}
+		}
+
 		agent, ok := registry.Get(body.AgentName)
 		if !ok {
 			writeJSONError(w, http.StatusBadRequest, errors.New("unknown agent_name"))
@@ -652,7 +712,34 @@ func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorse
 			}
 		}
 
-		sess, err := store.Create(r.Context(), body.AgentName, body.PlanMode, body.Label, "")
+		// The bug-report kickoff prompt is rendered server-side from the
+		// embedded template. This runs before the session row is created so a
+		// render failure can never leave a half-created session behind. Only
+		// the ordinary prompt path keeps the caller's raw text verbatim.
+		kickoffPromptBody := body.Prompt
+		if kind == directorsess.KindBugReport {
+			// A missing page URL must never block a bug report: someone filing
+			// one is already having a bad time, so substitute a literal
+			// placeholder instead of failing validation.
+			pageURL := strings.TrimSpace(body.ContextURL)
+			if pageURL == "" {
+				pageURL = "<unknown>"
+			}
+			rendered, err := renderBugReportPrompt(bugReportPromptData{
+				PageURL:     pageURL,
+				Version:     buildInfo.Version,
+				Commit:      buildInfo.Commit,
+				Description: body.Prompt,
+			})
+			if err != nil {
+				logger.Warn("api.director.create.bug_report_render_error", "err", err)
+				writeJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
+			kickoffPromptBody = rendered
+		}
+
+		sess, err := store.CreateKind(r.Context(), kind, body.AgentName, body.PlanMode, body.Label, "")
 		if err != nil {
 			logger.Warn("api.director.create.store_error", "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -682,7 +769,7 @@ func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorse
 			}
 			attachments = append(attachments, directorsess.Attachment{Path: path, Kind: directorsess.AttachmentKindForPath(path)})
 		}
-		kickoffPrompt := directorsess.FormatAttachmentMarkers(body.Prompt, attachments)
+		kickoffPrompt := directorsess.FormatAttachmentMarkers(kickoffPromptBody, attachments)
 
 		if err := rt.Spawn(r.Context(), sess, kickoffPrompt, body.PlanMode); err != nil {
 			directorsess.RemoveUploads(projectDir, sess.ID)

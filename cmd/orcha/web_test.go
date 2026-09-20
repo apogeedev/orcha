@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 	_ "modernc.org/sqlite"
 
 	"orcha/internal/agentcfg"
+	"orcha/internal/directorsess"
 	"orcha/internal/trackerstore"
+	"orcha/internal/tuipending"
 )
 
 // newTestTrackerStore opens a fresh bdd workspace under a temp dir for tests
@@ -390,4 +393,124 @@ func waitForHTTP(client *http.Client, url string, timeout time.Duration) error {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return context.DeadlineExceeded
+}
+
+// promptCapturingRuntime is a minimal webapi.DirectorRuntime stub that records
+// every Spawn kickoff prompt so tests can inspect what the server rendered.
+type promptCapturingRuntime struct {
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (r *promptCapturingRuntime) record(prompt string) {
+	r.mu.Lock()
+	r.prompts = append(r.prompts, prompt)
+	r.mu.Unlock()
+}
+
+func (r *promptCapturingRuntime) Spawn(_ context.Context, _ directorsess.Session, initialPrompt string, _ bool) error {
+	r.record(initialPrompt)
+	return nil
+}
+
+func (r *promptCapturingRuntime) SendPrompt(_ context.Context, _, _ string, _ bool) error { return nil }
+func (r *promptCapturingRuntime) SetPlanMode(_ context.Context, _ string, _ bool) error   { return nil }
+func (r *promptCapturingRuntime) RespondPermission(_ context.Context, _, _, _ string) error {
+	return nil
+}
+func (r *promptCapturingRuntime) AnswerPlan(_ context.Context, _, _, _ string) error  { return nil }
+func (r *promptCapturingRuntime) RetryPostApproval(_ context.Context, _ string) error { return nil }
+func (r *promptCapturingRuntime) AnswerQuestion(_ context.Context, _ string, _ []directorsess.QuestionSpec, _ []directorsess.AnswerEntry) error {
+	return nil
+}
+func (r *promptCapturingRuntime) DetectPendingPrompt(_ context.Context, _ string) (*tuipending.PendingPrompt, error) {
+	return nil, nil
+}
+func (r *promptCapturingRuntime) DetectAskUserQuestionForm(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+func (r *promptCapturingRuntime) DetectPendingAskUserQuestion(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+func (r *promptCapturingRuntime) AnswerPrompt(_ context.Context, _, _, _ string) error { return nil }
+func (r *promptCapturingRuntime) ReconcileAttention(_ context.Context, _ string) error { return nil }
+func (r *promptCapturingRuntime) Interrupt(_ context.Context, _ string) error          { return nil }
+func (r *promptCapturingRuntime) Close(_ context.Context, _ string) error              { return nil }
+func (r *promptCapturingRuntime) EndSession(_ context.Context, _ string) error         { return nil }
+
+// TestBugReportPromptCarriesVersionHandlerValues verifies AC10 at the wiring
+// level: startWebServer feeds DirectorHandlers a BuildInfo built from the same
+// package main Version/Commit vars that buildVersionHandler serializes, so a
+// rendered bug-report kickoff prompt always carries exactly what
+// GET /api/version reports for the same running binary.
+func TestBugReportPromptCarriesVersionHandlerValues(t *testing.T) {
+	t.Parallel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dirSess, err := directorsess.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("directorsess.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = dirSess.Shutdown() })
+	reg, err := agentcfg.NewRegistry(agentcfg.MergeWithDefaults(nil), "claude")
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	rt := &promptCapturingRuntime{}
+	listener, err := bindWebListener("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bindWebListener: %v", err)
+	}
+	// projectDir is empty so the PreToolUse hook check is skipped; no tmux
+	// session, monitor, or LLM client is needed for this path.
+	srv, errCh, err := startWebServer(listener, nil, newTestTrackerStore(t), nil, 0, "", reg, dirSess, rt, "", nil, nil, nil, logger)
+	if err != nil {
+		t.Fatalf("startWebServer: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), webShutdownTimeout)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-errCh
+	}()
+	base := "http://" + srv.Addr
+
+	// What the running binary reports about itself.
+	resp, err := http.Get(base + "/api/version")
+	if err != nil {
+		t.Fatalf("GET /api/version: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/version: status = %d, body=%s", resp.StatusCode, body)
+	}
+	var versionResp struct {
+		Version string `json:"version"`
+		Commit  string `json:"commit"`
+	}
+	if err := json.Unmarshal(body, &versionResp); err != nil {
+		t.Fatalf("decode version: %v; body=%s", err, body)
+	}
+
+	payload := `{"agent_name":"claude","plan_mode":false,"prompt":"log pane is blank","kind":"bug_report","context_url":"http://dashboard.local/x"}`
+	createResp, err := http.Post(base+"/api/director/sessions", "application/json", strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("POST sessions: %v", err)
+	}
+	b, _ := io.ReadAll(createResp.Body)
+	createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST sessions: status = %d, body=%s", createResp.StatusCode, b)
+	}
+
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if len(rt.prompts) != 1 {
+		t.Fatalf("Spawn calls = %d, want 1", len(rt.prompts))
+	}
+	prompt := rt.prompts[0]
+	if !strings.Contains(prompt, "orcha "+versionResp.Version+" (commit "+versionResp.Commit+")") {
+		t.Errorf("rendered prompt does not carry GET /api/version's version/commit (%q / %q);\nprompt:\n%s", versionResp.Version, versionResp.Commit, prompt)
+	}
 }

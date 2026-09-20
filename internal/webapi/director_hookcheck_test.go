@@ -64,7 +64,7 @@ func TestDirectorCreate_RefusesOnStaleHook(t *testing.T) {
 	writeHookCheckSettings(t, projectDir, hookCheckSettingsWithCommand("/usr/local/bin/orcha hook pretooluse"))
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -96,7 +96,7 @@ func TestDirectorCreate_RefusesOnMissingHook(t *testing.T) {
 	projectDir := t.TempDir() // no .claude/settings.json at all
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -126,7 +126,7 @@ func TestDirectorCreate_AllowsBareOrchaHook(t *testing.T) {
 	writeHookCheckSettings(t, projectDir, hookCheckSettingsWithCommand("orcha hook pretooluse"))
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -153,7 +153,7 @@ func TestDirectorCreate_AllowsCustomHook(t *testing.T) {
 	writeHookCheckSettings(t, projectDir, hookCheckSettingsWithCommand("my-custom-tool"))
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -193,7 +193,7 @@ func TestDirectorCreate_AllowsCorrectHook(t *testing.T) {
 	writeHookCheckSettings(t, projectDir, hookCheckSettingsWithCommand(exe+" hook pretooluse"))
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -245,7 +245,7 @@ func TestDirectorCreate_CodexIgnoresStaleHook(t *testing.T) {
 	writeHookCheckSettings(t, projectDir, hookCheckSettingsWithCommand("/usr/local/bin/orcha hook pretooluse"))
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"codex","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
@@ -271,7 +271,7 @@ func TestDirectorCreate_CodexIgnoresMissingHook(t *testing.T) {
 	projectDir := t.TempDir() // no .claude/settings.json at all
 
 	mux := http.NewServeMux()
-	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir)
+	DirectorHandlers(mux, reg, store, nil, rt, nil, nil, nil, projectDir, BuildInfo{})
 
 	body := `{"agent_name":"codex","plan_mode":false,"prompt":"hello"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
