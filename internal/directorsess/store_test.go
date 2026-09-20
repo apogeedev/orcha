@@ -201,6 +201,57 @@ func TestCloseSession(t *testing.T) {
 	}
 }
 
+func TestMarkAttentionIfOpen(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	// Open session: the status is applied.
+	sess, _ := s.Create(ctx, "claude-director", false, "", "")
+	applied, err := s.MarkAttentionIfOpen(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("MarkAttentionIfOpen: %v", err)
+	}
+	if !applied {
+		t.Error("MarkAttentionIfOpen on an open session: applied = false, want true")
+	}
+	got, err := s.Get(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Status != "attention" {
+		t.Errorf("Status = %q, want attention", got.Status)
+	}
+
+	// A session ended after the caller's ownership check must stay closed:
+	// the late-delivery case must not flip it back to attention.
+	if err := s.Close(ctx, sess.ID); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	applied, err = s.MarkAttentionIfOpen(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("MarkAttentionIfOpen on closed session: %v", err)
+	}
+	if applied {
+		t.Error("MarkAttentionIfOpen on a closed session: applied = true, want false")
+	}
+	got, err = s.Get(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("Get after closed MarkAttentionIfOpen: %v", err)
+	}
+	if got.Status != "closed" {
+		t.Errorf("Status = %q, want closed (closed session must not be resurrected)", got.Status)
+	}
+
+	// A vanished session is not an error either.
+	applied, err = s.MarkAttentionIfOpen(ctx, "d-ghost")
+	if err != nil {
+		t.Fatalf("MarkAttentionIfOpen on missing session: %v", err)
+	}
+	if applied {
+		t.Error("MarkAttentionIfOpen on a missing session: applied = true, want false")
+	}
+}
+
 func TestAppendMessageMonotonicSeq(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

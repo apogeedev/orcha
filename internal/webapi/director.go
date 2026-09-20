@@ -1928,8 +1928,22 @@ func directorPreToolUseHookHandler(store *directorsess.Store, convStore *convers
 		}
 
 		if body.ToolName == "AskUserQuestion" && store != nil {
-			if err := store.UpdateStatus(r.Context(), ownerSessionID, "attention"); err != nil {
+			// Conditional write, not a plain UpdateStatus: the ownership check
+			// above ran before the synthetic append, so a session ended while
+			// this event was in flight (hook CLI deliveries retry for up to
+			// 10s) would otherwise be flipped from "closed" back to
+			// "attention" here and reappear in the feed. The conditional
+			// UPDATE keeps an ended session closed and reports the drop.
+			applied, err := store.MarkAttentionIfOpen(r.Context(), ownerSessionID)
+			if err != nil {
 				logger.Warn("api.director.hook.pretooluse.attention_error", "session_id", ownerSessionID, "err", err)
+			} else if !applied {
+				// Late delivery for a session that ended while this event was
+				// in flight. Leave it closed; log so the late delivery stays
+				// traceable from the daemon log alone.
+				logger.Info("api.director.hook.pretooluse.attention_skipped_closed",
+					"session_id", ownerSessionID, "tool_name", body.ToolName,
+					"transcript_path", body.TranscriptPath)
 			}
 		}
 

@@ -306,6 +306,26 @@ func (s *Store) UpdateStatus(ctx context.Context, id string, status string) erro
 	return requireOneRow(res, "UpdateStatus", id)
 }
 
+// MarkAttentionIfOpen atomically sets the status to "attention" unless the
+// session is already closed, and reports whether the status was applied. The
+// status check and the write are a single UPDATE, so a session ended between
+// the caller's ownership check and this write stays closed: a late hook event
+// must never resurrect an ended session (bd orcha-mt7zlh). A closed or
+// vanished session yields (false, nil) — an expected outcome for a late
+// delivery, not an error.
+func (s *Store) MarkAttentionIfOpen(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET status = 'attention' WHERE id = ? AND status != 'closed'`, id)
+	if err != nil {
+		return false, fmt.Errorf("directorsess: mark attention if open: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("directorsess: mark attention if open: rows affected: %w", err)
+	}
+	return n > 0, nil
+}
+
 // UpdateLastActivity sets last_activity_at for the given session.
 func (s *Store) UpdateLastActivity(ctx context.Context, id string, t time.Time) error {
 	res, err := s.db.ExecContext(ctx,
