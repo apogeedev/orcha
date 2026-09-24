@@ -11,7 +11,7 @@ default_agent: codex            # optional. default: "claude"
 agents:
   - name: claude                # built-in default (overridable)
     model: sonnet
-    effort: medium
+    effort: high
     permission_mode: yolo         # auto | yolo
     reviewer: codex
     envs:

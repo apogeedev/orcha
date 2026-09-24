@@ -253,7 +253,7 @@ func TestResumeReplacesStaleModelEffortLabels(t *testing.T) {
 	reg := mustRegistryWithAgent(t, agentcfg.Agent{
 		Name:         "codex-max",
 		Family:       agentcfg.FamilyCodex,
-		Model:        "gpt-6-luna",
+		Model:        "gpt-5.6-terra",
 		Effort:       "high",
 		ReviewerName: "claude",
 	})
@@ -279,8 +279,8 @@ func TestResumeReplacesStaleModelEffortLabels(t *testing.T) {
 	if c.Status != bdd.StatusInProgress {
 		t.Fatalf("status = %s, want in_progress (respawned)", c.Status)
 	}
-	if !hasLabel(c.Labels, "model:gpt-6-luna") || hasLabel(c.Labels, "model:sonnet") {
-		t.Fatalf("labels = %v, want model:sonnet replaced by model:gpt-6-luna", c.Labels)
+	if !hasLabel(c.Labels, "model:gpt-5.6-terra") || hasLabel(c.Labels, "model:sonnet") {
+		t.Fatalf("labels = %v, want model:sonnet replaced by model:gpt-5.6-terra", c.Labels)
 	}
 	if !hasLabel(c.Labels, "effort:high") || hasLabel(c.Labels, "effort:medium") {
 		t.Fatalf("labels = %v, want effort:medium replaced by effort:high", c.Labels)
@@ -342,7 +342,7 @@ func TestResumeNormalizesDuplicateModelEffortLabelsDesiredFirst(t *testing.T) {
 	reg := mustRegistryWithAgent(t, agentcfg.Agent{
 		Name:         "codex-max",
 		Family:       agentcfg.FamilyCodex,
-		Model:        "gpt-6-luna",
+		Model:        "gpt-5.6-terra",
 		Effort:       "high",
 		ReviewerName: "claude",
 	})
@@ -352,7 +352,7 @@ func TestResumeNormalizesDuplicateModelEffortLabelsDesiredFirst(t *testing.T) {
 	// the bug when only the first matching label was consulted.
 	impl := h.newImpl("Duplicate labels, desired first",
 		"role:programmer", "runtime:codex-max",
-		"model:gpt-6-luna", "model:sonnet",
+		"model:gpt-5.6-terra", "model:sonnet",
 		"effort:high", "effort:medium",
 	)
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "test"); err != nil {
@@ -382,8 +382,8 @@ func TestResumeNormalizesDuplicateModelEffortLabelsDesiredFirst(t *testing.T) {
 	if hasLabel(c.Labels, "model:sonnet") || hasLabel(c.Labels, "effort:medium") {
 		t.Fatalf("labels = %v, stale model:sonnet/effort:medium survived behind the matching first label", c.Labels)
 	}
-	if !hasLabel(c.Labels, "model:gpt-6-luna") || !hasLabel(c.Labels, "effort:high") {
-		t.Fatalf("labels = %v, want model:gpt-6-luna and effort:high kept", c.Labels)
+	if !hasLabel(c.Labels, "model:gpt-5.6-terra") || !hasLabel(c.Labels, "effort:high") {
+		t.Fatalf("labels = %v, want model:gpt-5.6-terra and effort:high kept", c.Labels)
 	}
 }
 
@@ -443,7 +443,7 @@ func TestResumeRemovesWhitespacePaddedStaleLabels(t *testing.T) {
 	reg := mustRegistryWithAgent(t, agentcfg.Agent{
 		Name:         "codex-max",
 		Family:       agentcfg.FamilyCodex,
-		Model:        "gpt-6-luna",
+		Model:        "gpt-5.6-terra",
 		Effort:       "high",
 		ReviewerName: "claude",
 	})
@@ -456,7 +456,7 @@ func TestResumeRemovesWhitespacePaddedStaleLabels(t *testing.T) {
 	// model label is ordered BEFORE the desired one here.
 	impl := h.newImpl("Padded stale labels",
 		"role:programmer", "runtime:codex-max",
-		"model:gpt-6-luna", " model:sonnet ",
+		"model:gpt-5.6-terra", " model:sonnet ",
 		" effort:medium ",
 	)
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "test"); err != nil {
@@ -483,8 +483,8 @@ func TestResumeRemovesWhitespacePaddedStaleLabels(t *testing.T) {
 	if n := countLabels(c.Labels, effortLabelPrefix); n != 1 {
 		t.Fatalf("effort label count = %d, want exactly 1: %v", n, c.Labels)
 	}
-	if !hasLabel(c.Labels, "model:gpt-6-luna") || !hasLabel(c.Labels, "effort:high") {
-		t.Fatalf("labels = %v, want model:gpt-6-luna and effort:high after the resume", c.Labels)
+	if !hasLabel(c.Labels, "model:gpt-5.6-terra") || !hasLabel(c.Labels, "effort:high") {
+		t.Fatalf("labels = %v, want model:gpt-5.6-terra and effort:high after the resume", c.Labels)
 	}
 	if hasLabel(c.Labels, "model:sonnet") || hasLabel(c.Labels, "effort:medium") {
 		t.Fatalf("labels = %v, whitespace-padded stale label survived: removal must use the stored form", c.Labels)
