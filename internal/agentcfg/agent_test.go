@@ -174,8 +174,8 @@ func TestNewRegistry_OverrideClaudeOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("Get(codex) not found")
 	}
-	if codex.Model != "gpt-5.6-terra" {
-		t.Errorf("codex model = %q, want %q (built-in default)", codex.Model, "gpt-5.6-terra")
+	if codex.Model != "gpt-6-luna" {
+		t.Errorf("codex model = %q, want %q (built-in default)", codex.Model, "gpt-6-luna")
 	}
 	if codex.CodexPermMode != agentruntime.CodexPermissionYolo {
 		t.Errorf("codex perm = %q, want yolo default", codex.CodexPermMode)
@@ -339,8 +339,8 @@ func TestMergeWithDefaults_OpencodeAgent(t *testing.T) {
 	if !ok {
 		t.Fatal("Get(codex) not found")
 	}
-	if cx.Model != "gpt-5.6-terra" {
-		t.Errorf("codex model = %q, want %q (built-in default)", cx.Model, "gpt-5.6-terra")
+	if cx.Model != "gpt-6-luna" {
+		t.Errorf("codex model = %q, want %q (built-in default)", cx.Model, "gpt-6-luna")
 	}
 }
 
@@ -475,8 +475,8 @@ func TestBuiltinDefaults_CodexDirector(t *testing.T) {
 	if director.Family != agentcfg.FamilyCodex {
 		t.Errorf("codex-director family = %v, want FamilyCodex", director.Family)
 	}
-	if director.Model != "gpt-6-astra" {
-		t.Errorf("codex-director model = %q, want %q", director.Model, "gpt-6-astra")
+	if director.Model != "gpt-6-sol" {
+		t.Errorf("codex-director model = %q, want %q", director.Model, "gpt-6-sol")
 	}
 	if director.Effort != "medium" {
 		t.Errorf("codex-director effort = %q, want %q", director.Effort, "medium")
@@ -505,14 +505,14 @@ func TestNewRegistry_CodexDirectorDirect(t *testing.T) {
 	if a.Name != "codex-director" {
 		t.Errorf("Get(codex-director).Name = %q, want %q", a.Name, "codex-director")
 	}
-	if a.Model != "gpt-6-astra" {
-		t.Errorf("Get(codex-director).Model = %q, want %q", a.Model, "gpt-6-astra")
+	if a.Model != "gpt-6-sol" {
+		t.Errorf("Get(codex-director).Model = %q, want %q", a.Model, "gpt-6-sol")
 	}
 }
 
 func TestMergeWithDefaults_CodexDirectorPartialOverride(t *testing.T) {
-	// A user entry that only overrides Effort should keep gpt-6-astra (not fall
-	// back to the generic codex default of gpt-5.6-terra).
+	// A user entry that only overrides Effort should keep gpt-6-sol (not fall
+	// back to the generic codex default of gpt-6-luna).
 	user := []agentcfg.Agent{
 		{Name: "codex-director", Effort: "high"},
 	}
@@ -526,8 +526,8 @@ func TestMergeWithDefaults_CodexDirectorPartialOverride(t *testing.T) {
 	if !ok {
 		t.Fatal("Get(codex-director) not found")
 	}
-	if d.Model != "gpt-6-astra" {
-		t.Errorf("codex-director model = %q, want %q (built-in default, not overridden)", d.Model, "gpt-6-astra")
+	if d.Model != "gpt-6-sol" {
+		t.Errorf("codex-director model = %q, want %q (built-in default, not overridden)", d.Model, "gpt-6-sol")
 	}
 	if d.Effort != "high" {
 		t.Errorf("codex-director effort = %q, want %q (user override)", d.Effort, "high")
@@ -557,16 +557,16 @@ func TestMergeWithDefaults_CodexAndCodexDirectorIsolated(t *testing.T) {
 	if codex.Model != "gpt-override" {
 		t.Errorf("codex model = %q, want %q (user override)", codex.Model, "gpt-override")
 	}
-	if codex.Effort != "medium" {
-		t.Errorf("codex effort = %q, want %q (unaffected by codex-director override)", codex.Effort, "medium")
+	if codex.Effort != "high" {
+		t.Errorf("codex effort = %q, want %q (unaffected by codex-director override)", codex.Effort, "high")
 	}
 
 	director, ok := r.Get("codex-director")
 	if !ok {
 		t.Fatal("Get(codex-director) not found")
 	}
-	if director.Model != "gpt-6-astra" {
-		t.Errorf("codex-director model = %q, want %q (unaffected by codex override)", director.Model, "gpt-6-astra")
+	if director.Model != "gpt-6-sol" {
+		t.Errorf("codex-director model = %q, want %q (unaffected by codex override)", director.Model, "gpt-6-sol")
 	}
 	if director.Effort != "high" {
 		t.Errorf("codex-director effort = %q, want %q (user override)", director.Effort, "high")

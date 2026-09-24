@@ -645,8 +645,8 @@ func TestLoadFileAgentsOverrideClaudeOnly(t *testing.T) {
 	if !ok {
 		t.Fatal("Registry.Get(codex) = not found")
 	}
-	if codex.Model != "gpt-5.6-terra" {
-		t.Fatalf("codex Model = %q, want gpt-5.6-terra (built-in default)", codex.Model)
+	if codex.Model != "gpt-6-luna" {
+		t.Fatalf("codex Model = %q, want gpt-6-luna (built-in default)", codex.Model)
 	}
 }
 

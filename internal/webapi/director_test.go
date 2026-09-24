@@ -1091,7 +1091,7 @@ func TestDirectorConfigs_Order(t *testing.T) {
 }
 
 // TestDirectorConfigs_CodexDirectorFields verifies GET /api/director/configs
-// exposes codex-director with the codex runtime, gpt-6-astra model, and medium
+// exposes codex-director with the codex runtime, gpt-6-sol model, and medium
 // effort, positioned second (right after claude-director).
 func TestDirectorConfigs_CodexDirectorFields(t *testing.T) {
 	t.Parallel()
@@ -1119,8 +1119,8 @@ func TestDirectorConfigs_CodexDirectorFields(t *testing.T) {
 	if configs[1].Runtime != "codex" {
 		t.Errorf("codex-director runtime = %q, want %q", configs[1].Runtime, "codex")
 	}
-	if configs[1].Model != "gpt-6-astra" {
-		t.Errorf("codex-director model = %q, want %q", configs[1].Model, "gpt-6-astra")
+	if configs[1].Model != "gpt-6-sol" {
+		t.Errorf("codex-director model = %q, want %q", configs[1].Model, "gpt-6-sol")
 	}
 	if configs[1].Effort != "medium" {
 		t.Errorf("codex-director effort = %q, want %q", configs[1].Effort, "medium")

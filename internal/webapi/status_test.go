@@ -576,9 +576,9 @@ func TestResolveRuntime(t *testing.T) {
 // role/runtime.
 func TestResolveModelAndEffort(t *testing.T) {
 	t.Parallel()
-	labels := []string{"model:gpt-5.6-terra", "effort:high"}
-	if got := resolveModel(labels); got != "gpt-5.6-terra" {
-		t.Errorf("resolveModel(%v) = %q, want %q", labels, got, "gpt-5.6-terra")
+	labels := []string{"model:gpt-6-luna", "effort:high"}
+	if got := resolveModel(labels); got != "gpt-6-luna" {
+		t.Errorf("resolveModel(%v) = %q, want %q", labels, got, "gpt-6-luna")
 	}
 	if got := resolveEffort(labels); got != "high" {
 		t.Errorf("resolveEffort(%v) = %q, want %q", labels, got, "high")

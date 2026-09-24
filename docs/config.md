@@ -18,7 +18,7 @@ agents:
       ANTHROPIC_API_KEY: XXX
       DISABLE_AUTO_COMPACT: "1"
   - name: codex                 # built-in default (overridable)
-    model: gpt-5.6-terra
+    model: gpt-6-luna
     effort: medium
     permission_mode: yolo       # auto | yolo
     reviewer: claude
@@ -36,8 +36,8 @@ agents:
 | Field | Type | Allowed Values | Default | Validation |
 |-------|------|----------------|---------|------------|
 | `name` | string | `^(claude\|codex\|opencode)[a-z0-9-]*$` | — | Required. Must match family regex (see below). |
-| `model` | string | Family-specific model name | `sonnet` (claude) / `gpt-5.6-terra` (codex) / required (opencode) | Must be valid for the selected runtime/provider. |
-| `effort` | string | Family-specific effort or variant value | `medium` (claude/codex) / unset (opencode) | Passed to the CLI as the effort/thinking level or opencode variant. |
+| `model` | string | Family-specific model name | `sonnet` (claude) / `gpt-6-luna` (codex) / required (opencode) | Must be valid for the selected runtime/provider. |
+| `effort` | string | Family-specific effort or variant value | `medium` (claude) / `high` (codex) / unset (opencode) | Passed to the CLI as the effort/thinking level or opencode variant. |
 | `permission_mode` | string | claude-family: `auto`, `yolo`; codex-family: `auto`, `yolo`; opencode-family: `yolo` | `yolo` (claude) / `yolo` (codex/opencode) | Must match the agent's family (see below). Cross-family value is a config error. |
 | `reviewer` | string | Any defined agent name (built-in or user-listed) | `codex` (claude) / `claude` (codex) | Must reference an existing agent name. Cycles and self-review are allowed. |
 | `envs` | map[string]string | Any key-value pairs | `{}` | String values only. Passed to the spawned tmux window. |
@@ -53,8 +53,8 @@ Four built-in default agents exist implicitly even if the `agents:` list is empt
 - `reviewer: codex`
 
 **codex**
-- `model: gpt-5.6-terra`
-- `effort: medium`
+- `model: gpt-6-luna`
+- `effort: high`
 - `permission_mode: yolo`
 - `reviewer: claude`
 
@@ -67,12 +67,12 @@ Four built-in default agents exist implicitly even if the `agents:` list is empt
 `claude-director` uses opus (not sonnet) because director sessions involve open-ended planning and card creation where stronger reasoning improves output quality. It is a separate built-in from `claude`; overriding `claude` in `agents:` does not affect `claude-director` defaults.
 
 **codex-director** (the codex analogue of `claude-director`, used for codex-family director sessions)
-- `model: gpt-6-astra`
+- `model: gpt-6-sol`
 - `effort: medium`
 - `permission_mode: yolo`
 - `reviewer: claude`
 
-`codex-director` uses gpt-6-astra (not gpt-5.6-terra) for the same reason `claude-director` uses opus over sonnet: open-ended director planning benefits from the stronger model. It is a separate built-in from `codex`; overriding `codex` in `agents:` does not affect `codex-director` defaults.
+`codex-director` uses gpt-6-sol (not gpt-6-luna) for the same reason `claude-director` uses opus over sonnet: open-ended director planning benefits from the stronger model. It is a separate built-in from `codex`; overriding `codex` in `agents:` does not affect `codex-director` defaults.
 
 ### Plan-mode permission override
 
@@ -291,8 +291,8 @@ agents:
   # codex uses all built-in defaults — no entry needed,
   # but listed here for clarity:
   - name: codex
-    model: gpt-5.6-terra
-    effort: medium
+    model: gpt-6-luna
+    effort: high
     permission_mode: yolo
     reviewer: claude-pro            # reviewed by claude-pro instead of default claude
 ```

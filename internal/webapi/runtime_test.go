@@ -18,7 +18,7 @@ func newRuntimeTestRegistry(t *testing.T) *agentcfg.Registry {
 	t.Helper()
 	agents := []agentcfg.Agent{
 		{Name: "claude", Family: agentcfg.FamilyClaude, Model: "sonnet", Effort: "medium"},
-		{Name: "codex-director", Family: agentcfg.FamilyCodex, Model: "gpt-6-astra", Effort: "medium"},
+		{Name: "codex-director", Family: agentcfg.FamilyCodex, Model: "gpt-6-sol", Effort: "medium"},
 		{Name: "opencode-worker", Family: agentcfg.FamilyOpencode, Model: "qwen3", Effort: "high", ReviewerName: "claude"},
 	}
 	reg, err := agentcfg.NewRegistry(agents, "claude")
@@ -80,7 +80,7 @@ func TestRuntimesHandler_UnfilteredAllFamilies(t *testing.T) {
 	// The OpenCode family must NOT be filtered out: worker cards run it.
 	want := map[string]runtimeConfigJSON{
 		"claude":          {Name: "claude", Runtime: "claude", Model: "sonnet", Effort: "medium"},
-		"codex-director":  {Name: "codex-director", Runtime: "codex", Model: "gpt-6-astra", Effort: "medium"},
+		"codex-director":  {Name: "codex-director", Runtime: "codex", Model: "gpt-6-sol", Effort: "medium"},
 		"opencode-worker": {Name: "opencode-worker", Runtime: "opencode", Model: "qwen3", Effort: "high"},
 	}
 	if len(got) != len(want) {

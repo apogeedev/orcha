@@ -69,8 +69,8 @@ func BuiltinDefaults() []Agent {
 		{
 			Name:          "codex",
 			Family:        FamilyCodex,
-			Model:         "gpt-5.6-terra",
-			Effort:        "medium",
+			Model:         "gpt-6-luna",
+			Effort:        "high",
 			CodexPermMode: agentruntime.CodexPermissionYolo,
 			ReviewerName:  "claude",
 		},
@@ -85,7 +85,7 @@ func BuiltinDefaults() []Agent {
 		{
 			Name:          "codex-director",
 			Family:        FamilyCodex,
-			Model:         "gpt-6-astra",
+			Model:         "gpt-6-sol",
 			Effort:        "medium",
 			CodexPermMode: agentruntime.CodexPermissionYolo,
 			ReviewerName:  "claude",
