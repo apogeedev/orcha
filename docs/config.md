@@ -11,7 +11,7 @@ default_agent: codex            # optional. default: "claude"
 agents:
   - name: claude                # built-in default (overridable)
     model: sonnet
-    effort: high
+    effort: medium
     permission_mode: yolo         # auto | yolo
     reviewer: codex
     envs:
@@ -19,7 +19,7 @@ agents:
       DISABLE_AUTO_COMPACT: "1"
   - name: codex                 # built-in default (overridable)
     model: gpt-6-luna
-    effort: medium
+    effort: high
     permission_mode: yolo       # auto | yolo
     reviewer: claude
   - name: opencode              # opencode-family; no built-in default — must be declared
