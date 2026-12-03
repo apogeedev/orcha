@@ -11,6 +11,13 @@ llm:
   base-url: http://localhost:8083
   model: gemma-4-12b-qat
 agents:
+  - name: codex
+    model: gpt-6.2-sol
+    effort: medium
+    reviewer: claude
+  - name: claude
+    model: sonnet
+    effort: medium
   - name: opencode-hy3
     model: openrouter/tencent/hy3-preview
     permission_mode: yolo
@@ -19,9 +26,4 @@ agents:
     model: openrouter/z-ai/glm-5.3-flash
     permission_mode: yolo
     reviewer: codex
-  - name: claude-fable
-    model: fable
-    permission_mode: yolo
-    reviewer: codex
-  - name: codex
-    reviewer: codex-director
+  
