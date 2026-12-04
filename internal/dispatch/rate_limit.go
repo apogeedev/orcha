@@ -100,7 +100,7 @@ func detectClaudeRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, 
 }
 
 func detectCodexRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, bool) {
-	normalized := strings.ToLower(pane)
+	normalized := strings.ReplaceAll(strings.ToLower(pane), "’", "'")
 	detected := strings.Contains(normalized, "rate_limit_exceeded") ||
 		strings.Contains(normalized, "rate limit exceeded") ||
 		strings.Contains(normalized, "you've reached your usage limit") ||
