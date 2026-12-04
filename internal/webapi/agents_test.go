@@ -29,6 +29,10 @@ func (f *fakeTmuxClient) ListWindows(context.Context, string) ([]tmux.Window, er
 	return f.windows, nil
 }
 
+func (f *fakeTmuxClient) CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error) {
+	return f.CapturePane(ctx, session, window, lastN)
+}
+
 func (f *fakeTmuxClient) CapturePane(_ context.Context, _, window string, lastN int) (string, error) {
 	f.captureWindow = window
 	f.captureLines = lastN
@@ -437,9 +441,19 @@ type fakeAgentPromptSender struct {
 	captures      int
 	captureErr    error
 	sentPrompts   []string
+	sentLiterals  []string
 	sentKeys      []string
 	sendPromptErr error
 	sendKeyErr    error
+}
+
+func (f *fakeAgentPromptSender) CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error) {
+	return f.CapturePane(ctx, session, window, lastN)
+}
+
+func (f *fakeAgentPromptSender) SendLiteral(_ context.Context, _, _, text string) error {
+	f.sentLiterals = append(f.sentLiterals, text)
+	return nil
 }
 
 func (f *fakeAgentPromptSender) CapturePane(_ context.Context, _, _ string, _ int) (string, error) {
@@ -1183,4 +1197,47 @@ func numberedLines(n int) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
+	const context = "△ Permission required\n→ Read example.txt\nPath: example.txt\n"
+	const footer = "   ⇆ select  enter confirm  esc reject"
+	const once = context + "\x1b[46mAllow once\x1b[49m   Allow always   Reject" + footer
+	const reject = context + "Allow once   Allow always   \x1b[46mReject\x1b[49m" + footer
+	const feedback = "→ Read example.txt\n△ Reject permission\nTell OpenCode what to do differently\nTell OpenCode what to do differently    enter confirm  esc cancel"
+	menu := tuipending.DetectOpencode(once)
+	form := tuipending.DetectOpencode(feedback)
+	if menu == nil || form == nil {
+		t.Fatalf("invalid fixtures: menu=%+v form=%+v", menu, form)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		panes    []string
+		id       string
+		key      string
+		wantCode int
+		keys     []string
+		literals []string
+	}{
+		{"select reject", []string{once, once, once, reject}, menu.ID, "reject", 204, []string{"Right", "Right", "Enter"}, nil},
+		{"menu replaced", []string{once, once, strings.ReplaceAll(reject, "example.txt", "other.txt")}, menu.ID, "reject", 409, []string{"Right", "Right"}, nil},
+		{"stale menu on feedback screen", []string{feedback}, menu.ID, "reject", 409, nil, nil},
+		{"confirm with feedback", []string{feedback, feedback}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{"Use the summary."}},
+		{"feedback dismissed before confirm", []string{feedback, once}, form.ID, "confirm-reject", 409, nil, []string{"Use the summary."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeAgentPromptSender{paneSequence: tc.panes}
+			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id, "reason": "Use the summary."})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-prompt", strings.NewReader(string(body)))
+			agentAnswerPromptMux(sender, "orcha").ServeHTTP(rec, request)
+			if rec.Code != tc.wantCode || !slices.Equal(sender.sentKeys, tc.keys) || !slices.Equal(sender.sentLiterals, tc.literals) {
+				t.Errorf("got status %d, keys %v, literals %v, response %s", rec.Code, sender.sentKeys, sender.sentLiterals, rec.Body)
+			}
+		})
+	}
 }

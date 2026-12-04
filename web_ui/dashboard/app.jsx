@@ -1917,6 +1917,7 @@ const DIR_STATUS_STYLE = {
 function PromptBanner({ promptData, answerUrl }) {
   const [inflight, setInflight] = React.useState(false);
   const [error, setError] = React.useState(null);
+  const [reason, setReason] = React.useState('');
   // dismissedKey holds the stable ID of the prompt we optimistically hid after
   // an answer. It is cleared when promptData changes (disappears or becomes a
   // different prompt), so a future different dialog can show the banner again.
@@ -1927,9 +1928,13 @@ function PromptBanner({ promptData, answerUrl }) {
   // suppression so re-occurrences of the same dialog text can show the banner.
   React.useEffect(() => {
     setDismissedKey(null);
+    setReason('');
   }, [promptKey]);
 
   if (!promptData || dismissedKey === promptKey) return null;
+
+  const rejectFeedback = promptData.kind === 'opencode-reject';
+  const horizontal = promptData.kind === 'opencode-horizontal';
 
   async function handleAnswer(key) {
     if (inflight) return;
@@ -1939,7 +1944,7 @@ function PromptBanner({ promptData, answerUrl }) {
       const resp = await fetch(answerUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, prompt_id: promptData.id }),
+        body: JSON.stringify({ key, prompt_id: promptData.id, ...(rejectFeedback ? { reason } : {}) }),
       });
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}));
@@ -1969,16 +1974,35 @@ function PromptBanner({ promptData, answerUrl }) {
           color: 'var(--warn)', background: 'var(--warn-bd)', borderRadius: 9999, padding: '2px 8px',
         }}>{promptData.kind === 'select' ? 'Action required' : 'Tool permission'}</span>
         <div style={{ flex: 1 }} />
+        {rejectFeedback && (
+          <input
+            type="text"
+            aria-label="Rejection feedback"
+            placeholder="Tell OpenCode what to do differently"
+            value={reason}
+            disabled={inflight}
+            onChange={event => setReason(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) handleAnswer('confirm-reject');
+            }}
+            style={{
+              flex: '1 1 260px', fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
+              background: 'var(--bg-panel)', color: 'var(--fg)',
+              border: '1px solid var(--rule-strong)', borderRadius: 4, padding: '4px 8px',
+            }}
+          />
+        )}
         {promptData.options.map((opt, i) => {
           // For a select-kind prompt, no option is styled as the primary/
           // recommended action — e.g. "Switch to Sonnet" versus "Continue
           // with Fable" is a spending decision belonging to the human, and
           // visually nominating a default would nudge it.
-          const primary = promptData.kind !== 'select' && i === 0;
+          const primary = horizontal ? opt.active === true : promptData.kind !== 'select' && i === 0;
           return (
             <button
               key={opt.key}
               disabled={inflight}
+              aria-current={horizontal && opt.active ? true : undefined}
               onClick={() => handleAnswer(opt.key)}
               style={{
                 fontFamily: 'JetBrains Mono, monospace', fontSize: 11,

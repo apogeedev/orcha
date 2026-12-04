@@ -219,6 +219,15 @@ func (c *Client) SendKey(ctx context.Context, session, window, key string) error
 // CapturePane returns up to the last N lines of scrollback for the window.
 // A lastN of 0 or negative captures the current visible pane only.
 func (c *Client) CapturePane(ctx context.Context, session, window string, lastN int) (string, error) {
+	return c.capturePane(ctx, session, window, lastN, false)
+}
+
+// CapturePaneStyled is CapturePane with terminal styling preserved.
+func (c *Client) CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error) {
+	return c.capturePane(ctx, session, window, lastN, true)
+}
+
+func (c *Client) capturePane(ctx context.Context, session, window string, lastN int, styled bool) (string, error) {
 	if err := validateName(session); err != nil {
 		return "", err
 	}
@@ -228,6 +237,9 @@ func (c *Client) CapturePane(ctx context.Context, session, window string, lastN 
 
 	target := windowTarget(session, window)
 	args := []string{"capture-pane", "-t", target, "-p"}
+	if styled {
+		args = append(args, "-e")
+	}
 	if lastN > 0 {
 		args = append(args, "-S", fmt.Sprintf("-%d", lastN))
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
@@ -35,6 +36,7 @@ const (
 type TmuxClient interface {
 	ListWindows(ctx context.Context, session string) ([]tmux.Window, error)
 	CapturePane(ctx context.Context, session, window string, lastN int) (string, error)
+	CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error)
 }
 
 // agentPaneCaptureLines is the pane depth used when scanning for pending prompts
@@ -54,7 +56,9 @@ const WorkingStatusPaneCaptureLines = 50
 // prompts in agent windows.
 type AgentPromptSender interface {
 	CapturePane(ctx context.Context, session, window string, lastN int) (string, error)
+	CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error)
 	SendPrompt(ctx context.Context, session, window, prompt string) error
+	SendLiteral(ctx context.Context, session, window, text string) error
 	// SendKey sends a raw tmux key name (e.g. "Down", "Up", "Enter") without
 	// the -l literal flag. Used for TUI navigation in runtimes like opencode
 	// whose select dialogs respond to arrow keys rather than typed text.
@@ -134,9 +138,10 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 //
 // For opencode: validates the key is one of "once"/"always"/"reject", navigates
 // the TUI select dialog to the correct option using arrow keys, then confirms
-// with Enter.
+// with Enter. The mini TUI then asks for rejection feedback. Submit that
+// separate prompt's ID with key "confirm-reject" and optional reason text.
 //
-// The optional prompt_id body field is a stability guard: when provided, the
+// The prompt_id body field is a stability guard: when provided, the
 // server validates that the currently visible prompt has the same ID before
 // sending any keys. A mismatch (prompt already answered or a new dialog
 // appeared) returns 409 Conflict.
@@ -163,7 +168,8 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, logger *
 
 		var body struct {
 			Key      string `json:"key"`
-			PromptID string `json:"prompt_id"` // optional; validated when present
+			PromptID string `json:"prompt_id"` // optional for menu answers
+			Reason   string `json:"reason"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSONError(w, http.StatusBadRequest, errors.New("invalid JSON body"))
@@ -252,7 +258,18 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, logger *
 				writeJSONError(w, http.StatusConflict, errors.New("prompt already answered or replaced"))
 				return
 			}
-			if err := answerOpencodePrompt(r.Context(), sender, session, window, opencodePrompt, body.Key); err != nil {
+			var err error
+			switch opencodePrompt.Kind {
+			case tuipending.KindOpencodeReject:
+				if body.PromptID == "" || strings.ContainsFunc(body.Reason, unicode.IsControl) {
+					writeJSONError(w, http.StatusBadRequest, errors.New("rejection requires a prompt ID and single-line feedback"))
+					return
+				}
+				err = confirmOpencodeRejection(r.Context(), sender, session, window, opencodePrompt, body.Key, body.Reason)
+			default:
+				err = answerOpencodePrompt(r.Context(), sender, session, window, opencodePrompt, body.Key)
+			}
+			if err != nil {
 				if err == errKeyNotInOptions {
 					writeJSONError(w, http.StatusConflict, errors.New("key not in current prompt options"))
 					return
@@ -286,6 +303,18 @@ var errDuplicateSubmit = errors.New("duplicate submit")
 // not valid, errDuplicateSubmit if the prompt disappeared or changed between
 // detection and confirmation.
 func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key string) error {
+	capture := sender.CapturePane
+	horizontal := prompt.Kind == tuipending.KindOpencodeHorizontal
+	if horizontal {
+		capture = sender.CapturePaneStyled
+		pane, err := capture(ctx, session, window, agentPaneCaptureLines)
+		current := tuipending.DetectOpencode(pane)
+		if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
+			return errDuplicateSubmit
+		}
+		prompt = current
+	}
+
 	keys, err := tuipending.NavigationKeys(prompt, key)
 	if err != nil {
 		if errors.Is(err, tuipending.ErrKeyNotInOptions) {
@@ -302,26 +331,52 @@ func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session
 		return err
 	}
 
-	// Navigation is asynchronous from tmux's perspective. Re-capture before
-	// committing so a disappeared or replaced dialog cannot receive Enter.
-	pane, err := sender.CapturePane(ctx, session, window, agentPaneCaptureLines)
-	if err != nil {
-		return errDuplicateSubmit
-	}
-	current := tuipending.DetectOpencode(pane)
-	if current == nil || current.ID != prompt.ID {
-		return errDuplicateSubmit
-	}
-	for _, opt := range current.Options {
-		if opt.Key == key && opt.Active {
-			// The requested option is still visible and selected: now commit.
-			if err := sender.SendKey(ctx, session, window, "Enter"); err != nil {
-				return fmt.Errorf("opencode confirm Enter: %w", err)
+	// tmux can finish sending keys before OpenCode has redrawn the menu.
+	// Wait briefly for the requested highlight while the same menu remains.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		pane, err := capture(ctx, session, window, agentPaneCaptureLines)
+		current := tuipending.DetectOpencode(pane)
+		if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
+			return errDuplicateSubmit
+		}
+		for _, opt := range current.Options {
+			if opt.Key == key && opt.Active {
+				return sender.SendKey(ctx, session, window, "Enter")
 			}
-			return nil
+		}
+		if !horizontal || time.Now().After(deadline) || ctx.Err() != nil {
+			return errDuplicateSubmit
+		}
+		select {
+		case <-ctx.Done():
+			return errDuplicateSubmit
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	return errDuplicateSubmit
+}
+
+func confirmOpencodeRejection(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key, reason string) error {
+	if key != prompt.Options[0].Key {
+		return errKeyNotInOptions
+	}
+	if prompt.Input != "" && prompt.Input != strings.TrimSpace(reason) {
+		return errDuplicateSubmit
+	}
+	if prompt.Input == "" && reason != "" {
+		if err := sender.SendLiteral(ctx, session, window, reason); err != nil {
+			return err
+		}
+	}
+	pane, err := sender.CapturePane(ctx, session, window, agentPaneCaptureLines)
+	current := tuipending.DetectOpencode(pane)
+	if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
+		return errDuplicateSubmit
+	}
+	if reason == "" && current.Input != "" {
+		return errDuplicateSubmit
+	}
+	return sender.SendKey(ctx, session, window, "Enter")
 }
 
 // answerSelectDialogPrompt navigates Claude's unnumbered arrow-select startup
@@ -433,7 +488,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 				}
 			}
 		case string(agentruntime.Opencode):
-			if pane, pErr := tmuxClient.CapturePane(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
+			if pane, pErr := tmuxClient.CapturePaneStyled(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
 				pendingPrompt = tuipending.DetectOpencode(pane)
 			}
 		}

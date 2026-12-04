@@ -27,6 +27,8 @@ type PendingPrompt struct {
 	// DetectClaudeSelectDialog); empty for the existing numbered permission/
 	// AskUserQuestion/plan/codex paths.
 	Kind string `json:"kind,omitempty"`
+	// Input is the visible text in the OpenCode rejection feedback field.
+	Input string `json:"-"`
 }
 
 // PromptOption is one selectable entry in the permission dialog.
@@ -510,10 +512,14 @@ func NavigationKeys(prompt *PendingPrompt, key string) ([]string, error) {
 	}
 
 	steps := targetIdx - activeIdx
-	arrowKey := "Down"
+	backward, forward := "Up", "Down"
+	if prompt.Kind == KindOpencodeHorizontal {
+		backward, forward = "Left", "Right"
+	}
+	arrowKey := forward
 	if steps < 0 {
 		steps = -steps
-		arrowKey = "Up"
+		arrowKey = backward
 	}
 	keys := make([]string, 0, steps+1)
 	for i := 0; i < steps; i++ {
@@ -825,17 +831,21 @@ var opencodeKeyForLabel = map[string]string{
 // DetectOpencode parses the bottom portion of an opencode TUI pane and returns
 // the detected permission dialog, or nil when the dialog is not active.
 //
-// The returned prompt always carries exactly three options with semantic keys
-// "once", "always", and "reject". The Active field on each option is true when
-// the TUI cursor (❯) is positioned on that option.
+// The permission menu has three options with semantic keys "once", "always",
+// and "reject". Mini renders them horizontally and marks the active option with
+// a distinct background, which requires a styled capture. Its separate reject
+// feedback screen has one confirmation option.
 //
-// Detection finds the single contiguous run of Once/Always/Reject option rows
+// Vertical menu detection finds the contiguous run of Once/Always/Reject rows
 // that contains the ❯ cursor and all three canonical keys. Stale dialog blocks
 // that no longer have a cursor are ignored, preventing navigation against stale
 // row positions when a new dialog replaces a previous one. Only opencode-family
 // panes should be passed; for other runtimes callers should not call this function.
 func DetectOpencode(pane string) *PendingPrompt {
-	lines := lastNonEmptyLines(pane, bottomScanLines)
+	if prompt := detectOpencodeMini(pane); prompt != nil {
+		return prompt
+	}
+	lines := lastNonEmptyLines(stripANSI(pane), bottomScanLines)
 
 	type optMatch struct {
 		lineIdx int
@@ -850,10 +860,7 @@ func DetectOpencode(pane string) *PendingPrompt {
 	var currentRun []optMatch
 
 	for i, line := range lines {
-		// Pane captures may retain SGR styling. Strip it before matching so
-		// colour/theme choices do not change the dialog structure.
-		normalized := stripANSI(line)
-		m := opencodeMenuRowRe.FindStringSubmatch(normalized)
+		m := opencodeMenuRowRe.FindStringSubmatch(line)
 		if m != nil {
 			label := m[1]
 			key, ok := opencodeKeyForLabel[label]
@@ -866,7 +873,7 @@ func DetectOpencode(pane string) *PendingPrompt {
 			}
 			// Cursor is present when ❯ appears anywhere in the raw line.
 			// TrimLeft strips leading spaces to expose the cursor character.
-			active := strings.HasPrefix(strings.TrimLeft(normalized, " \t"), "❯")
+			active := strings.HasPrefix(strings.TrimLeft(line, " \t"), "❯")
 			currentRun = append(currentRun, optMatch{lineIdx: i, key: key, label: label, active: active})
 		} else {
 			if len(currentRun) > 0 {
@@ -901,13 +908,13 @@ func DetectOpencode(pane string) *PendingPrompt {
 		context := ""
 		firstOptLineIdx := run[0].lineIdx
 		if firstOptLineIdx > 0 {
-			candidate := strings.TrimSpace(stripANSI(lines[firstOptLineIdx-1]))
+			candidate := lines[firstOptLineIdx-1]
 			// Don't adopt a line that is itself an option row.
 			if opencodeMenuRowRe.FindString(candidate) == "" {
 				question = candidate
 			}
 			if firstOptLineIdx > 1 {
-				candidate = strings.TrimSpace(stripANSI(lines[firstOptLineIdx-2]))
+				candidate = lines[firstOptLineIdx-2]
 				if opencodeMenuRowRe.FindString(candidate) == "" {
 					context = candidate
 				}
