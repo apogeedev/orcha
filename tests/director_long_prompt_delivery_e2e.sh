@@ -80,147 +80,6 @@ source "${REPO_ROOT}/tests/lib/orcha_smoke.sh"
 # shellcheck source=lib/director_plan_approval.sh
 source "${REPO_ROOT}/tests/lib/director_plan_approval.sh"
 
-# claude_trust_dir <dir> — pre-accept Claude Code's "Is this a project you
-# trust?" dialog for dir (symlink-resolved absolute path, e.g. via
-# pa_resolved_dir) by adding a minimal {"hasTrustDialogAccepted": true} entry
-# to the real ~/.claude.json (the same config file Claude Code itself reads
-# and writes; there is no per-instance override — CLAUDE_CONFIG_DIR relocates
-# the *whole* config, including onboarding/theme state, which would trade one
-# blocking first-run dialog for another).
-#
-# Without this, every run against a fresh /tmp project directory hangs:
-# Claude Code shows this dialog specifically for directories that are git
-# repositories (verified live while building this harness — bdd
-# orcha-acq2md), which orcha_smoke.sh's smoke_orcha_init always creates, and
-# waitForReadyRuntime's IsReady check (claudeBannerMarker + claudeInputMarker)
-# never matches while the dialog is showing, exhausting directorReadyTimeout
-# (10s) every time.
-#
-# A no-op (leaving CLAUDE_TRUST_ADDED at its previous value) if dir is already
-# trusted, so claude_untrust_dir never removes a human's pre-existing trust
-# entry. Sets CLAUDE_TRUST_ADDED=1 when it adds one, for claude_untrust_dir to
-# consume.
-#
-# ~/.claude.json is a live, frequently-written file: any real claude process
-# on the machine (this very session included) periodically rewrites it (usage
-# stats, lastCost, ...), so a naive read/modify/write here can silently lose
-# either this edit or a concurrent one. Both helpers use a compare-and-swap
-# retry loop keyed on mtime+size (good enough to detect a concurrent write
-# without needing a lock this script doesn't own) and write atomically via a
-# temp file + rename.
-claude_json_cas() {
-  local cfg=$1 mode=$2 dir=$3
-  python3 - "$cfg" "$mode" "$dir" <<'PYEOF'
-import json, os, sys, time
-
-cfg, mode, dir_ = sys.argv[1], sys.argv[2], sys.argv[3]
-
-for attempt in range(20):
-    try:
-        st_before = os.stat(cfg)
-    except OSError:
-        print("error:stat")
-        sys.exit(1)
-    try:
-        with open(cfg, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        print("error:read")
-        sys.exit(1)
-
-    projects = data.setdefault("projects", {})
-    if mode == "trust":
-        if dir_ in projects and projects[dir_].get("hasTrustDialogAccepted"):
-            print("noop")
-            sys.exit(0)
-        projects.setdefault(dir_, {})["hasTrustDialogAccepted"] = True
-    else:
-        if dir_ not in projects:
-            print("noop")
-            sys.exit(0)
-        del projects[dir_]
-
-    tmp = cfg + ".orcha-e2e-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    try:
-        st_check = os.stat(cfg)
-    except OSError:
-        os.remove(tmp)
-        print("error:stat")
-        sys.exit(1)
-    if (st_check.st_mtime_ns, st_check.st_size) != (st_before.st_mtime_ns, st_before.st_size):
-        # Someone else wrote cfg between our read and our write — the file
-        # we based this edit on is stale. Discard our draft and retry against
-        # a fresh read rather than clobbering their write.
-        os.remove(tmp)
-        time.sleep(0.05 * (attempt + 1))
-        continue
-    os.replace(tmp, cfg)
-    print("done")
-    sys.exit(0)
-
-print("error:contended")
-sys.exit(1)
-PYEOF
-}
-
-CLAUDE_TRUST_ADDED=0
-claude_trust_dir() {
-  local dir=$1
-  local cfg="$HOME/.claude.json"
-  [[ -f "$cfg" ]] || { note "claude: no $cfg found — skipping pre-trust"; return; }
-  local result
-  result=$(claude_json_cas "$cfg" trust "$dir") || fail "claude_trust_dir: failed to update $cfg ($result)"
-  if [[ "$result" == "done" ]]; then
-    CLAUDE_TRUST_ADDED=1
-    note "claude: added a throwaway trust entry for $dir to $cfg"
-  else
-    note "claude: $dir already trusted in $cfg — leaving as-is"
-  fi
-}
-
-# claude_untrust_dir <dir> — remove the trust entry claude_trust_dir added, if
-# any. No-op if claude_trust_dir found dir already trusted
-# (CLAUDE_TRUST_ADDED=0).
-#
-# claude_json_cas's mtime+size check only guards the read/write window of a
-# single call — it cannot see a write that lands *after* this call's rename
-# (e.g. a concurrent claude process flushing its own usage stats moments
-# later from a copy it read before our delete, silently resurrecting the
-# entry it still had in memory). Re-verify after the fact and retry a few
-# times to close most of that window; a throwaway /tmp path that still slips
-# through is low-consequence (it names a directory that no longer exists and
-# whose timestamped name is never reused), so this stays a best-effort
-# cleanup rather than something worth a real file lock the actual `claude`
-# binary wouldn't honor anyway.
-claude_untrust_dir() {
-  local dir=$1
-  [[ "$CLAUDE_TRUST_ADDED" == "1" ]] || return 0
-  local cfg="$HOME/.claude.json"
-  [[ -f "$cfg" ]] || return 0
-  local attempt
-  for attempt in 1 2 3 4 5; do
-    local result
-    result=$(claude_json_cas "$cfg" untrust "$dir") || {
-      note "claude: WARNING: failed to remove the throwaway trust entry for $dir from $cfg ($result) — remove it by hand"
-      return 0
-    }
-    if ! python3 -c '
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = json.load(f)
-sys.exit(0 if sys.argv[2] in data.get("projects", {}) else 1)
-' "$cfg" "$dir"; then
-      note "claude: removed the throwaway trust entry for $dir from $cfg"
-      return 0
-    fi
-    # Still present: a concurrent writer re-added it after our delete landed.
-    sleep 0.2
-  done
-  note "claude: WARNING: $dir still trusted in $cfg after ${attempt} attempts (a concurrent claude process keeps re-writing it) — remove it by hand"
-}
-
 LLAMA_URL=${LLAMA_URL:-http://127.0.0.1:8083}
 CLASSIFIER_MODEL=${CLASSIFIER_MODEL:-gemma-4-e4b}
 KEEP=${KEEP:-0}
@@ -230,7 +89,7 @@ SETTLE_SECONDS=${SETTLE_SECONDS:-5}
 smoke_init longprompt
 
 smoke_cleanup_extra() {
-  claude_untrust_dir "${PROJECT_DIR_RESOLVED:-$PROJECT_DIR}"
+  pa_claude_untrust_dir "${PROJECT_DIR_RESOLVED:-$PROJECT_DIR}"
   rm -f "${PROMPT_FILE:-}" "${PAYLOAD_FILE:-}" "${RESP_FILE:-}" 2>/dev/null || true
 }
 smoke_install_cleanup_trap
@@ -267,10 +126,10 @@ pa_write_config claude
 
 # PROJECT_DIR is a fresh git repository (smoke_orcha_init) — Claude Code
 # shows its "trust this folder?" dialog for exactly that case (see
-# claude_trust_dir's doc comment) and the daemon has no way to answer it, so
+# pa_claude_trust_dir's doc comment) and the daemon has no way to answer it, so
 # every director session spawn would otherwise exhaust directorReadyTimeout.
 PROJECT_DIR_RESOLVED=$(pa_resolved_dir "$PROJECT_DIR")
-claude_trust_dir "$PROJECT_DIR_RESOLVED"
+pa_claude_trust_dir "$PROJECT_DIR_RESOLVED"
 
 # ---------------------------------------------------------------------------
 step "start 'orcha daemon --web-addr 127.0.0.1:<port>' in detached tmux session"

@@ -296,6 +296,73 @@ PYEOF
   note "codex: removed the throwaway trust entry for $dir from $cfg"
 }
 
+# pa_claude_config_edit <cfg> <trust|delete|revoke> <dir> — the only writer of
+# ~/.claude.json in the smokes. That file is live and shared, so each edit:
+#   - holds an flock on <cfg>.orcha-e2e.lock, serializing concurrent smokes
+#     (the lock file is left behind: unlinking it would split the lock);
+#   - writes a unique same-directory temp file and renames it over cfg;
+#   - rereads cfg just before the rename, and again shortly after it, and
+#     retries if another writer intervened.
+# Claude Code does not take this lock, so a write of its own can still land
+# between the last reread and the rename; this narrows that window only.
+# Prints "noop" if nothing needed changing; otherwise "new" or "existing",
+# saying whether projects[dir] was there before the edit.
+pa_claude_config_edit() {
+  python3 - "$@" <<'PYEOF'
+import fcntl, json, os, stat, sys, tempfile, time
+
+cfg, op, dir_ = sys.argv[1:4]
+cfg = os.path.realpath(cfg)  # rename over the target, not over a symlink
+
+def read():
+    with open(cfg, "rb") as f:
+        return f.read()
+
+def satisfied(data):
+    entry = data.get("projects", {}).get(dir_)
+    if op == "trust":
+        return bool(entry and entry.get("hasTrustDialogAccepted"))
+    if op == "delete":
+        return entry is None
+    return entry is None or not entry.get("hasTrustDialogAccepted")
+
+result = "noop"
+with open(cfg + ".orcha-e2e.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    for attempt in range(20):
+        before = read()
+        data = json.loads(before)
+        if satisfied(data):
+            print(result)
+            sys.exit(0)
+        projects = data.setdefault("projects", {})
+        if result == "noop":
+            result = "existing" if dir_ in projects else "new"
+        if op == "trust":
+            projects.setdefault(dir_, {})["hasTrustDialogAccepted"] = True
+        elif op == "delete":
+            del projects[dir_]
+        else:
+            projects[dir_]["hasTrustDialogAccepted"] = False
+        fd, tmp = tempfile.mkstemp(prefix=".claude.json.orcha-e2e-", dir=os.path.dirname(cfg))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), stat.S_IMODE(os.stat(cfg).st_mode))
+                json.dump(data, f)
+            if read() == before:
+                os.replace(tmp, cfg)
+                time.sleep(0.2)
+                if satisfied(json.loads(read())):
+                    print(result)
+                    sys.exit(0)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        time.sleep(0.05)
+sys.exit("%s: gave up, other writers keep changing it" % cfg)
+PYEOF
+}
+
 # pa_claude_trust_dir <dir> — pre-accept claude's "Is this a project you
 # created or one you trust?" workspace-trust dialog for dir by setting
 # hasTrustDialogAccepted=true on dir's entry in the real
@@ -330,26 +397,8 @@ pa_claude_trust_dir() {
   local cfg="${HOME}/.claude.json"
   [[ -f "$cfg" ]] || fail "pa_claude_trust_dir: $cfg not found"
   local result
-  result=$(python3 - "$cfg" "$dir" <<'PYEOF'
-import json, sys
-path, dir_ = sys.argv[1], sys.argv[2]
-with open(path, encoding="utf-8") as f:
-    data = json.load(f)
-projects = data.setdefault("projects", {})
-entry = projects.get(dir_)
-if entry is not None and entry.get("hasTrustDialogAccepted"):
-    print("noop")
-    sys.exit(0)
-mode = "existing" if entry is not None else "new"
-if entry is None:
-    entry = {}
-    projects[dir_] = entry
-entry["hasTrustDialogAccepted"] = True
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(data, f)
-print(mode)
-PYEOF
-) || fail "pa_claude_trust_dir: failed to update $cfg for $dir"
+  result=$(pa_claude_config_edit "$cfg" trust "$dir") \
+    || fail "pa_claude_trust_dir: failed to update $cfg for $dir"
   if [[ "$result" == "noop" ]]; then
     note "claude: $dir already trust-accepted in $cfg — leaving as-is"
     return
@@ -362,28 +411,20 @@ PYEOF
 # pa_claude_untrust_dir <dir> — revert what pa_claude_trust_dir did for dir,
 # if anything (PA_CLAUDE_TRUST_ADDED=0 is a no-op). mode "new" deletes the
 # whole projects[dir] entry; mode "existing" resets hasTrustDialogAccepted to
-# false rather than deleting settings that predate this harness.
+# false rather than deleting settings that predate this harness. Failure only
+# warns, so teardown continues.
 pa_claude_untrust_dir() {
   local dir=$1
   [[ "$PA_CLAUDE_TRUST_ADDED" == "1" ]] || return 0
   local cfg="${HOME}/.claude.json"
   [[ -f "$cfg" ]] || return 0
-  python3 - "$cfg" "$dir" "$PA_CLAUDE_TRUST_MODE" <<'PYEOF' || true
-import json, sys
-path, dir_, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, encoding="utf-8") as f:
-    data = json.load(f)
-projects = data.get("projects", {})
-if dir_ not in projects:
-    sys.exit(0)
-if mode == "new":
-    del projects[dir_]
-else:
-    projects[dir_]["hasTrustDialogAccepted"] = False
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(data, f)
-PYEOF
-  note "claude: reverted the throwaway trust entry for $dir in $cfg (mode=$PA_CLAUDE_TRUST_MODE)"
+  local op=delete
+  [[ "$PA_CLAUDE_TRUST_MODE" == "new" ]] || op=revoke
+  if pa_claude_config_edit "$cfg" "$op" "$dir" >/dev/null; then
+    note "claude: reverted the throwaway trust entry for $dir in $cfg (mode=$PA_CLAUDE_TRUST_MODE)"
+  else
+    note "claude: WARNING: could not revert the trust entry for $dir in $cfg — remove it by hand"
+  fi
 }
 
 # pa_resolved_dir <dir> — echo the symlink-resolved absolute path for dir,
