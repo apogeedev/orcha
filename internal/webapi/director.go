@@ -784,7 +784,11 @@ func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorse
 			directorsess.RemoveUploads(projectDir, sess.ID)
 			_ = store.Close(r.Context(), sess.ID)
 			logger.Warn("api.director.create.spawn_error", "err", err)
-			writeJSONError(w, http.StatusInternalServerError, err)
+			status := http.StatusInternalServerError
+			if errors.Is(err, directorsess.ErrClaudeWorkspaceTrustRequired) {
+				status = http.StatusConflict
+			}
+			writeJSONError(w, status, err)
 			return
 		}
 

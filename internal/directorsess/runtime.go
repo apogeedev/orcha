@@ -174,6 +174,9 @@ const directorPostApproveReminder = `You are acting as the Director — see ROLE
 // not supported as a director. FamilyCodex is supported; FamilyOpencode is not.
 var ErrRuntimeUnsupported = errors.New("directorsess/runtime: runtime not supported")
 
+// ErrClaudeWorkspaceTrustRequired means Claude paused at its workspace trust decision.
+var ErrClaudeWorkspaceTrustRequired = errors.New("Claude Code workspace trust is required")
+
 // ErrNoPendingPermission is returned by RespondPermission when no outstanding
 // permission_request with the given requestID can be found in the session log.
 var ErrNoPendingPermission = errors.New("directorsess/runtime: no pending permission request for the given request_id")
@@ -492,6 +495,15 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 		}
 		state, err := r.tmux.InspectWindow(ctx, r.projectName, windowID, directorReadyCaptureLines)
 		if err == nil {
+			if rt == agentruntime.Claude && claudeWorkspaceTrustVisible(state.Pane) {
+				// Check the visible pane before treating dialog text in scrollback
+				// as a pending trust decision.
+				pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, 0)
+				if err == nil && claudeWorkspaceTrustVisible(pane) {
+					return fmt.Errorf("%w. On the machine running orcha, open a terminal in %q, run claude, select \"Yes, I trust this folder\", then retry starting the director",
+						ErrClaudeWorkspaceTrustRequired, r.projectDir)
+				}
+			}
 			if rt == agentruntime.Codex && rt.IsLive(state.CurrentCommand, state.Pane) {
 				var keys []string
 				keys, trustPending = codexFolderTrustKeys(state.Pane)
@@ -516,6 +528,12 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 		case <-time.After(directorReadyPollInterval):
 		}
 	}
+}
+
+func claudeWorkspaceTrustVisible(pane string) bool {
+	return strings.Contains(pane, "Accessing workspace") &&
+		strings.Contains(pane, "Yes, I trust this folder") &&
+		strings.Contains(pane, "No, exit")
 }
 
 // codexFolderTrustKeys reports whether the latest frame contains a trust

@@ -347,6 +347,46 @@ func TestSpawnClaude_ReadyFailure_RemovesCapture(t *testing.T) {
 	assertNoCaptureRow(t, capStore, "@rc1")
 }
 
+func TestSpawnClaude_WorkspaceTrustRequiredUntilAccepted(t *testing.T) {
+	const trustPane = "Accessing workspace:\n\n /example/project\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel"
+	const readyPane = "Claude Code v2.1.336\n❯ Try asking a question\n  ⏸ plan mode on"
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{"new-window": "@trust", "display-message": "2.1.336"})
+	fr.seqResp = map[string][]string{
+		"capture-pane": {trustPane, trustPane, trustPane + "\n" + readyPane, readyPane},
+	}
+	rt, capStore := makeRuntimeWithCapture(t, store, fr)
+	rt.readyFn = nil
+
+	ctx := context.Background()
+	err := rt.Spawn(ctx, makeSpawnableSession(t, store), "hello", true)
+	if !errors.Is(err, ErrClaudeWorkspaceTrustRequired) {
+		t.Fatalf("Spawn error = %v, want workspace trust error", err)
+	}
+	for _, instruction := range []string{rt.projectDir, "run claude", "Yes, I trust this folder", "retry starting the director"} {
+		if !strings.Contains(err.Error(), instruction) {
+			t.Errorf("Spawn error %q is missing %q", err, instruction)
+		}
+	}
+	if keys := fr.calledWith("send-keys"); len(keys) != 0 {
+		t.Errorf("sent keys at the trust prompt: %v", keys)
+	}
+	if kills := fr.calledWith("kill-window"); len(kills) != 1 {
+		t.Errorf("kill-window calls = %v, want one", kills)
+	}
+	assertNoCaptureRow(t, capStore, "@trust")
+
+	// Simulate retrying after the user accepts trust. Any old dialog text
+	// in scrollback must not block the now-ready composer.
+	sess := makeSpawnableSession(t, store)
+	if err := rt.Spawn(ctx, sess, "hello", true); err != nil {
+		t.Fatalf("Spawn after trust: %v", err)
+	}
+	if len(fr.calledWith("send-keys")) == 0 {
+		t.Error("expected kickoff delivery after trust")
+	}
+}
+
 func TestSpawnClaude_PlanModeFailure_RemovesCapture(t *testing.T) {
 	store := openTestStoreRT(t)
 	fr := newFakeRunner(map[string]string{

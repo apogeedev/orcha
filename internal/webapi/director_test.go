@@ -765,30 +765,38 @@ func TestDirectorHandlers_SkipRegistrationWhenNil(t *testing.T) {
 	}
 }
 
-// TestDirectorCreate_SpawnErrorClosesSession verifies 500 on spawn error.
 func TestDirectorCreate_SpawnErrorClosesSession(t *testing.T) {
 	t.Parallel()
-	store := openDirectorTestStore(t)
-	reg := defaultTestRegistry(t)
-	rt := &stubRuntime{store: store, spawnErr: fmt.Errorf("spawn failed")}
-	mux := buildDirectorMux(reg, store, rt)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"unexpected", errors.New("spawn failed"), http.StatusInternalServerError},
+		{"workspace trust", fmt.Errorf("%w. Confirm trust, then retry", directorsess.ErrClaudeWorkspaceTrustRequired), http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openDirectorTestStore(t)
+			reg := defaultTestRegistry(t)
+			rt := &stubRuntime{store: store, spawnErr: tc.err}
+			mux := buildDirectorMux(reg, store, rt)
 
-	body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, req)
+			body := `{"agent_name":"claude","plan_mode":false,"prompt":"hello"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/director/sessions", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body=%s", rr.Code, rr.Body.String())
-	}
-
-	// Session should be closed (not visible in default list).
-	sessions, err := store.List(context.Background(), false)
-	if err != nil {
-		t.Fatalf("store.List: %v", err)
-	}
-	if len(sessions) != 0 {
-		t.Errorf("expected 0 active sessions after spawn error, got %d", len(sessions))
+			if rr.Code != tc.status || !strings.Contains(rr.Body.String(), tc.err.Error()) {
+				t.Fatalf("status = %d, body = %s, want %d with %q", rr.Code, rr.Body.String(), tc.status, tc.err)
+			}
+			sessions, err := store.List(context.Background(), false)
+			if err != nil {
+				t.Fatalf("store.List: %v", err)
+			}
+			if len(sessions) != 0 {
+				t.Errorf("expected 0 active sessions after spawn error, got %d", len(sessions))
+			}
+		})
 	}
 }
 
