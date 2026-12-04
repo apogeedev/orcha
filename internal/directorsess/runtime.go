@@ -2163,15 +2163,18 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	// Send plain text to the running TUI before recording in the DB. If the
 	// send fails (e.g. the window is already gone), we skip the DB write so
 	// we don't create an orphaned user message for a prompt never delivered.
-	//
+	// Codex slash commands such as /status can be handled entirely in the TUI.
 	switch {
 	case isCodex && promptText != "":
-		if r.convStore == nil {
-			return errors.New("directorsess/runtime: Codex follow-up verification requires conversation capture")
-		}
-		baseline := time.Now()
-		verify := func(vctx context.Context) (bool, error) {
-			return r.waitForCodexFollowup(vctx, "director:"+sessionID, baseline, promptText, planMode)
+		var verify func(context.Context) (bool, error)
+		if !isCodexSlashCommand(promptText) {
+			if r.convStore == nil {
+				return errors.New("directorsess/runtime: Codex follow-up verification requires conversation capture")
+			}
+			baseline := time.Now()
+			verify = func(vctx context.Context) (bool, error) {
+				return r.waitForCodexFollowup(vctx, "director:"+sessionID, baseline, promptText, planMode, kickoffVerifyDeadlineDefault)
+			}
 		}
 		if err := r.tmux.SendCodexPromptVerified(ctx, r.projectName, sess.TmuxWindow, promptText, verify); err != nil {
 			return fmt.Errorf("directorsess/runtime: send prompt: %w", err)
@@ -2206,11 +2209,19 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	return nil
 }
 
+func isCodexSlashCommand(prompt string) bool {
+	if !strings.HasPrefix(prompt, "/") || strings.ContainsAny(prompt, "\r\n") {
+		return false
+	}
+	name := strings.Fields(prompt)[0][1:]
+	return name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz-") == ""
+}
+
 // waitForCodexFollowup reads only the rollout events captured for this director
 // session. A matching message in another window or from an earlier send cannot
 // acknowledge the current prompt.
-func (r *Runtime) waitForCodexFollowup(ctx context.Context, convKey string, baseline time.Time, prompt string, planMode bool) (bool, error) {
-	deadline := time.NewTimer(kickoffVerifyDeadlineDefault)
+func (r *Runtime) waitForCodexFollowup(ctx context.Context, convKey string, baseline time.Time, prompt string, planMode bool, budget time.Duration) (bool, error) {
+	deadline := time.NewTimer(budget)
 	defer deadline.Stop()
 	poll := time.NewTicker(codexKickoffModeConfirmPollInterval)
 	defer poll.Stop()
@@ -2225,13 +2236,13 @@ func (r *Runtime) waitForCodexFollowup(ctx context.Context, convKey string, base
 		}
 		for _, msg := range msgs {
 			since = msg.Seq
-			if msg.Ts.Before(baseline) {
-				continue
-			}
+			// Steering an active turn does not emit another mode row.
 			if msg.Role == "collaboration_mode" {
-				mode = latestCodexCollaborationMode([]conversation.Message{msg})
+				if observed := latestCodexCollaborationMode([]conversation.Message{msg}); observed != "" {
+					mode = observed
+				}
 			}
-			if msg.Role != "user" || want == "" || strings.TrimSpace(strings.TrimPrefix(msg.RenderedText, "USER: ")) != want {
+			if msg.Ts.Before(baseline) || msg.Role != "user" || want == "" || strings.TrimSpace(strings.TrimPrefix(msg.RenderedText, "USER: ")) != want {
 				continue
 			}
 			if planMode && mode != "plan" {

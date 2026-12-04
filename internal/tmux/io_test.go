@@ -1688,16 +1688,24 @@ func waitForCurrentCommand(t *testing.T, c *Client, session, window string, ok f
 
 func TestSendCodexPromptVerifiedRetriesOnlyVisibleDraft(t *testing.T) {
 	const prompt = "Revise the plan.\nUse the revised title."
+	const busyComposer = "• Working (6s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  Plan mode"
 	tests := []struct {
 		name       string
 		pane       string
 		cursorRow  string
+		cursorCol  string
+		wasBusy    bool
 		wantEnters int
+		wantOK     bool
 	}{
-		{"wrapped draft", "› Revise the plan.\n\n  Use the revised\n  title.\n\n  Plan mode", "3", 2},
-		{"folded draft", "› [Pasted Content 40 chars]\n\n  Plan mode", "0", 2},
-		{"submitted text above composer", "› Revise the plan.\n  Use the revised title.\n\n› Suggest a change\n\n  Plan mode", "3", 1},
-		{"composer absent", "› Revise the plan.\n  Use the revised title.\n\n• Working\n", "3", 1},
+		{"wrapped draft", "› Revise the plan.\n\n  Use the revised\n  title.\n\n  Plan mode", "3", "", false, 2, true},
+		{"folded draft", "› [Pasted Content 40 chars]\n\n  Plan mode", "0", "", false, 2, true},
+		{"idle composer", "› Revise the plan.\n  Use the revised title.\n\n› Suggest a change\n\n  Plan mode", "3", "2", false, 1, false},
+		{"composer absent", "› Revise the plan.\n  Use the revised title.\n\n• Working (6s • esc to interrupt)\n", "3", "2", true, 1, false},
+		{"active before and after Enter", busyComposer, "2", "2", true, 1, true},
+		{"active only after Enter", busyComposer, "2", "2", false, 1, false},
+		{"busy composer with other text", "• Working (6s • esc to interrupt)\n\n› Something else\n\n  Plan mode", "2", "16", true, 1, false},
+		{"busy composer with matching draft", "• Working (6s • esc to interrupt)\n\n› [Pasted Content 40 chars]\n\n  Plan mode", "2", "2", true, 2, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1707,14 +1715,26 @@ func TestSendCodexPromptVerifiedRetriesOnlyVisibleDraft(t *testing.T) {
 				case "display-message":
 					if lastArg(args) == "#{cursor_y}" {
 						if enters == 0 {
+							if pastes == 0 && tt.wasBusy {
+								return []byte("2"), nil
+							}
 							return []byte("0"), nil
 						}
 						return []byte(tt.cursorRow), nil
+					}
+					if lastArg(args) == "#{cursor_x}" {
+						return []byte(tt.cursorCol), nil
 					}
 					return []byte("1"), nil
 				case "paste-buffer":
 					pastes++
 				case "capture-pane":
+					if pastes == 0 {
+						if tt.wasBusy {
+							return []byte(busyComposer), nil
+						}
+						return []byte("› Ask Codex to do anything"), nil
+					}
 					if enters == 0 {
 						return []byte("› [Pasted Content 40 chars]"), nil
 					}
@@ -1733,7 +1753,7 @@ func TestSendCodexPromptVerifiedRetriesOnlyVisibleDraft(t *testing.T) {
 			if pastes != 1 || enters != tt.wantEnters {
 				t.Fatalf("pastes = %d, Enter sends = %d, want 1 paste and %d Enter sends", pastes, enters, tt.wantEnters)
 			}
-			if (err == nil) != (tt.wantEnters == 2) {
+			if (err == nil) != tt.wantOK {
 				t.Fatalf("SendCodexPromptVerified() error = %v after %d Enter sends", err, enters)
 			}
 		})

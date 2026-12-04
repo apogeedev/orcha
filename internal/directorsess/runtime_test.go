@@ -2108,6 +2108,87 @@ func TestSendPromptFollowUp_CodexRejectsWrongModeTurn(t *testing.T) {
 	}
 }
 
+func TestWaitForCodexFollowup(t *testing.T) {
+	for _, delayed := range []bool{false, true} {
+		name := "ignores a matching user row before baseline"
+		if delayed {
+			name = "verifies delayed steering against the active turn mode"
+		}
+		t.Run(name, func(t *testing.T) {
+			cs := openTestConvStore(t)
+			rt := &Runtime{convStore: cs}
+			ctx := context.Background()
+			const convKey = "director:test"
+			const prompt = "revise this"
+			if _, err := cs.GetOrCreateConversation(ctx, convKey, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			baseline := time.Now()
+			old := baseline.Add(-time.Second)
+			if err := cs.AppendSyntheticMessages(ctx, convKey, []conversation.MessageEvent{
+				{Role: "collaboration_mode", PayloadJSON: `{"payload":{"collaboration_mode_kind":"plan"}}`, Ts: old},
+				{Role: "user", RenderedText: "USER: " + prompt, Ts: old},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			budget := 20 * time.Millisecond
+			if delayed {
+				budget = 2 * time.Second
+				appendDone := make(chan error, 1)
+				time.AfterFunc(50*time.Millisecond, func() {
+					appendDone <- cs.AppendSyntheticMessages(ctx, convKey, []conversation.MessageEvent{
+						{Role: "user", RenderedText: "USER: " + prompt, Ts: time.Now()},
+					})
+				})
+				defer func() {
+					if err := <-appendDone; err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			ok, err := rt.waitForCodexFollowup(ctx, convKey, baseline, prompt, true, budget)
+			if err != nil || ok != delayed {
+				t.Fatalf("waitForCodexFollowup() = %v, %v, want %v, nil", ok, err, delayed)
+			}
+		})
+	}
+}
+
+func TestSendPromptFollowUp_CodexSlashCommandDoesNotRequireRollout(t *testing.T) {
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(nil)
+	rt := makeRuntimeWithFake(t, store, fr)
+	var submits int
+	rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "capture-pane":
+			if submits < 2 {
+				return []byte("› /status"), nil
+			}
+			return []byte("› Ask Codex to do anything"), nil
+		case "display-message":
+			return []byte("0"), nil
+		case "send-keys":
+			if args[len(args)-1] == "Enter" {
+				submits++
+			}
+		}
+		return fr.run(ctx, args...)
+	}))
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "codex", false, "test", "@status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.SendPrompt(ctx, sess.ID, "/status", false); err != nil {
+		t.Fatalf("SendPrompt: %v", err)
+	}
+	if calls := fr.calledWith("send-keys"); len(calls) != 3 || submits != 2 {
+		t.Fatalf("send keys = %v, want one command and one Enter retry", calls)
+	}
+}
+
 // TestSendPromptFollowUp_ClaudeWithSessionIDUsesVerifiedPath verifies AC4's
 // primary condition: a claude-family session with a persisted ClaudeSessionID
 // routes the follow-up prompt through the verified path, invoking

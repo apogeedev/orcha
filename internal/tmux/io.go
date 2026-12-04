@@ -475,12 +475,10 @@ func (c *Client) SendPromptVerified(ctx context.Context, session, window, prompt
 	return c.sendPromptVerified(ctx, session, window, prompt, verify, false)
 }
 
-// SendCodexPromptVerified pastes a follow-up once and requires transcript
-// verification. It retries Enter only while the Codex composer holds the draft.
+// SendCodexPromptVerified stages a follow-up once and retries Enter only while
+// the composer holds the draft. A nil verifier is for local slash commands,
+// which can clear the draft without recording a rollout turn.
 func (c *Client) SendCodexPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error {
-	if verify == nil {
-		return errors.New("tmux: Codex prompt requires a transcript verifier")
-	}
 	return c.sendPromptVerified(ctx, session, window, prompt, verify, true)
 }
 
@@ -494,10 +492,26 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 
 	target := windowTarget(session, window)
 
-	if len(prompt) > inlinePromptThreshold || (codex && strings.ContainsAny(prompt, "\r\n")) {
+	var codexTurnActive bool
+	if codex && verify != nil && prompt != "" {
+		pane, err := c.CapturePane(ctx, session, window, sendPromptCaptureLines)
+		if err != nil {
+			return err
+		}
+		codexTurnActive = codexBusyComposer(pane, c.cursorRow(ctx, target))
+	}
+
+	buffered := len(prompt) > inlinePromptThreshold || (codex && strings.ContainsAny(prompt, "\r\n"))
+	if buffered {
 		if err := c.sendViaBuffer(ctx, target, prompt); err != nil {
 			return err
 		}
+	} else if prompt != "" {
+		if _, err := c.run(ctx, "send-keys", "-t", target, "-l", "--", prompt); err != nil {
+			return fmt.Errorf("send-keys to %s: %w", target, err)
+		}
+	}
+	if buffered || (codex && verify == nil && prompt != "") {
 		var draftVisible func(string) bool
 		if codex {
 			draftVisible = func(pane string) bool {
@@ -508,10 +522,6 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 			return err
 		}
 		time.Sleep(sendPromptPasteSettleDelay)
-	} else if prompt != "" {
-		if _, err := c.run(ctx, "send-keys", "-t", target, "-l", "--", prompt); err != nil {
-			return fmt.Errorf("send-keys to %s: %w", target, err)
-		}
 	}
 
 	if _, err := c.run(ctx, "send-keys", "-t", target, "Enter"); err != nil {
@@ -525,7 +535,7 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 		return nil
 	}
 	if codex {
-		return c.verifyCodexSubmission(ctx, session, window, target, prompt, verify)
+		return c.verifyCodexSubmission(ctx, session, window, target, prompt, codexTurnActive, verify)
 	}
 
 	// foldedSeen records whether the most recent attempt found a folded-paste
@@ -594,14 +604,19 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 	return fmt.Errorf("tmux: prompt to %s: claude did not record a user turn after %d Enter attempts", target, sendPromptMaxRetries+1)
 }
 
-func (c *Client) verifyCodexSubmission(ctx context.Context, session, window, target, prompt string, verify func(context.Context) (bool, error)) error {
+func (c *Client) verifyCodexSubmission(ctx context.Context, session, window, target, prompt string, turnWasActive bool, verify func(context.Context) (bool, error)) error {
 	for attempt := 0; ; attempt++ {
-		ok, err := verify(ctx)
-		if err != nil {
-			return fmt.Errorf("tmux: verify user turn for %s: %w", target, err)
-		}
-		if ok {
-			return nil
+		if verify != nil {
+			ok, err := verify(ctx)
+			if err != nil {
+				return fmt.Errorf("tmux: verify user turn for %s: %w", target, err)
+			}
+			if ok {
+				return nil
+			}
+		} else {
+			// Give the TUI time to redraw after Enter on a local command.
+			time.Sleep(sendPromptRetryBackoff)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -610,7 +625,8 @@ func (c *Client) verifyCodexSubmission(ctx context.Context, session, window, tar
 		if err != nil {
 			return err
 		}
-		if codexComposerContainsDraft(pane, prompt, c.cursorRow(ctx, target)) {
+		cursorRow := c.cursorRow(ctx, target)
+		if codexComposerContainsDraft(pane, prompt, cursorRow) {
 			if attempt < sendPromptMaxRetries {
 				if err := c.SendKey(ctx, session, window, "Enter"); err != nil {
 					return err
@@ -619,8 +635,38 @@ func (c *Client) verifyCodexSubmission(ctx context.Context, session, window, tar
 			}
 			return fmt.Errorf("tmux: prompt to %s: draft still in Codex composer after %d Enter attempts", target, attempt+1)
 		}
+		if verify == nil {
+			return nil
+		}
+		// Only existing turns can accept steering without starting a new
+		// rollout turn. An idle send still requires the matching user row.
+		if turnWasActive && codexBusyComposer(pane, cursorRow) {
+			col, err := c.run(ctx, "display-message", "-p", "-t", target, "#{cursor_x}")
+			// An empty Codex composer puts the cursor after "› ", even
+			// when it shows a placeholder in the rest of the row.
+			if err == nil && strings.TrimSpace(string(col)) == "2" {
+				return nil
+			}
+		}
 		return fmt.Errorf("tmux: prompt to %s: Codex did not record the user turn", target)
 	}
+}
+
+func codexBusyComposer(pane string, cursorRow int) bool {
+	lines := strings.Split(pane, "\n")
+	if cursorRow < 0 || cursorRow >= len(lines) || !strings.HasPrefix(lines[cursorRow], "›") {
+		return false
+	}
+	for i := cursorRow - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			// The working status is immediately above the composer,
+			// separated by blank lines.
+			return (strings.HasPrefix(line, "• ") || strings.HasPrefix(line, "◦ ")) &&
+				strings.Contains(line, "• esc to interrupt)")
+		}
+	}
+	return false
 }
 
 func codexComposerContainsDraft(pane, prompt string, cursorRow int) bool {
