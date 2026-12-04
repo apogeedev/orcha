@@ -462,6 +462,38 @@ func TestSendLiteralDoubleDashBeforeArgvHostilePayloads(t *testing.T) {
 	}
 }
 
+func TestSendLiteralPreservesTrailingSemicolon(t *testing.T) {
+	t.Parallel()
+
+	client := newIsolatedTmuxClient(t)
+	ctx := context.Background()
+	const session = "orcha-test-literal"
+	if err := client.EnsureSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.run(ctx, "new-window", "-t", sessionTarget(session), "-n", "echo", "stty -echo; printf 'ready\\n'; cat"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCapture(t, client, session, "echo", 20, func(s string) bool {
+		return strings.Contains(s, "ready")
+	})
+	for _, payload := range []string{"do not read;", ";", "two;;", `backslash\;`} {
+		if err := client.SendLiteral(ctx, session, "echo", payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.SendKey(ctx, session, "echo", "Enter"); err != nil {
+			t.Fatal(err)
+		}
+		expected := "\n" + payload + "\n"
+		got := waitForCapture(t, client, session, "echo", 20, func(s string) bool {
+			return strings.Contains("\n"+s+"\n", expected)
+		})
+		if !strings.Contains("\n"+got+"\n", expected) {
+			t.Fatalf("capture missing exact line %q: %q", payload, got)
+		}
+	}
+}
+
 func TestSendPromptRetriesEnterWhenInputStuck(t *testing.T) {
 	t.Parallel()
 

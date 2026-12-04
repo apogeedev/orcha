@@ -1204,7 +1204,11 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 	const footer = "   ⇆ select  enter confirm  esc reject"
 	const once = context + "\x1b[46mAllow once\x1b[49m   Allow always   Reject" + footer
 	const reject = context + "Allow once   Allow always   \x1b[46mReject\x1b[49m" + footer
-	const feedback = "→ Read example.txt\n△ Reject permission\nTell OpenCode what to do differently\nTell OpenCode what to do differently    enter confirm  esc cancel"
+	const heading = "→ Read example.txt\n△ Reject permission\nTell OpenCode what to do differently\n"
+	const feedback = heading + "Tell OpenCode what to do differently    enter confirm  esc cancel"
+	const reason = "Use the fixture summary instead;"
+	const longReason = "The first rows are outside the viewport. " + reason
+	const wrapped = heading + "Use the fix\nture summary\ninstead;\nenter confirm  esc cancel"
 	menu := tuipending.DetectOpencode(once)
 	form := tuipending.DetectOpencode(feedback)
 	if menu == nil || form == nil {
@@ -1213,6 +1217,7 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
+		reason   string
 		panes    []string
 		id       string
 		key      string
@@ -1220,15 +1225,20 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 		keys     []string
 		literals []string
 	}{
-		{"select reject", []string{once, once, once, reject}, menu.ID, "reject", 204, []string{"Right", "Right", "Enter"}, nil},
-		{"menu replaced", []string{once, once, strings.ReplaceAll(reject, "example.txt", "other.txt")}, menu.ID, "reject", 409, []string{"Right", "Right"}, nil},
-		{"stale menu on feedback screen", []string{feedback}, menu.ID, "reject", 409, nil, nil},
-		{"confirm with feedback", []string{feedback, feedback}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{"Use the summary."}},
-		{"feedback dismissed before confirm", []string{feedback, once}, form.ID, "confirm-reject", 409, nil, []string{"Use the summary."}},
+		{"select reject", reason, []string{once, once, once, reject}, menu.ID, "reject", 204, []string{"Right", "Right", "Enter"}, nil},
+		{"menu replaced", reason, []string{once, once, strings.ReplaceAll(reject, "example.txt", "other.txt")}, menu.ID, "reject", 409, []string{"Right", "Right"}, nil},
+		{"stale menu on feedback screen", reason, []string{feedback}, menu.ID, "reject", 409, nil, nil},
+		{"wait for feedback", reason, []string{feedback, feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{reason}},
+		{"retry wrapped feedback", reason, []string{wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, nil},
+		{"different feedback already typed", reason, []string{strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, nil},
+		{"literal not rendered as requested", reason, []string{feedback, feedback, strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, []string{reason}},
+		{"feedback dismissed before confirm", reason, []string{feedback, feedback, once}, form.ID, "confirm-reject", 409, nil, []string{reason}},
+		{"wait for clipped feedback", longReason, []string{feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{longReason}},
+		{"retry clipped feedback", longReason, []string{wrapped, wrapped, wrapped, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Home", "C-k", "Enter"}, []string{longReason}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sender := &fakeAgentPromptSender{paneSequence: tc.panes}
-			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id, "reason": "Use the summary."})
+			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id, "reason": tc.reason})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1237,6 +1247,48 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 			agentAnswerPromptMux(sender, "orcha").ServeHTTP(rec, request)
 			if rec.Code != tc.wantCode || !slices.Equal(sender.sentKeys, tc.keys) || !slices.Equal(sender.sentLiterals, tc.literals) {
 				t.Errorf("got status %d, keys %v, literals %v, response %s", rec.Code, sender.sentKeys, sender.sentLiterals, rec.Body)
+			}
+		})
+	}
+}
+
+func TestAgentAnswerPromptHandler_OpencodeMiniAlways(t *testing.T) {
+	const request = "→ Read example.txt\n△ Always allow\nThis will allow the following patterns until OpenCode is restarted.\n- example.txt\n"
+	const footer = "   ⇆ select  enter confirm  esc cancel"
+	const confirm = request + "  \x1b[46mConfirm\x1b[49m   Cancel" + footer
+	const cancel = request + "  Confirm   \x1b[46mCancel\x1b[49m" + footer
+	const menu = "△ Permission required\n→ Read example.txt\nPath: example.txt\n  Allow once   Allow always   Reject   ⇆ select  enter confirm  esc reject"
+	form := tuipending.DetectOpencode(confirm)
+	initial := tuipending.DetectOpencode(menu)
+	if form == nil || initial == nil {
+		t.Fatalf("invalid fixtures: form=%+v menu=%+v", form, initial)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		panes   []string
+		id, key string
+		status  int
+		keys    []string
+	}{
+		{"confirm", []string{cancel, cancel, cancel, confirm}, form.ID, "confirm-always", 204, []string{"Left", "Enter"}},
+		{"cancel", []string{confirm, confirm, cancel}, form.ID, "cancel-always", 204, []string{"Right", "Enter"}},
+		{"stale menu ID", []string{confirm}, initial.ID, "confirm-always", 409, nil},
+		{"missing ID", []string{confirm}, "", "confirm-always", 400, nil},
+		{"unknown highlight", []string{confirm, request + "  Confirm   Cancel" + footer}, form.ID, "cancel-always", 409, nil},
+		{"replaced pattern", []string{cancel, cancel, strings.Replace(confirm, "- example.txt", "- other.txt", 1)}, form.ID, "confirm-always", 409, []string{"Left"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeAgentPromptSender{paneSequence: tc.panes}
+			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-prompt", strings.NewReader(string(body)))
+			agentAnswerPromptMux(sender, "orcha").ServeHTTP(rec, req)
+			if rec.Code != tc.status || !slices.Equal(sender.sentKeys, tc.keys) || len(sender.sentLiterals) != 0 || len(sender.sentPrompts) != 0 {
+				t.Errorf("status %d, keys %v, literals %v, prompts %v, response %s", rec.Code, sender.sentKeys, sender.sentLiterals, sender.sentPrompts, rec.Body)
 			}
 		})
 	}

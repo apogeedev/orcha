@@ -82,3 +82,57 @@ func TestDetectOpencodeMiniRejection(t *testing.T) {
 		t.Errorf("stale rejection: %+v", got)
 	}
 }
+
+func TestDetectOpencodeMiniAlways(t *testing.T) {
+	const gutter = "\x1b[48;2;15;23;42m"
+	const active = "\x1b[48;5;6m"
+	const body = "→ Read example.txt\n\n  △ Always allow\n\n  This will allow the following patterns until OpenCode\n  is restarted.\n\n  - example.txt\n  - sample.txt\n\n"
+	const footer = "⇆ select  enter confirm  esc cancel"
+
+	confirm := body + gutter + "\n  " + active + " Confirm " + gutter + "  Cancel\n\n  " + footer
+	cancel := body + gutter + "\n   Confirm  " + active + " Cancel " + gutter + "  " + footer
+	first, second := DetectOpencode(confirm), DetectOpencode(cancel)
+	if first == nil || second == nil || first.Kind != KindOpencodeAlways || first.ID != second.ID {
+		t.Fatalf("confirm=%+v cancel=%+v", first, second)
+	}
+	if first.Question != "Always allow" || !strings.Contains(first.Context, "- example.txt\n- sample.txt") {
+		t.Errorf("confirmation scope: %+v", first)
+	}
+	if !slices.Equal(first.Options, []PromptOption{{Key: "confirm-always", Label: "Confirm", Active: true}, {Key: "cancel-always", Label: "Cancel"}}) ||
+		!slices.Equal(second.Options, []PromptOption{{Key: "confirm-always", Label: "Confirm"}, {Key: "cancel-always", Label: "Cancel", Active: true}}) {
+		t.Errorf("confirm options=%+v cancel options=%+v", first.Options, second.Options)
+	}
+	plain := DetectOpencode(stripANSI(confirm))
+	if plain == nil || slices.ContainsFunc(plain.Options, func(opt PromptOption) bool { return opt.Active }) {
+		t.Errorf("unstyled selection: %+v", plain)
+	}
+	if got := DetectOpencode(strings.Replace(confirm, "- sample.txt", "- other.txt", 1)); got == nil || got.ID == first.ID {
+		t.Errorf("replacement scope: %+v", got)
+	}
+	if got := DetectOpencode(strings.Replace(confirm, "→ Read example.txt", "→ Read sample.txt", 1)); got == nil || got.ID == first.ID {
+		t.Errorf("replacement tool request: %+v", got)
+	}
+	if got := DetectOpencode(confirm + "\n BUILD   ctrl+p cmd"); got != nil {
+		t.Errorf("stale always confirmation: %+v", got)
+	}
+}
+
+func TestDetectOpencodeMiniWrappedRejection(t *testing.T) {
+	const heading = "→ Read example.txt\n\n△ Reject permission\n\nTell OpenCode what to do differently\n\n"
+	const input = "Keep this file unread\nuse the fixture summary\nand answer directly;"
+	for _, footer := range []string{"\n  enter confirm  esc cancel", "     enter confirm  esc cancel"} {
+		if got := DetectOpencode(heading + input + footer); got == nil || got.Kind != KindOpencodeReject || got.Input != input {
+			t.Errorf("wrapped rejection with footer %q: %+v", footer, got)
+		}
+	}
+	placeholder := "→ Read example.txt\n△ Reject permission\n  \x1b[38;5;8m" + opencodeRejectPlaceholder + "\n  "
+	for _, tc := range []struct{ ansi, want string }{
+		{"\x1b[38;5;8m", ""},
+		{"\x1b[39m", opencodeRejectPlaceholder},
+	} {
+		got := DetectOpencode(placeholder + tc.ansi + opencodeRejectPlaceholder + "\n  enter confirm  esc cancel")
+		if got == nil || got.Input != tc.want {
+			t.Errorf("placeholder with styling %q: %+v", tc.ansi, got)
+		}
+	}
+}

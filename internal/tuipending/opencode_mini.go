@@ -7,17 +7,36 @@ import (
 
 const (
 	KindOpencodeHorizontal    = "opencode-horizontal"
+	KindOpencodeAlways        = "opencode-always"
 	KindOpencodeReject        = "opencode-reject"
 	opencodePermissionHeading = "△ Permission required"
+	opencodeAlwaysHeading     = "△ Always allow"
 	opencodeRejectHeading     = "△ Reject permission"
 	opencodeRejectPlaceholder = "Tell OpenCode what to do differently"
 )
 
-var (
-	opencodeMiniOptions  = regexp.MustCompile(`^\s*(Allow once)\s+(Allow always)\s+(Reject)(?:\s+|$)`)
-	opencodeMiniFooter   = regexp.MustCompile(`^⇆\s+select\s+enter\s+confirm\s+esc\s+reject$`)
-	opencodeRejectFooter = regexp.MustCompile(`(?:^|\s+)enter\s+confirm\s+esc\s+cancel$`)
-)
+type opencodeMiniMenu struct {
+	kind, heading   string
+	options, footer *regexp.Regexp
+	keys            []string
+}
+
+var opencodeMiniMenus = []opencodeMiniMenu{
+	{
+		kind: KindOpencodeHorizontal, heading: opencodePermissionHeading,
+		options: regexp.MustCompile(`^\s*(Allow once)\s+(Allow always)\s+(Reject)(?:\s+|$)`),
+		footer:  regexp.MustCompile(`^⇆\s+select\s+enter\s+confirm\s+esc\s+reject$`),
+		keys:    []string{"once", "always", "reject"},
+	},
+	{
+		kind: KindOpencodeAlways, heading: opencodeAlwaysHeading,
+		options: regexp.MustCompile(`^\s*(Confirm)\s+(Cancel)(?:\s+|$)`),
+		footer:  regexp.MustCompile(`^⇆\s+select\s+enter\s+confirm\s+esc\s+cancel$`),
+		keys:    []string{"confirm-always", "cancel-always"},
+	},
+}
+
+var opencodeRejectFooter = regexp.MustCompile(`(?:^|\s+)enter\s+confirm\s+esc\s+cancel$`)
 
 func detectOpencodeMini(pane string) *PendingPrompt {
 	// Strip SGR when locating visible content, but keep the raw row and its
@@ -35,48 +54,64 @@ func detectOpencodeMini(pane string) *PendingPrompt {
 		return nil
 	}
 
-	last := len(lines) - 1
-	if footer := opencodeRejectFooter.FindStringIndex(lines[last]); footer != nil {
-		for i := last - 1; i >= 0; i-- {
-			if lines[i] == opencodeRejectHeading && lines[i+1] == opencodeRejectPlaceholder {
-				context := ""
-				for j := i - 1; j >= 0; j-- {
-					if strings.HasPrefix(lines[j], "→ ") {
-						context = strings.TrimPrefix(strings.Join(lines[j:i], "\n"), "→ ")
-						break
-					}
-					if strings.HasPrefix(lines[j], "› ") {
-						break
-					}
-				}
-				input := strings.TrimSpace(lines[last][:footer[0]])
-				// Narrow panes can put the confirmation footer below the field.
-				if footer[0] == 0 && last > i+2 {
-					input = lines[last-1]
-				}
-				if input == opencodeRejectPlaceholder {
-					input = ""
-				}
-				options := []PromptOption{{Key: "confirm-reject", Label: "Confirm rejection"}}
-				return &PendingPrompt{
-					ID:   PromptIDWithContext(opencodeRejectHeading, context, options),
-					Kind: KindOpencodeReject, Question: "Reject permission",
-					Context: context, Options: options, Input: input,
-				}
-			}
+	for _, dialog := range opencodeMiniMenus {
+		if prompt := detectOpencodeMiniMenu(pane, raw, rows, lines, dialog); prompt != nil {
+			return prompt
 		}
 	}
 
+	last := len(lines) - 1
+	// The rejection footer can share a row with the last line of feedback.
+	if footer := opencodeRejectFooter.FindStringIndex(lines[last]); footer != nil {
+		for i := last - 1; i >= 0; i-- {
+			if lines[i] != opencodeRejectHeading || lines[i+1] != opencodeRejectPlaceholder {
+				continue
+			}
+			input := strings.TrimSpace(strings.Join(lines[i+2:last], "\n") + "\n" + lines[last][:footer[0]])
+			if input == opencodeRejectPlaceholder {
+				inputRow := min(i+2, last)
+				titlePrefix, _, _ := strings.Cut(raw[rows[i+1]], opencodeRejectPlaceholder)
+				inputPrefix, _, _ := strings.Cut(raw[rows[inputRow]], opencodeRejectPlaceholder)
+				if stripANSI(titlePrefix) == titlePrefix || titlePrefix == inputPrefix {
+					input = ""
+				}
+			}
+			context := opencodeToolContext(lines, i)
+			options := []PromptOption{{Key: "confirm-reject", Label: "Confirm rejection"}}
+			return &PendingPrompt{
+				ID:   PromptIDWithContext(opencodeRejectHeading, context, options),
+				Kind: KindOpencodeReject, Question: "Reject permission",
+				Context: context, Options: options, Input: input,
+			}
+		}
+	}
+	return nil
+}
+
+func opencodeToolContext(lines []string, heading int) string {
+	for j := heading - 1; j >= 0; j-- {
+		if strings.HasPrefix(lines[j], "→ ") {
+			return strings.TrimPrefix(strings.Join(lines[j:heading], "\n"), "→ ")
+		}
+		if strings.HasPrefix(lines[j], "› ") {
+			break
+		}
+	}
+	return ""
+}
+
+func detectOpencodeMiniMenu(pane string, raw []string, rows []int, lines []string, dialog opencodeMiniMenu) *PendingPrompt {
+	last := len(lines) - 1
 	menu := last
 	// In a narrow pane, OpenCode puts the hotkeys below the choices.
-	if opencodeMiniFooter.MatchString(lines[last]) {
+	if dialog.footer.MatchString(lines[last]) {
 		menu--
 	}
 	if menu < 0 {
 		return nil
 	}
 	row := stripANSI(raw[rows[menu]])
-	match := opencodeMiniOptions.FindStringSubmatchIndex(row)
+	match := dialog.options.FindStringSubmatchIndex(row)
 	if match == nil {
 		return nil
 	}
@@ -87,37 +122,19 @@ func detectOpencodeMini(pane string) *PendingPrompt {
 		}
 		footer = lines[last]
 	}
-	if !opencodeMiniFooter.MatchString(footer) {
+	if !dialog.footer.MatchString(footer) {
 		return nil
-	}
-
-	var options []PromptOption
-	var backgrounds [3]string
-	rowStart := 0
-	for _, line := range raw[:rows[menu]] {
-		rowStart += len(line) + 1
-	}
-	for i := range backgrounds {
-		labelStart := match[2+2*i]
-		label := row[labelStart:match[3+2*i]]
-		options = append(options, PromptOption{Key: opencodeKeyForLabel[label], Label: label})
-		backgrounds[i] = backgroundAt(pane, rowStart, labelStart)
-	}
-	for i, background := range backgrounds {
-		if background != backgrounds[(i+1)%3] && backgrounds[(i+1)%3] == backgrounds[(i+2)%3] {
-			options[i].Active = true
-		}
 	}
 
 	// The request body can include several paths or wrapped commands. Retain
 	// all visible rows belonging to the dialog for the stale-prompt check.
 	start := menu
 	for i := menu - 1; i >= 0; i-- {
-		if lines[i] == opencodePermissionHeading {
+		if lines[i] == dialog.heading {
 			start = i + 1
 			break
 		}
-		if strings.HasPrefix(lines[i], "› ") || opencodeMiniOptions.MatchString(lines[i]) {
+		if strings.HasPrefix(lines[i], "› ") || dialog.options.MatchString(lines[i]) {
 			break
 		}
 		start = i
@@ -126,10 +143,44 @@ func detectOpencodeMini(pane string) *PendingPrompt {
 		return nil
 	}
 	context := strings.Join(lines[start:menu], "\n")
+	if dialog.kind == KindOpencodeAlways {
+		if start == 0 || lines[start-1] != dialog.heading {
+			return nil
+		}
+		if tool := opencodeToolContext(lines, start-1); tool != "" {
+			context = tool + "\n\n" + context
+		}
+	}
+
+	options := make([]PromptOption, len(dialog.keys))
+	backgrounds := make([]string, len(dialog.keys))
+	rowStart := 0
+	for _, line := range raw[:rows[menu]] {
+		rowStart += len(line) + 1
+	}
+	for i, key := range dialog.keys {
+		labelStart := match[2+2*i]
+		options[i] = PromptOption{Key: key, Label: row[labelStart:match[3+2*i]]}
+		backgrounds[i] = backgroundAt(pane, rowStart, labelStart)
+	}
+	if dialog.kind == KindOpencodeAlways {
+		// Both choices differ when one is selected. Compare to the menu
+		// background in the gutter before either choice.
+		if match[2] > 0 && backgrounds[0] != backgrounds[1] {
+			bar := backgroundAt(pane, rowStart, 0)
+			options[0].Active = backgrounds[1] == bar
+			options[1].Active = backgrounds[0] == bar
+		}
+	} else {
+		for i, background := range backgrounds {
+			if background != backgrounds[(i+1)%3] && backgrounds[(i+1)%3] == backgrounds[(i+2)%3] {
+				options[i].Active = true
+			}
+		}
+	}
 	return &PendingPrompt{
-		ID:   PromptIDWithContext(opencodePermissionHeading, context, options),
-		Kind: KindOpencodeHorizontal, Question: "Permission required",
-		Context: context, Options: options,
+		ID:   PromptIDWithContext(dialog.heading, context, options),
+		Kind: dialog.kind, Question: strings.TrimPrefix(dialog.heading, "△ "), Context: context, Options: options,
 	}
 }
 

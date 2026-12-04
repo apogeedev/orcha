@@ -1934,7 +1934,7 @@ function PromptBanner({ promptData, answerUrl }) {
   if (!promptData || dismissedKey === promptKey) return null;
 
   const rejectFeedback = promptData.kind === 'opencode-reject';
-  const horizontal = promptData.kind === 'opencode-horizontal';
+  const horizontal = promptData.kind === 'opencode-horizontal' || promptData.kind === 'opencode-always';
 
   async function handleAnswer(key) {
     if (inflight) return;

@@ -27,8 +27,14 @@ type PendingPrompt struct {
 	// DetectClaudeSelectDialog); empty for the existing numbered permission/
 	// AskUserQuestion/plan/codex paths.
 	Kind string `json:"kind,omitempty"`
-	// Input is the visible text in the OpenCode rejection feedback field.
+	// Input is the visible text in the OpenCode rejection feedback field,
+	// with newlines between wrapped rows.
 	Input string `json:"-"`
+}
+
+// UsesHorizontalNavigation reports whether the options are arranged left to right.
+func (p *PendingPrompt) UsesHorizontalNavigation() bool {
+	return p.Kind == KindOpencodeHorizontal || p.Kind == KindOpencodeAlways
 }
 
 // PromptOption is one selectable entry in the permission dialog.
@@ -513,7 +519,7 @@ func NavigationKeys(prompt *PendingPrompt, key string) ([]string, error) {
 
 	steps := targetIdx - activeIdx
 	backward, forward := "Up", "Down"
-	if prompt.Kind == KindOpencodeHorizontal {
+	if prompt.UsesHorizontalNavigation() {
 		backward, forward = "Left", "Right"
 	}
 	arrowKey := forward
@@ -833,8 +839,8 @@ var opencodeKeyForLabel = map[string]string{
 //
 // The permission menu has three options with semantic keys "once", "always",
 // and "reject". Mini renders them horizontally and marks the active option with
-// a distinct background, which requires a styled capture. Its separate reject
-// feedback screen has one confirmation option.
+// a distinct background, which requires a styled capture. Mini has separate
+// dialogs for confirming an always-allow rule and entering rejection feedback.
 //
 // Vertical menu detection finds the contiguous run of Once/Always/Reject rows
 // that contains the ❯ cursor and all three canonical keys. Stale dialog blocks

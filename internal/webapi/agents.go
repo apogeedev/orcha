@@ -260,6 +260,12 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, logger *
 			}
 			var err error
 			switch opencodePrompt.Kind {
+			case tuipending.KindOpencodeAlways:
+				if body.PromptID == "" {
+					writeJSONError(w, http.StatusBadRequest, errors.New("always-allow confirmation requires a prompt ID"))
+					return
+				}
+				err = answerOpencodePrompt(r.Context(), sender, session, window, opencodePrompt, body.Key)
 			case tuipending.KindOpencodeReject:
 				if body.PromptID == "" || strings.ContainsFunc(body.Reason, unicode.IsControl) {
 					writeJSONError(w, http.StatusBadRequest, errors.New("rejection requires a prompt ID and single-line feedback"))
@@ -293,8 +299,10 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, logger *
 var errKeyNotInOptions = errors.New("key not in options")
 var errDuplicateSubmit = errors.New("duplicate submit")
 
+const opencodeRedrawWait = 500 * time.Millisecond
+
 // answerOpencodePrompt navigates the opencode TUI select dialog to the option
-// identified by key ("once", "always", or "reject") and presses Enter.
+// identified by key and presses Enter.
 //
 // It computes the arrow-key sequence via tuipending.NavigationKeys, sends the
 // arrow keys, then re-captures the pane and sends Enter only when that same
@@ -304,7 +312,7 @@ var errDuplicateSubmit = errors.New("duplicate submit")
 // detection and confirmation.
 func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key string) error {
 	capture := sender.CapturePane
-	horizontal := prompt.Kind == tuipending.KindOpencodeHorizontal
+	horizontal := prompt.UsesHorizontalNavigation()
 	if horizontal {
 		capture = sender.CapturePaneStyled
 		pane, err := capture(ctx, session, window, agentPaneCaptureLines)
@@ -331,21 +339,112 @@ func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session
 		return err
 	}
 
-	// tmux can finish sending keys before OpenCode has redrawn the menu.
-	// Wait briefly for the requested highlight while the same menu remains.
-	deadline := time.Now().Add(500 * time.Millisecond)
+	wait := time.Duration(0)
+	if horizontal {
+		wait = opencodeRedrawWait
+	}
+	return confirmOpencodePrompt(ctx, sender, session, window, prompt, capture, wait, func(current *tuipending.PendingPrompt) bool {
+		for _, opt := range current.Options {
+			if opt.Key == key && opt.Active {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func confirmOpencodeRejection(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key, reason string) error {
+	if key != prompt.Options[0].Key {
+		return errKeyNotInOptions
+	}
+	// The styled capture distinguishes an empty placeholder from identical
+	// feedback typed into the field.
+	pane, err := sender.CapturePaneStyled(ctx, session, window, agentPaneCaptureLines)
+	current := tuipending.DetectOpencode(pane)
+	if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
+		return errDuplicateSubmit
+	}
+	if current.Input != "" && !matchesOpencodeFeedback(current.Input, reason) {
+		if !matchesOpencodeFeedbackTail(current.Input, reason) {
+			return errDuplicateSubmit
+		}
+		// On retry the textarea can hide the beginning of the previous
+		// input. Clear the single logical line and verify it is empty before
+		// retyping so we never submit an unverified prefix from that attempt.
+		if err := sendKeySequence(ctx, sender, session, window, []string{"Home", "C-k"}); err != nil {
+			return err
+		}
+		if err := waitForOpencodePrompt(ctx, session, window, prompt, sender.CapturePaneStyled, opencodeRedrawWait, func(current *tuipending.PendingPrompt) bool {
+			return current.Input == ""
+		}); err != nil {
+			return err
+		}
+		current.Input = ""
+	}
+	typed := current.Input == "" && strings.TrimSpace(reason) != ""
+	if typed {
+		if err := sender.SendLiteral(ctx, session, window, reason); err != nil {
+			return err
+		}
+	}
+	return confirmOpencodePrompt(ctx, sender, session, window, prompt, sender.CapturePaneStyled, opencodeRedrawWait, func(current *tuipending.PendingPrompt) bool {
+		return matchesOpencodeFeedback(current.Input, reason) || (typed && matchesOpencodeFeedbackTail(current.Input, reason))
+	})
+}
+
+func matchesOpencodeFeedback(input, reason string) bool {
+	// OpenCode can break long words as well as wrap at whitespace. Match
+	// each visible row and ignore whitespace lost at its edges.
+	remaining := strings.TrimSpace(reason)
+	for _, row := range strings.Split(input, "\n") {
+		suffix, ok := strings.CutPrefix(remaining, row)
+		if !ok {
+			return false
+		}
+		remaining = strings.TrimLeftFunc(suffix, unicode.IsSpace)
+	}
+	return remaining == ""
+}
+
+// OpenCode shows the last three wrapped rows after typing a reason. Only
+// accept a partial match when all three visible rows match the end of the text.
+func matchesOpencodeFeedbackTail(input, reason string) bool {
+	rows := strings.Split(input, "\n")
+	if len(rows) != 3 {
+		return false
+	}
+	remaining := strings.TrimSpace(reason)
+	for i := len(rows) - 1; i >= 0; i-- {
+		prefix, ok := strings.CutSuffix(remaining, rows[i])
+		if !ok {
+			return false
+		}
+		remaining = strings.TrimRightFunc(prefix, unicode.IsSpace)
+	}
+	return remaining != ""
+}
+
+func confirmOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, capture func(context.Context, string, string, int) (string, error), wait time.Duration, ready func(*tuipending.PendingPrompt) bool) error {
+	if err := waitForOpencodePrompt(ctx, session, window, prompt, capture, wait, ready); err != nil {
+		return err
+	}
+	return sender.SendKey(ctx, session, window, "Enter")
+}
+
+func waitForOpencodePrompt(ctx context.Context, session, window string, prompt *tuipending.PendingPrompt, capture func(context.Context, string, string, int) (string, error), wait time.Duration, ready func(*tuipending.PendingPrompt) bool) error {
+	// tmux can finish sending keys before OpenCode has redrawn the dialog.
+	// Wait for the chosen highlight or feedback while the same prompt remains.
+	deadline := time.Now().Add(wait)
 	for {
 		pane, err := capture(ctx, session, window, agentPaneCaptureLines)
 		current := tuipending.DetectOpencode(pane)
-		if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
+		if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind || ctx.Err() != nil {
 			return errDuplicateSubmit
 		}
-		for _, opt := range current.Options {
-			if opt.Key == key && opt.Active {
-				return sender.SendKey(ctx, session, window, "Enter")
-			}
+		if ready(current) {
+			return nil
 		}
-		if !horizontal || time.Now().After(deadline) || ctx.Err() != nil {
+		if time.Now().After(deadline) {
 			return errDuplicateSubmit
 		}
 		select {
@@ -354,29 +453,6 @@ func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-}
-
-func confirmOpencodeRejection(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key, reason string) error {
-	if key != prompt.Options[0].Key {
-		return errKeyNotInOptions
-	}
-	if prompt.Input != "" && prompt.Input != strings.TrimSpace(reason) {
-		return errDuplicateSubmit
-	}
-	if prompt.Input == "" && reason != "" {
-		if err := sender.SendLiteral(ctx, session, window, reason); err != nil {
-			return err
-		}
-	}
-	pane, err := sender.CapturePane(ctx, session, window, agentPaneCaptureLines)
-	current := tuipending.DetectOpencode(pane)
-	if err != nil || current == nil || current.ID != prompt.ID || current.Kind != prompt.Kind {
-		return errDuplicateSubmit
-	}
-	if reason == "" && current.Input != "" {
-		return errDuplicateSubmit
-	}
-	return sender.SendKey(ctx, session, window, "Enter")
 }
 
 // answerSelectDialogPrompt navigates Claude's unnumbered arrow-select startup

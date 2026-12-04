@@ -188,6 +188,10 @@ func (c *Client) SendLiteral(ctx context.Context, session, window, text string) 
 	if text == "" {
 		return nil
 	}
+	// tmux splits commands at a trailing semicolon even after -l --.
+	if prefix, ok := strings.CutSuffix(text, ";"); ok {
+		text = prefix + `\;`
+	}
 	target := windowTarget(session, window)
 	if _, err := c.run(ctx, "send-keys", "-t", target, "-l", "--", text); err != nil {
 		return fmt.Errorf("send-literal to %s: %w", target, err)
