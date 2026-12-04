@@ -282,22 +282,22 @@ const claudeBannerMarker = "Claude Code v"
 // off-screen.
 const claudeInputMarker = "❯"
 
-// CodexBannerMarker is a stable substring in the boxed header codex prints
-// once its TUI has bootstrapped ("│ >_ OpenAI Codex (vX.Y.Z) ... │"). Unlike
+// CodexBannerMarker is a stable substring in the header Codex prints
+// during startup (">_ OpenAI Codex (vX.Y.Z)"). Unlike
 // Claude/Opencode, codex's foreground process name matches "codex" for the
 // entire lifetime of the process — including while it is blocked on the
 // one-time per-directory trust dialog — so IsReady's command-name check alone
 // cannot distinguish "ready" from "waiting on the trust prompt" for Codex.
-// The banner is only painted after that prompt (if any) has been resolved.
+// Newer Codex versions can also paint this header in a preview before trust.
 // IsReady deliberately does not require this marker itself (that would change
 // behavior for every Codex consumer, including recovery paths that reconnect
 // to sessions whose banner has long since scrolled away); callers that spawn
 // a brand-new Codex process and need to distinguish "process started" from
 // "past the trust prompt" — see directorsess.Runtime.waitForReadyRuntime —
-// should check for this marker explicitly alongside CodexTrustDialogMarker.
+// should also check the pane for startup dialogs and a fully initialized frame.
 const CodexBannerMarker = "OpenAI Codex ("
 
-// CodexTrustDialogMarker is a stable substring of codex's one-time
+// CodexTrustDialogMarker is a stable substring of the legacy Codex
 // per-directory prompt ("Do you trust the contents of this directory?"),
 // shown the first time codex runs in a directory it hasn't seen before.
 // Callers waiting on IsReady for Codex can watch for this marker and dismiss

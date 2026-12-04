@@ -110,6 +110,9 @@ const (
 	// Code 2.x, codex's idle/busy panes are distinguished by this marker's
 	// presence, so the codex readiness check remains a simple Contains test.
 	codexComposerReadyMarker = "›"
+	// codexComposerFooterMarker starts a footer line in newer Codex versions
+	// once the composer initializes, including while a kickoff is running.
+	codexComposerFooterMarker = "\n  ← for agents"
 	// postApprovalReadyPollIntervalDefault is the default poll interval used
 	// while waiting for the composer to become ready after the post-approval
 	// Escape interrupt.
@@ -478,26 +481,33 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 		return r.readyFn(ctx, windowID)
 	}
 	deadline := time.Now().Add(directorReadyTimeout)
-	trustDialogDismissed := false
+	trustAttempted, trustPending := false, false
+	trustError := fmt.Sprintf("Codex folder trust is required: open Codex in %q, confirm folder trust, then retry starting the director", r.projectDir)
 	for {
 		if time.Now().After(deadline) {
+			if trustPending {
+				return errors.New(trustError)
+			}
 			return fmt.Errorf("directorsess/runtime: timeout after %s waiting for %s TUI ready in window %s", directorReadyTimeout, rt, windowID)
 		}
 		state, err := r.tmux.InspectWindow(ctx, r.projectName, windowID, directorReadyCaptureLines)
 		if err == nil {
-			if isDirectorRuntimeReady(rt, state.CurrentCommand, state.Pane) {
-				return nil
-			}
-			// codex shows a one-time per-directory trust prompt before it paints
-			// its normal ready banner. Dismiss it (select "1. Yes, continue") so
-			// startup can proceed instead of exhausting the ready timeout; only
-			// attempted once so a stale/slow-to-clear capture can't send a
-			// stray "1"+Enter into the composer after the dialog is gone.
-			if rt == agentruntime.Codex && !trustDialogDismissed && strings.Contains(state.Pane, agentruntime.CodexTrustDialogMarker) {
-				trustDialogDismissed = true
-				if sendErr := r.tmux.SendKey(ctx, r.projectName, windowID, "1"); sendErr == nil {
-					_ = r.tmux.SendKey(ctx, r.projectName, windowID, "Enter")
+			if rt == agentruntime.Codex && rt.IsLive(state.CurrentCommand, state.Pane) {
+				var keys []string
+				keys, trustPending = codexFolderTrustKeys(state.Pane)
+				// Confirm trust for the configured project once. Repeated captures
+				// can retain the dialog while the composer is taking over.
+				if !trustAttempted && len(keys) > 0 {
+					trustAttempted = true
+					for _, key := range keys {
+						if err := r.tmux.SendKey(ctx, r.projectName, windowID, key); err != nil {
+							return fmt.Errorf("%s: %w", trustError, err)
+						}
+					}
 				}
+			}
+			if !trustPending && isDirectorRuntimeReady(rt, state.CurrentCommand, state.Pane) {
+				return nil
 			}
 		}
 		select {
@@ -508,43 +518,35 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 	}
 }
 
+// codexFolderTrustKeys reports whether the latest frame contains a trust
+// dialog and which keys can safely confirm it.
+func codexFolderTrustKeys(pane string) (keys []string, visible bool) {
+	frameStart := max(strings.LastIndex(pane, agentruntime.CodexBannerMarker), strings.LastIndex(pane, codexComposerFooterMarker))
+	if frameStart >= 0 {
+		pane = pane[frameStart:]
+	}
+	if strings.Contains(pane, agentruntime.CodexTrustDialogMarker) {
+		return []string{"1", "Enter"}, true
+	}
+	if strings.Contains(pane, "Folder access") && strings.Contains(pane, "Trust this folder?") {
+		for _, line := range strings.Split(pane, "\n") {
+			if strings.TrimSpace(line) == "› 1. Trust and continue" {
+				return []string{"Enter"}, true
+			}
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
 // isDirectorRuntimeReady reports whether a freshly spawned director window is
 // past its startup dialogs and ready for the plan-mode/kickoff sequence.
 //
-// For Codex specifically this is stricter than agentruntime.Name.IsReady
-// alone: IsReady treats a matching foreground process name as sufficient,
-// which is also true while codex is blocked on its one-time per-directory
-// trust dialog (the process is already running). That laxness is intentional
-// for IsReady's other callers (e.g. recovery paths reconnecting to sessions
-// whose banner has scrolled away), but it lets a fresh director spawn race
-// straight into enterPlanModeWithVerification's BTab loop while the trust
-// dialog is still showing, which does nothing to it and exhausts the BTab
-// budget. Here we additionally require the boxed "OpenAI Codex (vX.Y.Z)"
-// banner, painted only once the trust dialog (if any) has been resolved --
-// but we still require rt.IsReady's process-liveness check too, since tmux
-// panes retain scrollback after the process exits: a window whose Codex has
-// already exited (foreground command back to a shell) but whose capture
-// still shows the banner in scrollback must not be reported ready.
-//
-// We additionally require the banner to be FULLY painted: codex draws the
-// banner frame early and fills its header fields in as they resolve, so a
-// pane can show "OpenAI Codex (" while the header still reads the loading
-// placeholders "model: loading" / "directory: loading". Plan-mode keystrokes
-// sent at that point observe a transient "Plan mode" footer that codex then
-// discards when it finishes initializing and restores Default mode. The
-// placeholder markers therefore gate readiness here; IsReady itself is
-// unchanged for its other callers.
-//
-// The placeholder gate is evaluated against the LATEST header frame only, not
-// the whole capture (orcha-o34jks): real codex 0.15x repaints its boxed
-// header several times during startup (model resolves, tips/MCP lines arrive,
-// box width grows) and each repaint leaves the previous frame in tmux
-// scrollback. The last directorReadyCaptureLines lines therefore permanently
-// contain 2-3 stacked headers, the older ones still showing placeholders, so
-// a whole-pane placeholder check can never pass. Scrollback is chronological
-// (newest lines last), so any placeholder appearing at or after the LAST
-// CodexBannerMarker occurrence belongs to the live frame and still blocks
-// readiness; placeholders above it belong to stale frames and are ignored.
+// Codex readiness requires a live process and a fully initialized frame.
+// tmux retains earlier headers in scrollback, so loading placeholders only
+// count when they follow the latest banner (orcha-o34jks). Codex 0.173 also
+// paints an unboxed composer preview before the trust dialog; its initialized
+// composer adds the agent navigation hint.
 func isDirectorRuntimeReady(rt agentruntime.Name, command, pane string) bool {
 	if !rt.IsReady(command, pane) {
 		return false
@@ -552,7 +554,8 @@ func isDirectorRuntimeReady(rt agentruntime.Name, command, pane string) bool {
 	if rt == agentruntime.Codex {
 		latestBanner := strings.LastIndex(pane, agentruntime.CodexBannerMarker)
 		if latestBanner < 0 {
-			return false
+			// An argv kickoff can scroll the header out of the capture.
+			return strings.Contains(pane, codexComposerFooterMarker)
 		}
 		liveFrame := pane[latestBanner:]
 		for _, placeholder := range agentruntime.CodexLoadingPlaceholderMarkers {
@@ -560,7 +563,9 @@ func isDirectorRuntimeReady(rt agentruntime.Name, command, pane string) bool {
 				return false
 			}
 		}
-		return true
+		headerStart := strings.LastIndex(pane[:latestBanner], "\n") + 1
+		boxed := strings.HasPrefix(strings.TrimSpace(pane[headerStart:latestBanner]), "│")
+		return boxed || strings.Contains(liveFrame, codexComposerFooterMarker)
 	}
 	return true
 }

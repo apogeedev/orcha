@@ -1096,6 +1096,8 @@ func TestIsDirectorRuntimeReady_CodexRequiresBannerAndLiveProcess(t *testing.T) 
 	}{
 		{"banner and live codex process: ready", "codex", bannerPane, true},
 		{"no banner yet: not ready", "codex", "starting up...", false},
+		{"kickoff scrolled the header away: ready", "codex", "› Ask Codex to do anything\n  ← for agents · ? for shortcuts", true},
+		{"footer present but process exited: not ready", "zsh", "› Ask Codex to do anything\n  ← for agents · ? for shortcuts", false},
 		{
 			// Regression: tmux panes retain scrollback after the process exits, so
 			// a window whose Codex has already exited (foreground command back to
@@ -1111,6 +1113,65 @@ func TestIsDirectorRuntimeReady_CodexRequiresBannerAndLiveProcess(t *testing.T) 
 				t.Errorf("isDirectorRuntimeReady(Codex, %q, %q) = %v, want %v", tc.command, tc.pane, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSpawnCodex_ConfirmsFolderAccessWithOneEnter(t *testing.T) {
+	const preview = "  >_ OpenAI Codex (v0.173.0)\n     /example/project\n› Ask Codex to do anything\n  ? for shortcuts\n"
+	const dialog = preview + "  Folder access\n  /example/project\n  Trust this folder? Codex can read, edit, and run files here.\n"
+	const unfocused = dialog + "  1. Trust and continue\n› 2. Back to Agent Command Center\n  enter continue · esc back\n"
+	const focused = dialog + "› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back\n"
+	const ready = focused + preview + "  ← for agents · ? for shortcuts\n"
+
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{
+		"new-window":      "@cx-folder-access",
+		"display-message": "codex",
+	})
+	fr.seqResp = map[string][]string{"capture-pane": {preview, unfocused, focused, focused, ready}}
+	rt := makeRuntimeWithFake(t, store, fr)
+	rt.readyFn = nil
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "codex", false, "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Spawn(ctx, sess, "hello", false); err != nil {
+		t.Fatalf("Spawn codex: %v", err)
+	}
+
+	var keys []string
+	captures := 0
+	for _, call := range fr.calls {
+		switch call[0] {
+		case "capture-pane":
+			captures++
+		case "send-keys":
+			keys = append(keys, call[len(call)-1])
+			if captures != 3 {
+				t.Errorf("sent %q after capture %d, want only after the first focused dialog", keys, captures)
+			}
+		}
+	}
+	if !slices.Equal(keys, []string{"Enter"}) || captures != 5 {
+		t.Errorf("startup sent keys %v and took %d captures, want [Enter] and 5 captures", keys, captures)
+	}
+}
+
+func TestWaitForReadyRuntime_ReportsCodexTrustKeyFailure(t *testing.T) {
+	fr := newFakeRunner(map[string]string{
+		"display-message": "codex",
+		"capture-pane":    "Folder access\nTrust this folder?\n› 1. Trust and continue",
+	})
+	keyErr := errors.New("pane lost")
+	fr.errResp = map[string]error{"send-keys": keyErr}
+	rt := makeRuntimeWithFake(t, openTestStoreRT(t), fr)
+	rt.readyFn = nil
+
+	err := rt.waitForReadyRuntime(context.Background(), "@cx-folder-access", agentruntime.Codex)
+	if !errors.Is(err, keyErr) || !strings.Contains(err.Error(), "confirm folder trust, then retry starting the director") {
+		t.Errorf("waitForReadyRuntime error = %v, want actionable folder trust error wrapping %v", err, keyErr)
 	}
 }
 
