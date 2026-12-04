@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -915,6 +916,7 @@ func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	var newWindowAt time.Time
+	var markedWorkerPane bool
 	client := New(
 		WithRunner(func(_ context.Context, args ...string) ([]byte, error) {
 			switch args[0] {
@@ -922,7 +924,16 @@ func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
 				return []byte(""), nil
 			case "new-window":
 				newWindowAt = time.Now()
+				if command := args[len(args)-1]; !strings.HasPrefix(command, "exec ") ||
+					!strings.Contains(command, "'"+agentruntime.OpencodeWorkerCommand+"'") {
+					t.Errorf("new-window command = %s, want the OpenCode worker supervisor", command)
+				}
 				return []byte("@9\n"), nil
+			case "set-option":
+				if slices.Equal(args, []string{"set-option", "-t", "@9", "-p", opencodeWorkerPaneOption, "1"}) {
+					markedWorkerPane = true
+				}
+				return nil, nil
 			default:
 				return nil, nil
 			}
@@ -943,6 +954,10 @@ func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("SpawnAgent() error = %v", err)
+	}
+
+	if !markedWorkerPane {
+		t.Error("OpenCode worker pane was not marked for liveness inspection")
 	}
 
 	captures, err := store.ListCaptures(context.Background())

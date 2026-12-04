@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -13,6 +15,9 @@ import (
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
 )
+
+// The OpenCode supervisor owns the pane and its native TUI subprocess.
+const opencodeWorkerPaneOption = "@orcha_opencode_worker"
 
 var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -81,7 +86,22 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 	if err != nil {
 		return "", err
 	}
-	command := shellJoin(runtimeName.LaunchArgs(kickoffPrompt, launchOpt))
+	args := runtimeName.LaunchArgs(kickoffPrompt, launchOpt)
+	if runtimeName == agentruntime.Opencode {
+		executable, err := os.Executable()
+		if err != nil {
+			return "", fmt.Errorf("tmux: locate orcha executable for OpenCode: %w", err)
+		}
+		workerArgs := []string{executable, args[0]}
+		if tmuxBinary, err := exec.LookPath("tmux"); err == nil {
+			workerArgs = append(workerArgs, "--tmux", tmuxBinary)
+		}
+		args = append(workerArgs, args[1:]...)
+	}
+	command := shellJoin(args)
+	if runtimeName == agentruntime.Opencode {
+		command = "exec " + command
+	}
 	// -P -F '#{window_id}' makes new-window print the permanent @N ID of the
 	// created window. We use this ID for all subsequent targeting so that tmux
 	// never pattern-matches the window name (which can contain glob chars like
@@ -130,6 +150,11 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 	// otherwise let that window be mistaken for the other card's.
 	if _, err := c.run(ctx, "set-option", "-t", windowID, "-w", cardIDWindowOption, cardID); err != nil {
 		return "", fmt.Errorf("tag window %s with card id %q: %w", windowID, cardID, err)
+	}
+	if runtimeName == agentruntime.Opencode {
+		if _, err := c.run(ctx, "set-option", "-t", windowID, "-p", opencodeWorkerPaneOption, "1"); err != nil {
+			return "", fmt.Errorf("mark OpenCode worker pane %s: %w", windowID, err)
+		}
 	}
 	c.registerConversationCapture(ctx, session, windowID, runtimeName, cardID, bdTitle, bdDescription, cwd, captureBaseline, "", launchOpt, opencodeDB)
 	return windowID, nil

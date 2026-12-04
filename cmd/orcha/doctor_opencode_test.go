@@ -26,7 +26,7 @@ func writeFakeOpenCode(t *testing.T, dir string) string {
 if [ -n "$OPENCODE_COUNT" ]; then echo "$*" >> "$OPENCODE_COUNT"; fi
 case "$1 $2" in
   "--version ") echo "OpenCode 1.18.23" ;;
-  "run --help") echo "$OPENCODE_HELP" ;;
+  "--help ") echo "$OPENCODE_HELP" ;;
   "db path") echo "$OPENCODE_DB" ;;
   "auth list") echo "$OPENCODE_AUTH" ;;
   "models ") echo "$OPENCODE_MODELS" ;;
@@ -82,7 +82,7 @@ func TestCheckOpenCodeDiagnostics(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title --variant
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
 `)
@@ -107,7 +107,7 @@ func TestCheckOpenCodeMissingDBWarnsAndNeverLeaksSecrets(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+filepath.Join(dir, "missing.db")+`
-      OPENCODE_HELP: --interactive --auto --model --title
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       ACME_API_KEY: `+secret+`
 `)
@@ -139,7 +139,7 @@ func TestCheckOpenCodeDeduplicatesSharedEnvironment(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title --variant
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
       OPENCODE_COUNT: `+countPath+`
@@ -149,7 +149,7 @@ func TestCheckOpenCodeDeduplicatesSharedEnvironment(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title --variant
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
       OPENCODE_COUNT: `+countPath+`
@@ -186,29 +186,19 @@ func TestCheckOpenCodeReportsCapabilityModelAndAuthProblems(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: other/model
 `)
 	result := checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "--variant") {
-		t.Fatalf("result = %+v, want missing variant failure", result)
+	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models'") {
+		t.Fatalf("result = %+v, want missing model failure", result)
 	}
 
-	// Once the CLI surface works, an unavailable model is a separate failure.
 	configPath := filepath.Join(dir, ".orcha", "config.yaml")
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = []byte(strings.Replace(string(data), "--interactive --auto --model --title", "--interactive --auto --model --title --variant", 1))
-	if err := os.WriteFile(configPath, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	result = checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models'") {
-		t.Fatalf("result = %+v, want missing model failure", result)
-	}
-
 	data = []byte(strings.Replace(string(data), "other/model", "acme/model-one", 1))
 	if err := os.WriteFile(configPath, data, 0o644); err != nil {
 		t.Fatal(err)
@@ -237,12 +227,12 @@ func TestCheckOpenCodeRejectsNearCollisionCapabilitiesAndModels(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --automatic --model-file --titlecase --interactive-mode
+      OPENCODE_HELP: --automatic --model-file --titlecase --session-list
       OPENCODE_MODELS: acme/model-one-preview
       OPENCODE_AUTH: acme
 `)
 	result := checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "--interactive") {
+	if result.Level != levelFail || !strings.Contains(result.Message, "--auto") {
 		t.Fatalf("result = %+v, want exact capability failure", result)
 	}
 
@@ -251,7 +241,7 @@ func TestCheckOpenCodeRejectsNearCollisionCapabilitiesAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = []byte(strings.Replace(string(data), "--automatic --model-file --titlecase --interactive-mode", "--interactive --auto --model --title", 1))
+	data = []byte(strings.Replace(string(data), "--automatic --model-file --titlecase --session-list", "--auto --session --model --hostname --port --mdns", 1))
 	if err := os.WriteFile(configPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +269,7 @@ func TestCheckOpenCodeInaccessibleDBFails(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
 `)
@@ -308,7 +298,7 @@ func TestDoctorFixDoesNotMutateOpenCode(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --interactive --auto --model --title
+      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
       OPENCODE_COUNT: `+countPath+`
@@ -324,7 +314,7 @@ func TestDoctorFixDoesNotMutateOpenCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Split(strings.TrimSpace(string(calls)), "\n"), []string{"--version", "run --help", "db path", "models", "auth list"}; !sameStrings(got, want) {
+	if got, want := strings.Split(strings.TrimSpace(string(calls)), "\n"), []string{"--version", "--help", "db path", "models", "auth list"}; !sameStrings(got, want) {
 		t.Fatalf("OpenCode calls = %q, want diagnostic-only calls %q", got, want)
 	}
 }

@@ -96,11 +96,11 @@ type OpencodePermissionMode string
 
 const (
 	// OpencodePermissionYolo is the only supported OpenCode permission mode.
-	// It passes --auto to the interactive run command.
+	// It passes --auto to the terminal UI.
 	OpencodePermissionYolo OpencodePermissionMode = ""
 )
 
-// OpencodeReadinessVerifier verifies that the interactive run command has
+// OpencodeReadinessVerifier verifies that the worker has
 // persisted its kickoff user turn. Implementations normally query OpenCode's
 // database through the window's capture metadata. The correlation ID and
 // prompt are passed through unchanged so delivery verification is session- and
@@ -115,13 +115,12 @@ type LaunchOptions struct {
 	OpencodePermMode OpencodePermissionMode
 	Model            string
 	Effort           string
-	// CorrelationID is passed verbatim to OpenCode's --title flag. Its value is
+	// CorrelationID is used verbatim as the OpenCode session title. Its value is
 	// generated and bound by the spawner/database integration.
 	CorrelationID string
 	// OpencodeSessionID, when set, continues an existing OpenCode session via
-	// `opencode run --session <id>` instead of starting a fresh one. The
-	// session already exists, so --title is omitted: passing one would risk a
-	// second session sharing a title and making later discovery ambiguous.
+	// `opencode --session <id>` instead of starting a fresh one. The
+	// session already exists and retains its original title.
 	OpencodeSessionID string
 	Env               map[string]string
 }
@@ -130,6 +129,7 @@ type LaunchOptions struct {
 // accept an initial prompt on the command line, kickoff is appended as the
 // final argument when non-empty. The optional opts argument controls
 // per-runtime permission flags; omitting it preserves historical defaults.
+// OpenCode returns arguments for the internal Orcha worker command.
 func (n Name) LaunchArgs(kickoff string, opts ...LaunchOptions) []string {
 	runtimeName := OrDefault(n)
 
@@ -170,23 +170,19 @@ func (n Name) LaunchArgs(kickoff string, opts ...LaunchOptions) []string {
 		}
 		return args
 	case Opencode:
-		sessionID := strings.TrimSpace(opt.OpencodeSessionID)
-		args := []string{runtimeName.Command(), "run"}
-		if sessionID != "" {
+		args := []string{OpencodeWorkerCommand}
+		if sessionID := strings.TrimSpace(opt.OpencodeSessionID); sessionID != "" {
 			args = append(args, "--session", sessionID)
-		}
-		args = append(args, "--interactive", "--auto")
-		if strings.TrimSpace(opt.Model) != "" {
-			args = append(args, "--model", strings.TrimSpace(opt.Model))
-		}
-		if strings.TrimSpace(opt.Effort) != "" {
-			args = append(args, "--variant", strings.TrimSpace(opt.Effort))
-		}
-		if sessionID == "" {
+		} else {
 			args = append(args, "--title", opt.CorrelationID)
 		}
-		args = append(args, "--", kickoff)
-		return args
+		if model := strings.TrimSpace(opt.Model); model != "" {
+			args = append(args, "--model", model)
+		}
+		if variant := strings.TrimSpace(opt.Effort); variant != "" {
+			args = append(args, "--variant", variant)
+		}
+		return append(args, "--", kickoff)
 	default:
 		return []string{runtimeName.Command()}
 	}
@@ -255,7 +251,7 @@ func (n Name) IsLive(command, pane string) bool {
 	if runtimeName == Opencode {
 		// A populated foreground command is the current process in the pane, so
 		// it takes precedence over OpenCode text retained from an earlier screen.
-		// In particular, an exited `opencode run` returns to a shell while its
+		// In particular, an exited OpenCode process may return to a shell while its
 		// startup banner remains in tmux scrollback. Only fall back to pane
 		// evidence during the brief startup race where tmux has not reported a
 		// foreground command yet.

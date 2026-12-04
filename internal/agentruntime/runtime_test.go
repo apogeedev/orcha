@@ -179,32 +179,32 @@ func TestLaunchArgsOpencode(t *testing.T) {
 		{
 			name: "model only includes interactive run contract",
 			opts: LaunchOptions{Model: "llamacoder/qwen3-coder-next"},
-			want: []string{"opencode", "run", "--interactive", "--auto", "--model", "llamacoder/qwen3-coder-next", "--title", correlationID, "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--title", correlationID, "--model", "llamacoder/qwen3-coder-next", "--", prompt},
 		},
 		{
 			name: "with effort appends variant",
 			opts: LaunchOptions{Model: "llamacoder/qwen3-coder-next", Effort: "high", CorrelationID: correlationID},
-			want: []string{"opencode", "run", "--interactive", "--auto", "--model", "llamacoder/qwen3-coder-next", "--variant", "high", "--title", correlationID, "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--title", correlationID, "--model", "llamacoder/qwen3-coder-next", "--variant", "high", "--", prompt},
 		},
 		{
 			name: "without effort omits variant",
 			opts: LaunchOptions{Model: "llamacoder/qwen3-coder-next", CorrelationID: correlationID},
-			want: []string{"opencode", "run", "--interactive", "--auto", "--model", "llamacoder/qwen3-coder-next", "--title", correlationID, "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--title", correlationID, "--model", "llamacoder/qwen3-coder-next", "--", prompt},
 		},
 		{
 			name: "title is passed verbatim",
 			opts: LaunchOptions{CorrelationID: correlationID},
-			want: []string{"opencode", "run", "--interactive", "--auto", "--title", correlationID, "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--title", correlationID, "--", prompt},
 		},
 		{
 			name: "session id continues the session and omits title",
 			opts: LaunchOptions{Model: "llamacoder/qwen3-coder-next", Effort: "high", CorrelationID: correlationID, OpencodeSessionID: "ses_abc123"},
-			want: []string{"opencode", "run", "--session", "ses_abc123", "--interactive", "--auto", "--model", "llamacoder/qwen3-coder-next", "--variant", "high", "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--session", "ses_abc123", "--model", "llamacoder/qwen3-coder-next", "--variant", "high", "--", prompt},
 		},
 		{
 			name: "session id alone omits title",
 			opts: LaunchOptions{CorrelationID: correlationID, OpencodeSessionID: "ses_abc123"},
-			want: []string{"opencode", "run", "--session", "ses_abc123", "--interactive", "--auto", "--", prompt},
+			want: []string{OpencodeWorkerCommand, "--session", "ses_abc123", "--", prompt},
 		},
 	}
 

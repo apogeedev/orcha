@@ -505,7 +505,7 @@ func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, a
 }
 
 // spawnOpencodeContinuation creates the new implementer window for a
-// resumeContinue item: it launches `opencode run --session <id>` against the
+// resumeContinue item: it launches `opencode --session <id>` against the
 // session item resolved, reusing item's correlation ID rather than minting a
 // fresh one (WaitForOpencodeCaptureUserTurn pins verification to that exact
 // correlation ID unchanged). Once the window exists, the resolved capture is
@@ -636,8 +636,7 @@ func (d *Dispatcher) bindOpencodeContinuationWindow(ctx context.Context, cardID,
 	return nil
 }
 
-// defaultOpencodeCorrelationID returns the opaque ID passed to `opencode run
-// --title` when no OpencodeCorrelationID hook is configured. Its only
+// defaultOpencodeCorrelationID returns the opaque ID used as the OpenCode session title when no OpencodeCorrelationID hook is configured. Its only
 // contract is uniqueness per spawn: the capture sentinel binds the launched
 // session by exact title match, so a stale session from an earlier spawn of
 // the same card must never share the ID.

@@ -38,7 +38,7 @@ type OpencodeCaptureMeta struct {
 	// Version is the sentinel format version (2 for sentinels produced by
 	// OpencodeDBSentinelV2, 1 for legacy sentinels re-read as meta).
 	Version int `json:"v"`
-	// CorrelationID is the opaque ID passed to `opencode run --title`; when
+	// CorrelationID is the opaque ID used as the OpenCode session title; when
 	// non-empty it is the primary session-binding key.
 	CorrelationID string `json:"correlationID,omitempty"`
 	// Cwd is the worktree directory the agent was launched in, as passed to

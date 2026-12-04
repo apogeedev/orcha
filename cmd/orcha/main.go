@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"orcha/internal/agentruntime"
 	"orcha/internal/classifier"
 	"orcha/internal/config"
 	"orcha/internal/conversation"
@@ -78,6 +79,26 @@ func run(program string, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	switch args[0] {
+	case agentruntime.OpencodeWorkerCommand:
+		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		var opts agentruntime.LaunchOptions
+		tmuxBinary := flags.String("tmux", "tmux", "")
+		flags.StringVar(&opts.OpencodeSessionID, "session", "", "")
+		flags.StringVar(&opts.CorrelationID, "title", "", "")
+		flags.StringVar(&opts.Model, "model", "", "")
+		flags.StringVar(&opts.Effort, "variant", "", "")
+		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 1 {
+			fmt.Fprintln(stderr, "Error: invalid OpenCode worker launch arguments")
+			return 1
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGTERM)
+		defer stop()
+		if err := agentruntime.RunOpencodeWorker(ctx, opts, flags.Arg(0), *tmuxBinary); err != nil {
+			fmt.Fprintln(stderr, "Error:", err)
+			return 1
+		}
+		return 0
 	case "version":
 		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
 			_, _ = fmt.Fprintln(stderr, "Usage: orcha version\n\nPrints the orcha binary version and embedded commit SHA.")

@@ -243,7 +243,8 @@ func (c *Client) CapturePane(ctx context.Context, session, window string, lastN 
 }
 
 // CurrentCommand returns tmux's current foreground command for the window's
-// active pane.
+// active pane. For an OpenCode worker it reports the runtime monitored by
+// the pane supervisor.
 func (c *Client) CurrentCommand(ctx context.Context, session, window string) (string, error) {
 	if err := validateName(session); err != nil {
 		return "", err
@@ -253,7 +254,8 @@ func (c *Client) CurrentCommand(ctx context.Context, session, window string) (st
 	}
 
 	target := windowTarget(session, window)
-	out, err := c.run(ctx, "display-message", "-p", "-t", target, "#{pane_current_command}")
+	format := "#{?#{" + opencodeWorkerPaneOption + "},#{?pane_dead,dead,opencode},#{pane_current_command}}"
+	out, err := c.run(ctx, "display-message", "-p", "-t", target, format)
 	if err != nil {
 		if isMissingTarget(err) {
 			return "", fmt.Errorf("%w: %s", ErrWindowNotFound, target)

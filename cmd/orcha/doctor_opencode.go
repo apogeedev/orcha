@@ -36,9 +36,6 @@ func checkOpenCode(projectDir string) Result {
 		}
 		provider := openCodeProvider(agent.Model)
 		group.providers[provider] = append(group.providers[provider], agent.Model)
-		if agent.Effort != "" {
-			group.needsVariant = true
-		}
 	}
 	if len(groups) == 0 {
 		return Result{Level: levelOK, Message: "not configured"}
@@ -63,9 +60,8 @@ func checkOpenCode(projectDir string) Result {
 }
 
 type openCodeEnvironment struct {
-	env          []string
-	providers    map[string][]string
-	needsVariant bool
+	env       []string
+	providers map[string][]string
 }
 
 func checkOpenCodeEnvironment(group *openCodeEnvironment) Result {
@@ -78,17 +74,13 @@ func checkOpenCodeEnvironment(group *openCodeEnvironment) Result {
 		return Result{Level: levelFail, Message: "'opencode --version' failed; reinstall OpenCode and verify it can run"}
 	}
 
-	help, err := runOpenCode(binary, group.env, "run", "--help")
+	help, err := runOpenCode(binary, group.env, "--help")
 	if err != nil {
-		return Result{Level: levelFail, Message: "could not inspect 'opencode run --help'; upgrade OpenCode to a version supporting interactive runs"}
+		return Result{Level: levelFail, Message: "could not inspect 'opencode --help'; upgrade OpenCode to a version supporting the interactive TUI"}
 	}
-	required := []string{"--interactive", "--auto", "--model", "--title"}
-	if group.needsVariant {
-		required = append(required, "--variant")
-	}
-	for _, flag := range required {
+	for _, flag := range []string{"--auto", "--session", "--model", "--hostname", "--port", "--mdns"} {
 		if !openCodeOptionAdvertised(help, flag) {
-			return Result{Level: levelFail, Message: fmt.Sprintf("'opencode run' does not advertise %s; upgrade OpenCode to a version supporting orcha workers", flag)}
+			return Result{Level: levelFail, Message: fmt.Sprintf("'opencode' does not advertise %s; upgrade OpenCode to a version supporting orcha workers", flag)}
 		}
 	}
 

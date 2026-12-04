@@ -165,8 +165,7 @@ type Config struct {
 	// and codex windows. Disabled in tests that use fake tmux clients.
 	SendVerifiedPrompts bool
 
-	// OpencodeCorrelationID supplies the opaque ID passed to `opencode run
-	// --title`. Session creation/binding belongs to the OpenCode integration;
+	// OpencodeCorrelationID supplies the opaque ID used as the OpenCode session title. Session creation/binding belongs to the OpenCode integration;
 	// the dispatcher only passes its result through to the launcher.
 	OpencodeCorrelationID func(card bdd.Card) string
 	// OpencodeReadinessVerifier confirms the launched OpenCode window recorded
