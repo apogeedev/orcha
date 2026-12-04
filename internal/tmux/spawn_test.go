@@ -479,7 +479,8 @@ func TestSpawnAgentPassesRuntimeLaunchOptions(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"'--full-auto'",
+		"'--sandbox' 'workspace-write'",
+		"'--ask-for-approval' 'on-request'",
 		"'--model' 'gpt-5.5'",
 		"'-c' 'model_reasoning_effort=\"medium\"'",
 		"'claim the task'",
@@ -553,8 +554,10 @@ func TestSpawnAgentBuildsCodexAutoLaunchCommand(t *testing.T) {
 		t.Fatalf("runner calls = %v, want list-windows + new-window + set-option", calls)
 	}
 	command := calls[1][len(calls[1])-1]
-	if !strings.Contains(command, "'--full-auto'") {
-		t.Fatalf("command = %q, want --full-auto", command)
+	for _, want := range []string{"'--sandbox' 'workspace-write'", "'--ask-for-approval' 'on-request'"} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("command = %q, missing %q", command, want)
+		}
 	}
 	if strings.Contains(command, "dangerously-bypass") {
 		t.Fatalf("command = %q, must not contain dangerously-bypass-approvals-and-sandbox", command)

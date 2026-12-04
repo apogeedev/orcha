@@ -55,9 +55,8 @@ Do you want to allow this?
   2. Yes, always
   3. No`
 
-// makeCodexRegistry constructs a Registry containing a codex agent with
-// CodexPermissionAuto (--full-auto), matching the acceptance criteria requirement
-// that permission prompts are raised under auto mode.
+// makeCodexAutoRegistry constructs a registry with a sandboxed Codex agent
+// that requests approval when needed.
 func makeCodexAutoRegistry(t *testing.T) *agentcfg.Registry {
 	t.Helper()
 	agents := agentcfg.MergeWithDefaults([]agentcfg.Agent{
@@ -454,7 +453,7 @@ func TestCodexDirector_RespondPermission_UnknownRequestID(t *testing.T) {
 //  4. Permission prompt is detected via the codex-family dispatcher.
 //  5. Allow decision sends keystroke "2"; deny decision sends keystroke "3".
 //
-// This test uses a CodexPermissionAuto (--full-auto) agent to match the
+// This test uses a CodexPermissionAuto agent to match the
 // acceptance criteria requirement that prompts are raised under auto mode.
 func TestCodexDirector_SmokeScenario(t *testing.T) {
 	// Step 0: set up a codex-auto registry and runtime.

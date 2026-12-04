@@ -92,9 +92,9 @@ func TestLaunchArgsCodexPermissionMode(t *testing.T) {
 			want: []string{"codex", "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen", prompt},
 		},
 		{
-			name: "auto produces full-auto",
+			name: "auto uses workspace-write and on-request approval",
 			mode: CodexPermissionAuto,
-			want: []string{"codex", "--full-auto", "--no-alt-screen", prompt},
+			want: []string{"codex", "--sandbox", "workspace-write", "--ask-for-approval", "on-request", "--no-alt-screen", prompt},
 		},
 	}
 

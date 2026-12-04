@@ -80,14 +80,14 @@ const (
 	ClaudePermissionAuto ClaudePermissionMode = "auto"
 )
 
-// CodexPermissionMode controls which permission flag is passed when launching
+// CodexPermissionMode controls which permission flags are passed when launching
 // Codex. The zero value maps to the historical default (--dangerously-bypass-approvals-and-sandbox).
 type CodexPermissionMode string
 
 const (
 	// CodexPermissionYolo is the default; passes --dangerously-bypass-approvals-and-sandbox.
 	CodexPermissionYolo CodexPermissionMode = ""
-	// CodexPermissionAuto passes --full-auto (sandboxed, non-interactive).
+	// CodexPermissionAuto uses the workspace-write sandbox with on-request approvals.
 	CodexPermissionAuto CodexPermissionMode = "auto"
 )
 
@@ -152,11 +152,13 @@ func (n Name) LaunchArgs(kickoff string, opts ...LaunchOptions) []string {
 		}
 		return append(args, "--dangerously-skip-permissions")
 	case Codex:
-		modeFlag := "--dangerously-bypass-approvals-and-sandbox"
+		args := []string{runtimeName.Command()}
 		if opt.CodexPermMode == CodexPermissionAuto {
-			modeFlag = "--full-auto"
+			args = append(args, "--sandbox", "workspace-write", "--ask-for-approval", "on-request")
+		} else {
+			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		}
-		args := []string{runtimeName.Command(), modeFlag, "--no-alt-screen"}
+		args = append(args, "--no-alt-screen")
 		if strings.TrimSpace(opt.Model) != "" {
 			args = append(args, "--model", strings.TrimSpace(opt.Model))
 		}

@@ -845,7 +845,7 @@ func TestSpawnCodex_PlanModeLaunchesBareThenPrompts(t *testing.T) {
 
 // TestSpawnCodex_LaunchArgsFromHelper verifies that the argv produced for a codex
 // director session is built via agentruntime.Codex.LaunchArgs: it contains the
-// correct mode flag, --no-alt-screen, model, effort, and the kickoff positional
+// correct permission flags, --no-alt-screen, model, effort, and the kickoff positional
 // argument (KickoffAtLaunch — not sent via a post-ready SendPrompt).
 func TestSpawnCodex_LaunchArgsFromHelper(t *testing.T) {
 	agents := agentcfg.MergeWithDefaults([]agentcfg.Agent{
@@ -878,9 +878,10 @@ func TestSpawnCodex_LaunchArgsFromHelper(t *testing.T) {
 	}
 	command := strings.Join(newWinCalls[0], " ")
 
-	// argv from agentruntime.Codex.LaunchArgs with CodexPermissionAuto → --full-auto
-	if !strings.Contains(command, "--full-auto") {
-		t.Errorf("codex argv missing --full-auto: %q", command)
+	for _, want := range []string{"'--sandbox' 'workspace-write'", "'--ask-for-approval' 'on-request'"} {
+		if !strings.Contains(command, want) {
+			t.Errorf("codex argv missing %q: %q", want, command)
+		}
 	}
 	if !strings.Contains(command, "--no-alt-screen") {
 		t.Errorf("codex argv missing --no-alt-screen: %q", command)

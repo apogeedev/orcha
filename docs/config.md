@@ -239,9 +239,9 @@ anything the implementer writes.
 | `yolo` | `--dangerously-skip-permissions` |
 
 **codex-family agents:**
-| Value | CLI flag |
-|-------|----------|
-| `auto` | `--full-auto` |
+| Value | CLI flags |
+|-------|-----------|
+| `auto` | `--sandbox workspace-write --ask-for-approval on-request` |
 | `yolo` | `--dangerously-bypass-approvals-and-sandbox` |
 
 **opencode-family agents:**
