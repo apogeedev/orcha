@@ -36,9 +36,9 @@
 #      that route renders orcha's own synthetic director_sessions row, so it
 #      shows the intended prompt whether or not the runtime ever received
 #      it) that EXACTLY ONE user turn contains BOTH the HEAD and TAIL
-#      markers AND that turn's body is byte-for-byte the full generated
-#      prompt, and that the prompt produced no other new user turn. Counting
-#      turns, not just searching them, catches a split-into-many-turns
+#      markers AND its decoded body matches the full generated prompt after
+#      trimming surrounding whitespace, with no other marked user turn.
+#      Counting turns, not just searching them, catches a split-into-many-turns
 #      failure as well as a truncation failure; comparing the full body (not
 #      just the two boundary markers) catches a delivery that keeps both
 #      boundary lines intact but drops, reorders, or corrupts marker-free
@@ -48,7 +48,7 @@
 #
 # On failure, prints a diagnosis distinguishing "prompt never delivered" /
 # "prompt split across multiple turns" / "only the tail arrived" (or "only
-# the head arrived") / "prompt corrupted" (both markers present but the body
+# the head arrived") / "prompt mismatch" (both markers present but the body
 # doesn't match the full generated prompt), plus a pane capture and the tail
 # of the relevant JSONL file.
 #
@@ -363,15 +363,17 @@ step "assert exactly one intact JSONL user turn carries the full prompt"
 # SETTLE_SECONDS window (a split delivery writes its later fragments some
 # time after the first one lands), then scores the full set of turns that
 # mention either marker: pass only if there is exactly one such turn, it
-# contains both markers, AND its body is byte-for-byte the full generated
-# prompt (not just the two boundary markers). A HEAD/TAIL-only check would
-# pass a delivery that keeps both boundary lines but drops or reorders
-# marker-free filler lines in between, so the whole prompt body is compared
-# verbatim (mod leading/trailing whitespace) against what was sent.
+# contains both markers, and its decoded body matches the whole prompt after
+# trimming surrounding whitespace. Decode Claude's folded-paste envelope
+# before comparing so the assertion checks all the marker-free filler lines.
 PROJECT_JSONL_DIR=$(pa_claude_project_dir "$PROJECT_DIR")
 
-SCAN_RESULT=$(python3 - "$PROJECT_JSONL_DIR" "$BASELINE_EPOCH" "$HEAD_MARKER" "$TAIL_MARKER" "$DELIVERY_TIMEOUT" "$SETTLE_SECONDS" "$PROMPT_FILE" <<'PYEOF'
+SCAN_RESULT=$(PYTHONPATH="${REPO_ROOT}/tests/lib" python3 -B - \
+  "$PROJECT_JSONL_DIR" "$BASELINE_EPOCH" "$HEAD_MARKER" "$TAIL_MARKER" \
+  "$DELIVERY_TIMEOUT" "$SETTLE_SECONDS" "$PROMPT_FILE" <<'PYEOF'
 import glob, json, os, sys, time, datetime
+
+from claude_kickoff_transcript import event_text
 
 project_dir, baseline, head, tail, timeout, settle, prompt_path = (
     sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4],
@@ -388,19 +390,6 @@ def parse_ts(ts):
             tzinfo=datetime.timezone.utc).timestamp()
     except ValueError:
         return None
-
-
-def event_text(evt):
-    msg = evt.get("message", {})
-    content = msg.get("content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            b.get("text", "") for b in content
-            if isinstance(b, dict) and b.get("type") == "text"
-        )
-    return ""
 
 
 def marked_turns():
@@ -494,10 +483,8 @@ if [[ "${SCAN_FAILED:-0}" == "1" ]]; then
     printf 'only the head arrived: the single marked user turn has the HEAD marker but not the TAIL\n' >&2
     printf 'marker.\n' >&2
   elif [[ "$BOTH" == "1" && "$INTACT" == "0" ]]; then
-    printf 'prompt corrupted: the single marked user turn has BOTH boundary markers, but its body is\n' >&2
-    printf 'not byte-for-byte the full generated prompt — one or more marker-free filler lines were\n' >&2
-    printf 'dropped, reordered, or altered in transit even though the HEAD/TAIL markers themselves\n' >&2
-    printf 'survived.\n' >&2
+    printf 'prompt mismatch: the single marked user turn has both boundary markers, but its decoded\n' >&2
+    printf 'body differs from the generated prompt after trimming surrounding whitespace.\n' >&2
   else
     printf 'unexpected scan result: %s\n' "$SCAN_RESULT" >&2
   fi

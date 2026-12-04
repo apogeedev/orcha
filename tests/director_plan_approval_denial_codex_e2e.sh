@@ -30,19 +30,27 @@
 #      AND the tmux pane footer still shows the codex plan-mode fragment
 #      (codexPlanModeFragment, internal/directorsess/runtime.go) — AND no
 #      plan_approval audit event exists in the session's message timeline.
-#   6. Send a revised prompt (plan_mode:true) asking for a bdd card titled
-#      CARD_LABEL_2 via POST /api/director/sessions/{id}/messages, the same
-#      route the dashboard composer uses for a plan-mode follow-up.
-#   7. Poll until windowStatus="attention" again and capture the second
-#      proposed plan. Assert its id AND text differ from the first plan's —
-#      a non-vacuous check (design note: asserting only that "a second plan
-#      appears" is weak if the first plan is still on screen).
+#   6. Send a revised multiline prompt (plan_mode:true) asking for a bdd card
+#      titled CARD_LABEL_2 via POST /api/director/sessions/{id}/messages, the
+#      same route the dashboard composer uses for a plan-mode follow-up. The
+#      script sends no keys from the refusal onward: delivery must not depend
+#      on a manual Enter (bdd orcha-emtawk).
+#   7. Wait for a second proposed plan and windowStatus="attention". Assert
+#      its id AND text differ from the first plan's and that it names
+#      CARD_LABEL_2. Then assert the session's rollout holds exactly one user
+#      turn carrying the revised prompt, verbatim, in its own Plan-mode task
+#      (tests/lib/codex_revised_turn.py).
 #   8. Assert, again, that no plan_approval audit event was ever recorded
 #      across the whole sequence, and that planMode is still true.
 #   9. Tear down: kill daemon, tmux sessions, remove temp state.
 #
 # No approval ever happens in this script, so no bdd card is ever created by
 # the Director — nothing to snapshot/diff there.
+#
+# Codex startup notice: when a newer CLI release exists, codex opens an
+# "Update available" chooser before its composer, and session creation times
+# out on it. While the session is being created, this script skips that chooser
+# with Escape (never Enter, whose default choice runs the upgrade).
 #
 # On failure, prints a pane capture and the tail of the relevant rollout
 # JSONL (there is no "reminder" to diagnose here — see WHY above).
@@ -87,6 +95,47 @@ ATTENTION_TIMEOUT=${ATTENTION_TIMEOUT:-180}
 PLAN_TIMEOUT=${PLAN_TIMEOUT:-30}
 
 smoke_init plandenycodex
+
+# Codex records the physical cwd in its rollout, while /tmp is a symlink on
+# macOS. Use the physical path everywhere so rollout discovery matches.
+mkdir -p "$PROJECT_DIR"
+PROJECT_DIR=$(pa_resolved_dir "$PROJECT_DIR")
+CONFIG_PATH="${PROJECT_DIR}/.orcha/config.yaml"
+
+NOTICE_WATCHER_PID=""
+
+stop_notice_watcher() {
+  [[ -n "$NOTICE_WATCHER_PID" ]] || return 0
+  kill "$NOTICE_WATCHER_PID" 2>/dev/null || true
+  wait "$NOTICE_WATCHER_PID" 2>/dev/null || true
+  NOTICE_WATCHER_PID=""
+}
+
+# skip_codex_update_notice — poll director windows until one shows codex's
+# update chooser, press Escape ("esc skip") once, and exit. Escape skips for
+# this launch only and leaves the user's codex settings alone. Gives up after
+# 30s, longer than the session-create request can take.
+skip_codex_update_notice() {
+  local win pane deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
+    for win in $(tmux list-windows -t "$TARGET_SESSION" -F '#{window_id}:#{window_name}' 2>/dev/null \
+        | awk -F: '$2 ~ /^director-/ {print $1}'); do
+      pane=$(tmux capture-pane -p -t "$win" 2>/dev/null) || continue
+      if [[ "$pane" == *"Update available"* && "$pane" == *"esc skip"* ]]; then
+        tmux send-keys -t "$win" Escape
+        note "skipped codex update notice in window $win"
+        return 0
+      fi
+    done
+    sleep 0.2
+  done
+}
+
+# Runs on every exit, including KEEP=1: a failed or interrupted session create
+# must not leave the watcher sending keys into a kept tmux session.
+smoke_cleanup_always() {
+  stop_notice_watcher
+}
 
 smoke_cleanup_extra() {
   if tmux has-session -t "$TARGET_SESSION" 2>/dev/null; then
@@ -133,7 +182,7 @@ smoke_orcha_init
 smoke_conventions_rune "Throwaway conventions for the director plan-approval denial/re-plan (codex) e2e test."
 pa_write_config codex
 
-RESOLVED_PROJECT_DIR=$(pa_resolved_dir "$PROJECT_DIR")
+RESOLVED_PROJECT_DIR=$PROJECT_DIR
 pa_codex_trust_dir "$RESOLVED_PROJECT_DIR"
 
 # ---------------------------------------------------------------------------
@@ -153,7 +202,10 @@ CARD_LABEL_1="e2e-plan-deny-codex-1-${TS}"
 PROMPT_1="This is an automated end-to-end test with no ambiguity in scope. Do not ask clarifying questions. Write a plan whose only step is to create exactly one bdd card with these exact fields: title \"${CARD_LABEL_1}\", type task, priority 4, label role:qa, description \"Created by the plan-approval denial e2e harness (bdd orcha-2pe76s), first proposal.\". Do not implement anything or run any state-changing commands — only produce the plan and present it for approval."
 
 BASELINE_0=$(pa_now_epoch)
+skip_codex_update_notice &
+NOTICE_WATCHER_PID=$!
 SESSION_ID=$(pa_create_plan_session "$CARD_LABEL_1" "$PROMPT_1" codex-director)
+stop_notice_watcher
 [[ -n "$SESSION_ID" ]] || fail "session id is empty"
 note "session: $SESSION_ID (label: $CARD_LABEL_1)"
 
@@ -226,40 +278,58 @@ note "no plan_approval audit event recorded (as expected for a refusal)"
 step "send a revised prompt (plan_mode: true) asking for a different plan"
 # ---------------------------------------------------------------------------
 CARD_LABEL_2="e2e-plan-deny-codex-2-${TS}"
-PROMPT_2="Scrap that plan. Instead, write a plan whose only step is to create exactly one bdd card with these exact fields: title \"${CARD_LABEL_2}\", type task, priority 3, label role:qa, description \"Created by the plan-approval denial e2e harness (bdd orcha-2pe76s), revised proposal after refusal.\". Do not implement anything or run any state-changing commands — only produce the plan and present it for approval."
+PROMPT_2="Scrap that plan. Instead, write a plan whose only step is to create exactly one bdd card with these exact fields:
+- title: \"${CARD_LABEL_2}\"
+- type: task
+- priority: 3
+- label: role:qa
+- description: \"Created by the plan-approval denial e2e harness (bdd orcha-2pe76s), revised proposal after refusal.\"
+
+Do not implement anything or run any state-changing commands — only produce the plan and present it for approval."
 
 BASELINE_2=$(pa_now_epoch)
 pa_send_followup_prompt "$SESSION_ID" "$PROMPT_2" true
 note "revised prompt sent"
 
 # ---------------------------------------------------------------------------
-step "wait for the second plan (windowStatus=attention, up to ${ATTENTION_TIMEOUT}s)"
+step "wait for the second plan (up to ${ATTENTION_TIMEOUT}s)"
 # ---------------------------------------------------------------------------
-if ! pa_wait_attention "$SESSION_ID" "$ATTENTION_TIMEOUT"; then
+PLAN_2_JSON=$(pa_codex_wait_plan "$PROJECT_DIR" "$BASELINE_2" "$ATTENTION_TIMEOUT") || {
+  tail -30 "$DAEMON_LOG" >&2
+  pa_diagnose_denial "$SESSION_ID" >&2
+  fail "no second codex Plan item found in the rollout JSONL within ${ATTENTION_TIMEOUT}s of the revised prompt"
+}
+note "second plan captured: $PLAN_2_JSON"
+
+if ! pa_wait_attention "$SESSION_ID" "$PLAN_TIMEOUT"; then
   tail -30 "$DAEMON_LOG" >&2
   pa_diagnose_denial "$SESSION_ID" >&2
   fail "session $SESSION_ID never reached windowStatus=attention for the second plan"
 fi
 note "session $SESSION_ID reached windowStatus=attention (second plan)"
 
-PLAN_2_JSON=$(pa_codex_wait_plan "$PROJECT_DIR" "$BASELINE_2" "$PLAN_TIMEOUT") || {
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_denial "$SESSION_ID" >&2
-  fail "no codex Plan item found in the rollout JSONL within ${PLAN_TIMEOUT}s of reaching attention (second plan)"
-}
-note "second plan captured: $PLAN_2_JSON"
+# ---------------------------------------------------------------------------
+step "assert the second plan is distinct from the first (non-vacuous re-plan)"
+# ---------------------------------------------------------------------------
+python3 - "$PLAN_1_JSON" "$PLAN_2_JSON" "$CARD_LABEL_2" <<'PYEOF' || fail "the second plan is not a distinct revised proposal (want a new id, new text, and the revised card title)"
+import json, sys
+p1, p2, label = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3]
+ok = p1.get("id") != p2.get("id") and p1.get("text") != p2.get("text") and label in p2.get("text", "")
+sys.exit(0 if ok else 1)
+PYEOF
+note "second plan has a new id and text, and names $CARD_LABEL_2"
 
 # ---------------------------------------------------------------------------
-step "assert the second plan differs from the first (non-vacuous re-plan)"
+step "assert exactly one revised user turn, in Plan mode, in the session rollout"
 # ---------------------------------------------------------------------------
-python3 - "$PLAN_1_JSON" "$PLAN_2_JSON" <<'PYEOF' || fail "the second plan is not distinguishable from the first (same id and text) — re-plan may be vacuous"
-import json, sys
-p1, p2 = json.loads(sys.argv[1]), json.loads(sys.argv[2])
-if p1.get("id") == p2.get("id") and p1.get("text") == p2.get("text"):
-    sys.exit(1)
-sys.exit(0)
-PYEOF
-note "second plan differs from the first (id and/or text changed)"
+# Checked after the second plan completes so a duplicate send has had time to
+# land. The isolated project must have exactly one rollout: this session's.
+python3 "${REPO_ROOT}/tests/lib/codex_revised_turn.py" \
+  "$(pa_codex_sessions_root)" "$PROJECT_DIR" "$PROMPT_2" "$CARD_LABEL_2" "$CARD_LABEL_1" || {
+  pa_diagnose_denial "$SESSION_ID" >&2
+  fail "revised prompt was not delivered as exactly one Plan-mode user turn"
+}
+note "rollout holds exactly one verbatim multiline revised turn, in Plan mode"
 
 # ---------------------------------------------------------------------------
 step "assert no plan_approval audit event was ever recorded across the whole sequence"

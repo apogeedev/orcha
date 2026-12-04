@@ -42,6 +42,7 @@ smoke_install_cleanup_trap
 step "preflight"
 # ---------------------------------------------------------------------------
 smoke_require bdd git tmux python3
+smoke_start_tmux
 smoke_build_orcha
 
 # ---------------------------------------------------------------------------

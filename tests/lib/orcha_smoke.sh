@@ -5,7 +5,7 @@
 # Every smoke script in tests/ and scripts/ sources this file. It encodes the
 # one hard rule the suite must never break: *validation always runs against an
 # isolated orcha instance created under /tmp, with its own bdd workspace, its
-# own git repo, and its own tmux session names*. Nothing here ever touches the
+# own git repo, and its own tmux server*. Nothing here ever touches the
 # live daemon, the real repo workspace, or the developer's `.bdd` database.
 #
 # 2.0 facts the helpers encode (see docs/WORKFLOW.md):
@@ -27,7 +27,7 @@
 #   ...
 #
 # Globals a sourcing script may set before calling smoke_init:
-#   KEEP=1        skip teardown (leave project dir, logs, tmux sessions)
+#   KEEP=1        skip teardown (leave project dir, logs, and tmux server)
 #   ORCHA_BIN     path to a pre-built orcha binary (default: built from source)
 #   BDD_CLI       tracker CLI to drive (default: bdd)
 
@@ -81,7 +81,8 @@ poll_until() {
 # smoke_init <slug> — allocate an isolated instance under /tmp.
 #
 # Sets: TS, PROJECT_NAME, BDD_NAME, PROJECT_DIR, LOG_DIR, DAEMON_LOG,
-#       DAEMON_SESSION, TARGET_SESSION, CONFIG_PATH, WORKTREE_ROOT.
+#       DAEMON_SESSION, TARGET_SESSION, CONFIG_PATH, WORKTREE_ROOT,
+#       SMOKE_TMUX_DIR, SMOKE_TMUX_SOCKET.
 #
 # PROJECT_NAME (and therefore the tmux session the daemon manages) carries the
 # slug and a timestamp, so a smoke run can never collide with the live daemon's
@@ -114,24 +115,50 @@ smoke_init() {
 
   mkdir -p "$LOG_DIR"
 
+  # Keep the socket path short for platforms with small UNIX socket limits.
+  # The daemon and the harness both invoke plain tmux, including from panes
+  # and child shells. Give all of them the same private default socket.
+  SMOKE_TMUX_DIR=$(mktemp -d /tmp/orcha-tmux.XXXXXX) \
+    || fail "could not allocate a private tmux socket directory"
+  SMOKE_TMUX_SOCKET="$SMOKE_TMUX_DIR/tmux-$(id -u)/default"
+  export TMUX_TMPDIR="$SMOKE_TMUX_DIR"
+  unset TMUX TMUX_PANE
+  DAEMON_PID=""
+
   # Identify smoke-run mutations in the throwaway workspace's audit trail.
   export BDD_ACTOR="${BDD_ACTOR:-orcha-smoke}"
 
-  note "isolated instance: project=$PROJECT_DIR tmux=$TARGET_SESSION logs=$LOG_DIR"
+  note "isolated instance: project=$PROJECT_DIR tmux=$TARGET_SESSION socket_dir=$SMOKE_TMUX_DIR logs=$LOG_DIR"
+}
+
+# Start with an empty config. A fixture session keeps the server alive during
+# daemon restarts and lets tmux distinguish a missing target from no sessions.
+smoke_start_tmux() {
+  mkdir -m 700 -p "${SMOKE_TMUX_SOCKET%/*}" \
+    || fail "could not create the tmux socket directory for $SMOKE_TMUX_SOCKET"
+  tmux -S "$SMOKE_TMUX_SOCKET" -f /dev/null \
+    new-session -d -s smoke-server -c /tmp 'exec tail -f /dev/null' \
+    || fail "could not start the private tmux server in $SMOKE_TMUX_DIR"
 }
 
 # smoke_cleanup — EXIT trap body. Preserves the caller's exit code.
 #
-# A script with extra teardown should define smoke_cleanup_extra().
+# A script with extra teardown should define smoke_cleanup_extra(). Teardown
+# that must run even with KEEP=1 (e.g. stopping background helpers) goes in
+# smoke_cleanup_always().
 smoke_cleanup() {
   local ec=$?
+  if declare -F smoke_cleanup_always >/dev/null 2>&1; then
+    smoke_cleanup_always || true
+  fi
   if [[ "${KEEP:-0}" == "1" ]]; then
-    note "KEEP=1: leaving $PROJECT_DIR, $LOG_DIR, and tmux sessions in place"
+    note "KEEP=1: leaving $PROJECT_DIR, $LOG_DIR, and the private tmux server in place"
+    note "  inspect tmux with: tmux -S $SMOKE_TMUX_SOCKET list-sessions"
     note "  daemon log: $DAEMON_LOG"
     exit "$ec"
   fi
 
-  note "cleanup: stopping daemon, killing tmux sessions, removing temp state"
+  note "cleanup: stopping daemon and private tmux server, removing temp state"
   if declare -F smoke_cleanup_extra >/dev/null 2>&1; then
     smoke_cleanup_extra || true
   fi
@@ -139,8 +166,8 @@ smoke_cleanup() {
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
-  tmux kill-session -t "${DAEMON_SESSION:-}" 2>/dev/null || true
-  tmux kill-session -t "${TARGET_SESSION:-}" 2>/dev/null || true
+  tmux -S "$SMOKE_TMUX_SOCKET" kill-server 2>/dev/null || true
+  rm -rf "$SMOKE_TMUX_DIR" 2>/dev/null || true
   # Worktrees live outside PROJECT_DIR; remove them explicitly.
   rm -rf "${WORKTREE_ROOT:-/nonexistent}" 2>/dev/null || true
   rm -rf "${PROJECT_DIR:-/nonexistent}" "${LOG_DIR:-/nonexistent}" 2>/dev/null || true
@@ -336,6 +363,7 @@ YAML
 smoke_start_daemon() {
   local extra_args=""
   (( $# > 0 )) && extra_args=" $*"
+  smoke_start_tmux
   smoke_commit "smoke: pre-daemon state"
   tmux new-session -d -s "$DAEMON_SESSION" -n driver \
     "cd '$PROJECT_DIR' && '$ORCHA_BIN' daemon --web-addr 127.0.0.1:0${extra_args} >'$DAEMON_LOG' 2>&1"
@@ -365,6 +393,19 @@ smoke_wait_window() {
   local id=$1 timeout=${2:-45}
   wait_for "$timeout" 1000 "a dispatch window for $id in $TARGET_SESSION" \
     bash -c "tmux list-windows -t '$TARGET_SESSION' -F '#{window_name}' | grep -qE '(^|[[:space:]])${id}([[:space:]]|\$)'"
+}
+
+# smoke_assert_worker_cwd <card-id> <requested-directory> — verify the actual
+# pane cwd before waiting for artifacts named or indexed by that directory.
+smoke_assert_worker_cwd() {
+  local id=$1 expected=$2 actual
+  [[ -d "$expected" ]] || fail "requested worker cwd for $id does not exist: '$expected' (see $DAEMON_LOG)"
+  actual=$(tmux list-windows -t "=$TARGET_SESSION" -F '#{window_name}	#{pane_current_path}' \
+    | awk -F '\t' -v id="$id" '{ split($1, name, " "); if (name[2] == id) print $2 }') \
+    || fail "could not inspect the worker cwd for $id in $TARGET_SESSION (socket directory $SMOKE_TMUX_DIR)"
+  # Compare directory identity so /tmp and /private/tmp are equivalent on macOS.
+  [[ "$actual" == /* && "$actual" -ef "$expected" ]] \
+    || fail "worker cwd for $id in $TARGET_SESSION: expected '$expected', got '${actual:-<unavailable>}'. Rerun with KEEP=1 to inspect tmux (socket directory $SMOKE_TMUX_DIR) and $DAEMON_LOG."
 }
 
 # smoke_wait_no_window <window-name> [timeout-sec] — wait for a window to go.
@@ -545,12 +586,8 @@ smoke_workspace_file() {
 # Sets: FAKE_OPENCODE_DIR, FAKE_OPENCODE_DB, FAKE_OPENCODE_STATE_DIR.
 #
 # Unlike smoke_write_fake_claude, this fake is a compiled binary rather than a
-# shell script, because OpenCode's readiness contract inspects the process
-# itself: agentruntime.IsLive requires tmux's #{pane_current_command} to be
-# `opencode` (or `opencode-*`), and tmux reports a script's interpreter, so a
-# `#!/usr/bin/env bash` fake is rejected as "bootstrap failed before ready".
-# Copying a system binary under an opencode-* name does not work either — macOS
-# kills a copy of a signed system binary on exec. See tests/fakeopencode.
+# shell script: it stands in for both OpenCode's HTTP server and its TUI, and
+# writes its SQLite database. See tests/fakeopencode.
 #
 # The database lives inside the throwaway instance, reached through the
 # supported ORCHA_OPENCODE_DB_PATH override, so the real
@@ -608,7 +645,8 @@ YAML
 }
 
 # smoke_opencode_state_file <worktree-path> <suffix> — echo the path the fake
-# opencode archives per launch directory (argv.json, answers.txt).
+# opencode records per launch directory (invocations.jsonl, sessions.jsonl,
+# prompts.jsonl, answers.txt).
 smoke_opencode_state_file() {
   printf '%s/%s.%s\n' "$FAKE_OPENCODE_STATE_DIR" "$(basename "$1")" "$2"
 }

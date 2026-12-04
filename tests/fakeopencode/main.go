@@ -2,51 +2,48 @@
 // by the smoke suite as a binary literally named `opencode` and placed ahead
 // of any real install on the agent's PATH.
 //
-// Why a compiled binary rather than a shell script (the smoke_write_fake_claude
-// pattern): OpenCode readiness requires agentruntime.IsLive to hold, and for
-// this runtime that means tmux's #{pane_current_command} must be `opencode` or
-// `opencode-*`. tmux reports the interpreter of a script (`bash`), and
-// waitUntilReady treats a live pane whose foreground command does not match as
-// "bootstrap failed before ready". Copying a system binary to an `opencode-*`
-// name is not an option either — macOS SIGKILLs a copy of a signed system
-// binary. A real binary built from this package is the only shape that
-// satisfies the launch contract on both platforms.
+// A compiled binary rather than a shell script, because it has to serve HTTP and
+// write SQLite. Orcha runs it underneath its `_opencode-worker` pane command, as
+// the real CLI is run.
 //
-// What it reproduces from OpenCode 1.18.23:
+// What it reproduces of the persistent worker contract
+// (internal/agentruntime/opencode_worker.go, written against OpenCode 1.19.6):
 //
-//   - the launch argv agentruntime.LaunchArgs emits:
-//     `opencode run --interactive --auto [--model M] [--variant V] --title T -- <kickoff>`,
-//     validated strictly so launch-contract drift fails the smoke instead of
-//     silently degrading;
+//   - `opencode serve --hostname 127.0.0.1 --port 0 --no-mdns`: the bootstrap
+//     server that announces its address and accepts an authenticated
+//     POST /session, creating a session titled with the correlation ID;
+//   - `opencode --hostname 127.0.0.1 --port P --no-mdns --auto --session ID
+//     [--model M]`: the persistent TUI, which paints the auto-mode composer and
+//     then accepts an authenticated POST /session/ID/prompt_async. A prompt
+//     sent before the composer is painted is refused;
 //   - `opencode db path`, the probe conversation.ResolveOpencodeDBPath falls
 //     back to when ORCHA_OPENCODE_DB_PATH is not set;
-//   - the SQLite schema internal/conversation/opencode_sqlite.go reads: a
-//     session titled with the correlation ID, plus message/part rows;
-//   - the TUI permission dialog internal/tuipending.DetectOpencode parses, with
+//   - the SQLite schema internal/conversation/opencode_sqlite.go reads: the
+//     session plus message/part rows;
+//   - a TUI permission dialog internal/tuipending.DetectOpencode parses, with
 //     working arrow-key navigation and Enter confirmation.
+//
+// Both argv shapes and both API requests are validated strictly, so contract
+// drift fails the smoke instead of silently degrading.
 //
 // Behaviour is selected with ORCHA_FAKE_OPENCODE_MODE:
 //
-//	ready       write the kickoff user turn to the database, paint the pane,
-//	            then idle. The runtime becomes ready and stays alive.
+//	ready       on prompt_async, write the user turn to the database, paint
+//	            it, then idle. The runtime becomes ready and stays alive.
 //	permission  as ready, then present three sequential permission dialogs and
 //	            record which option each one was answered with.
-//	pane-only   paint the kickoff into the pane but write NO database user
+//	pane-only   paint the prompt into the pane but write NO database user
 //	            turn. This is the regression shape the smoke's negative check
 //	            asserts on: pane-visible delivery alone must never be accepted
 //	            as readiness.
-//	premature-stop  on the first invocation (no --session on argv, i.e. a
-//	            fresh --title launch): write the kickoff user turn, then a
-//	            step-finish part with reason "stop", pause briefly (standing in
-//	            for a real working turn — long enough for the window to be
-//	            discoverable and the kickoff verifiable), then exit 0 without
-//	            idling — the tmux window disappears with the card untouched,
-//	            exactly the shape orcha's continuation logic must recover
-//	            from. On a later invocation launched with --session <id> (the
-//	            continuation orcha is expected to issue), append to that same
-//	            session instead of creating a new one, then behave like
-//	            `ready`: write the kickoff as a user turn, optionally the
-//	            marker assistant turn, and idle.
+//	premature-stop  for the first prompt of a session: write the user turn,
+//	            then a step-finish part with reason "stop", pause briefly
+//	            (standing in for a real working turn — long enough for the
+//	            window to be discoverable and the kickoff verifiable), then
+//	            exit 0 without idling — the tmux window disappears with the card
+//	            untouched, exactly the shape orcha's continuation logic must
+//	            recover from. For a later prompt to the same session (the
+//	            continuation orcha is expected to issue), behave like `ready`.
 //
 // All database state goes to ORCHA_OPENCODE_DB_PATH, which the smoke points at
 // a file inside its throwaway instance — the real ~/.local/share/opencode path
@@ -60,10 +57,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -71,7 +72,7 @@ import (
 
 // version is the OpenCode release whose launch argv and TUI fixtures this fake
 // reproduces. Recorded in the session row the way opencode records its own.
-const version = "1.18.23"
+const version = "1.19.6"
 
 // permissionOptions is the dialog fixture, in the order OpenCode paints it.
 // The labels must stay byte-identical to what tuipending.DetectOpencode
@@ -89,10 +90,14 @@ const permissionDialogCount = 3
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		// waitUntilReady's opencodeStartupFailure scans for an "error:" prefix,
-		// so a contract violation surfaces as a fast bootstrap failure rather
-		// than a ready-timeout.
-		fmt.Printf("error: %v\r\n", err)
+		// In the TUI, waitUntilReady's opencodeStartupFailure scans the pane for
+		// an "error:" prefix. The bootstrap server's stderr is quoted by the
+		// worker in its own error.
+		out := os.Stdout
+		if len(os.Args) > 1 && os.Args[1] == "serve" {
+			out = os.Stderr
+		}
+		fmt.Fprintf(out, "error: %v\r\n", err)
 		os.Exit(2)
 	}
 }
@@ -102,19 +107,179 @@ func run(argv []string) error {
 		fmt.Println(dbPath())
 		return nil
 	}
+	if err := appendRecord("invocations.jsonl", map[string]any{"pid": os.Getpid(), "argv": argv}); err != nil {
+		return err
+	}
+	if os.Getenv("OPENCODE_SERVER_USERNAME") == "" || os.Getenv("OPENCODE_SERVER_PASSWORD") == "" {
+		return errors.New("fake opencode: server credentials are not set")
+	}
+	if len(argv) > 0 && argv[0] == "serve" {
+		return serve(argv)
+	}
+	return tui(argv)
+}
 
-	args, err := parseRunArgs(argv)
+// serve is the bootstrap server the worker starts to create a new session.
+func serve(argv []string) error {
+	want := []string{"serve", "--hostname", "127.0.0.1", "--port", "0", "--no-mdns"}
+	if !slices.Equal(argv, want) {
+		return fmt.Errorf("fake opencode: serve argv %q, want %q", argv, want)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	if err := recordArgv(argv); err != nil {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /session", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Title string `json:"title"`
+		}
+		if !acceptRequest(w, r, &body) {
+			return
+		}
+		if strings.TrimSpace(body.Title) == "" {
+			http.Error(w, "title (the correlation ID) must not be empty", http.StatusBadRequest)
+			return
+		}
+		id, err := createSession(body.Title)
+		if err == nil {
+			err = appendRecord("sessions.jsonl", map[string]any{"id": id, "title": body.Title})
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
+	})
+	fmt.Printf("opencode server listening on http://%s\n", listener.Addr())
+	return http.Serve(listener, mux)
+}
+
+// acceptRequest enforces what every API call from the worker must carry (Basic
+// Auth with the generated password, the worktree as `directory`, a JSON body
+// with no unknown fields) and decodes the body. It writes the error response
+// itself when it returns false.
+func acceptRequest(w http.ResponseWriter, r *http.Request, body any) bool {
+	user, password, ok := r.BasicAuth()
+	if !ok || user != os.Getenv("OPENCODE_SERVER_USERNAME") || password != os.Getenv("OPENCODE_SERVER_PASSWORD") {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	cwd, err := os.Getwd()
+	if err != nil || r.URL.Query().Get("directory") != cwd {
+		http.Error(w, "directory does not match the launch directory", http.StatusBadRequest)
+		return false
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if r.Header.Get("Content-Type") != "application/json" || decoder.Decode(body) != nil {
+		http.Error(w, "invalid JSON request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// tuiArgs is the parsed form of the TUI argv.
+type tuiArgs struct {
+	port      string
+	sessionID string
+	model     string
+}
+
+// parseTUIArgs enforces the exact argv the worker emits, positionally rather
+// than with a permissive flag parser.
+func parseTUIArgs(argv []string) (tuiArgs, error) {
+	var args tuiArgs
+	bad := fmt.Errorf("fake opencode: unexpected TUI argv %q", argv)
+	if len(argv) != 8 && len(argv) != 10 {
+		return args, bad
+	}
+	args.port, args.sessionID = argv[3], argv[7]
+	want := []string{"--hostname", "127.0.0.1", "--port", args.port, "--no-mdns", "--auto", "--session", args.sessionID}
+	if len(argv) == 10 {
+		args.model = argv[9]
+		want = append(want, "--model", args.model)
+	}
+	if !slices.Equal(argv, want) || args.sessionID == "" || args.port == "" || args.port == "0" {
+		return args, bad
+	}
+	return args, nil
+}
+
+type promptRequest struct {
+	Model *struct {
+		ProviderID string `json:"providerID"`
+		ModelID    string `json:"modelID"`
+	} `json:"model,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	Parts   []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"parts"`
+}
+
+// tui is the persistent terminal UI: it paints the composer, waits for the
+// kickoff on prompt_async and then behaves according to the mode.
+func tui(argv []string) error {
+	args, err := parseTUIArgs(argv)
+	if err != nil {
 		return err
 	}
-
 	mode := os.Getenv("ORCHA_FAKE_OPENCODE_MODE")
 	if mode == "" {
 		mode = "ready"
 	}
+	switch mode {
+	case "ready", "permission", "pane-only", "premature-stop":
+	default:
+		return fmt.Errorf("fake opencode: unknown ORCHA_FAKE_OPENCODE_MODE %q", mode)
+	}
+
+	db, err := openDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var priorTurns int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM message WHERE session_id = s.id)
+		FROM session s WHERE s.id = ?`, args.sessionID).Scan(&priorTurns); err != nil {
+		return fmt.Errorf("fake opencode: open session %q: %w", args.sessionID, err)
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:"+args.port)
+	if err != nil {
+		return err
+	}
+	var composer atomic.Bool
+	prompts := make(chan string, 1)
+	var accepted atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /session/{id}/prompt_async", func(w http.ResponseWriter, r *http.Request) {
+		var body promptRequest
+		if !acceptRequest(w, r, &body) {
+			return
+		}
+		switch {
+		case r.PathValue("id") != args.sessionID:
+			http.Error(w, "unknown session", http.StatusNotFound)
+		case !composer.Load():
+			http.Error(w, "prompt sent before the composer was ready", http.StatusConflict)
+		case len(body.Parts) != 1 || body.Parts[0].Type != "text" || strings.TrimSpace(body.Parts[0].Text) == "":
+			http.Error(w, "want exactly one non-empty text part", http.StatusBadRequest)
+		case !accepted.CompareAndSwap(false, true):
+			http.Error(w, "kickoff submitted twice", http.StatusConflict)
+		default:
+			if err := appendRecord("prompts.jsonl", map[string]any{"session": args.sessionID, "body": body}); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			prompts <- body.Parts[0].Text
+		}
+	})
+	served := make(chan error, 1)
+	go func() { served <- http.Serve(listener, mux) }()
 
 	// Suppress echo for the whole session: the daemon nudges idle panes, and an
 	// echoed nudge would register as pane activity and defeat stuck detection.
@@ -122,62 +287,48 @@ func run(argv []string) error {
 	// for a newline, which the permission dialog needs.
 	sttyRaw()
 
-	label := args.title
-	if label == "" {
-		label = args.sessionID
-	}
 	fmt.Printf("OpenCode %s\r\n", version)
-	fmt.Printf("model %s  session %s\r\n", args.model, label)
-	fmt.Print("\r\n")
-	// The kickoff is painted verbatim so a caller can assert what reached the
+	fmt.Printf("model %s  session %s\r\n\r\n", args.model, args.sessionID)
+	// The server listens before the composer is drawn, as the real TUI does, so
+	// a worker that stops waiting for the composer is refused above. The flag is
+	// set first: the worker may read the footer the instant it is painted.
+	time.Sleep(500 * time.Millisecond)
+	composer.Store(true)
+	fmt.Print("Build auto · fake-model\r\n\r\n")
+
+	var prompt string
+	select {
+	case prompt = <-prompts:
+	case err := <-served:
+		return err
+	}
+	// The prompt is painted verbatim so a caller can assert what reached the
 	// pane independently of what reached the database — the two must not be
 	// confused for one another, which is the whole point of the negative check.
-	for _, line := range strings.Split(args.kickoff, "\n") {
+	for _, line := range strings.Split(prompt, "\n") {
 		fmt.Printf("%s\r\n", line)
 	}
 	fmt.Print("\r\n")
 
-	switch mode {
-	case "pane-only":
-		// Deliberately no database write: the kickoff exists only as pane text.
+	if mode == "pane-only" {
+		// Deliberately no database write: the prompt exists only as pane text.
 		fmt.Print("(fake opencode: pane-only mode, no database turn recorded)\r\n")
 		idle()
-		return nil
-	case "ready", "permission", "premature-stop":
-	default:
-		return fmt.Errorf("fake opencode: unknown ORCHA_FAKE_OPENCODE_MODE %q", mode)
 	}
-
-	db, sessionID, err := openOrResumeSession(args)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	if err := appendTurn(db, sessionID, "user", args.kickoff); err != nil {
+	if err := appendTurn(db, args.sessionID, "user", prompt); err != nil {
 		return err
 	}
 
-	if mode == "premature-stop" && args.sessionID == "" {
-		// The first invocation of this scenario: a normal completion that
-		// describes a next action without ever issuing its tool call. Record
-		// the step-finish part orcha's continuation logic keys on, then exit
-		// rather than idling — no marker, no permission dialog, no further
-		// pane output. The tmux window disappears with the card still
-		// incomplete.
-		if err := appendStepFinish(db, sessionID, "stop"); err != nil {
+	if mode == "premature-stop" && priorTurns == 0 {
+		// A normal completion that describes a next action without ever issuing
+		// its tool call. Record the step-finish part orcha's continuation logic
+		// keys on, then exit rather than idling.
+		if err := appendStepFinish(db, args.sessionID, "stop"); err != nil {
 			return err
 		}
 		fmt.Print("(fake opencode: premature-stop mode, ending turn before the card is complete)\r\n")
-		// A brief pause before exiting, not an immediate return: in the real
-		// premature-stop shape the process is alive (and its window
-		// discoverable, its kickoff turn verifiable) for a real working turn
-		// before it stops. Exiting with zero delay races the dispatcher's own
-		// bootstrap — the tmux window can disappear before the daemon has
-		// even looked it up, which fails bootstrap as "window not found"
-		// rather than exercising the reconciliation path this scenario
-		// exists to cover. This sleep only stands in for that turn's
-		// duration; it is not a timing dependency the assertions rely on.
+		// Stands in for the turn's duration: exiting at once would race the
+		// dispatcher's own bootstrap, which is not the path under test.
 		time.Sleep(3 * time.Second)
 		return nil
 	}
@@ -185,121 +336,17 @@ func run(argv []string) error {
 	if marker := os.Getenv("ORCHA_FAKE_OPENCODE_MARKER"); marker != "" {
 		// Gives the conversation ingester an assistant part to drain, so a
 		// caller can assert the transcript reached the history database.
-		if err := appendTurn(db, sessionID, "assistant", marker); err != nil {
+		if err := appendTurn(db, args.sessionID, "assistant", marker); err != nil {
 			return err
 		}
 	}
-
 	if mode == "permission" {
-		if err := presentPermissionDialogs(db, sessionID); err != nil {
+		if err := presentPermissionDialogs(db, args.sessionID); err != nil {
 			return err
 		}
 	}
-
 	idle()
 	return nil
-}
-
-// runArgs is the parsed form of the launch argv.
-type runArgs struct {
-	model     string
-	variant   string
-	title     string
-	sessionID string
-	kickoff   string
-}
-
-// parseRunArgs enforces the exact argv shape agentruntime.LaunchArgs emits for
-// OpenCode, positionally rather than with a permissive flag parser. Anything
-// else — a reordered flag, a missing separator, an unknown flag, a second
-// positional — is a launch-contract change that must fail loudly here rather
-// than be silently absorbed.
-func parseRunArgs(argv []string) (runArgs, error) {
-	var args runArgs
-	if len(argv) < 1 || argv[0] != "run" {
-		return args, fmt.Errorf("fake opencode: expected `run` as the first argument, got %q", strings.Join(argv, " "))
-	}
-	rest := argv[1:]
-
-	// expect consumes one literal token; value consumes the flag plus its
-	// argument. Both fail rather than skip, which is what makes a reordered or
-	// renamed flag a hard error.
-	expect := func(token string) error {
-		if len(rest) == 0 || rest[0] != token {
-			return fmt.Errorf("fake opencode: expected %s, got %q", token, strings.Join(rest, " "))
-		}
-		rest = rest[1:]
-		return nil
-	}
-	value := func(flag string) (string, error) {
-		if err := expect(flag); err != nil {
-			return "", err
-		}
-		if len(rest) == 0 {
-			return "", fmt.Errorf("fake opencode: %s is missing its value", flag)
-		}
-		v := rest[0]
-		rest = rest[1:]
-		return v, nil
-	}
-
-	// --session is emitted instead of --title when this run continues an
-	// existing session (agentruntime.LaunchOptions.OpencodeSessionID); the two
-	// are mutually exclusive, matching the real launch contract.
-	if len(rest) > 0 && rest[0] == "--session" {
-		v, err := value("--session")
-		if err != nil {
-			return args, err
-		}
-		if strings.TrimSpace(v) == "" {
-			return args, errors.New("fake opencode: --session must not be empty")
-		}
-		args.sessionID = v
-	}
-	if err := expect("--interactive"); err != nil {
-		return args, err
-	}
-	if err := expect("--auto"); err != nil {
-		return args, err
-	}
-	// --model and --variant are emitted only when the agent config sets them,
-	// so both are optional — but only in this position and this order.
-	if len(rest) > 0 && rest[0] == "--model" {
-		v, err := value("--model")
-		if err != nil {
-			return args, err
-		}
-		args.model = v
-	}
-	if len(rest) > 0 && rest[0] == "--variant" {
-		v, err := value("--variant")
-		if err != nil {
-			return args, err
-		}
-		args.variant = v
-	}
-	if args.sessionID == "" {
-		title, err := value("--title")
-		if err != nil {
-			return args, err
-		}
-		if strings.TrimSpace(title) == "" {
-			return args, errors.New("fake opencode: --title (the correlation ID) must not be empty")
-		}
-		args.title = title
-	}
-
-	if err := expect("--"); err != nil {
-		return args, err
-	}
-	if len(rest) != 1 {
-		return args, fmt.Errorf("fake opencode: expected exactly one kickoff argument after --, got %d", len(rest))
-	}
-	args.kickoff = rest[0]
-	if strings.TrimSpace(args.kickoff) == "" {
-		return args, errors.New("fake opencode: the kickoff prompt must not be empty")
-	}
-	return args, nil
 }
 
 // stateFile returns a path inside ORCHA_FAKE_OPENCODE_STATE_DIR namespaced by
@@ -317,22 +364,28 @@ func stateFile(suffix string) string {
 	return filepath.Join(dir, filepath.Base(cwd)+"."+suffix)
 }
 
-// recordArgv archives the accepted launch argv so a caller can assert the exact
-// flags orcha passed, which tmux pane capture would wrap and truncate.
-func recordArgv(argv []string) error {
-	path := stateFile("argv.json")
+// appendRecord appends one JSON line to a state file, so a caller can assert the
+// exact argv and API payloads orcha sent, across every process of a launch and
+// its continuations.
+func appendRecord(suffix string, record any) error {
+	path := stateFile(suffix)
 	if path == "" {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("fake opencode: create state dir: %w", err)
 	}
-	blob, err := json.Marshal(argv)
+	blob, err := json.Marshal(record)
 	if err != nil {
-		return fmt.Errorf("fake opencode: encode argv: %w", err)
+		return fmt.Errorf("fake opencode: encode record: %w", err)
 	}
-	if err := os.WriteFile(path, append(blob, '\n'), 0o644); err != nil {
-		return fmt.Errorf("fake opencode: record argv: %w", err)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return fmt.Errorf("fake opencode: open record: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(blob, '\n')); err != nil {
+		return fmt.Errorf("fake opencode: write record: %w", err)
 	}
 	return nil
 }
@@ -349,74 +402,51 @@ func dbPath() string {
 	return filepath.Join(os.Getenv("HOME"), ".local", "share", "opencode", "opencode.db")
 }
 
-// openSession creates the database if needed and inserts the session row the
-// capture sentinel binds to: title is the correlation ID, directory is the
-// launch cwd, and time_created is sampled now — after the daemon's pre-spawn
-// baseline, which discovery requires.
-func openSession(args runArgs) (*sql.DB, string, error) {
+// openDB opens the database, creating it and its schema if needed.
+func openDB() (*sql.DB, error) {
 	path := dbPath()
-	if path == "" {
-		return nil, "", errors.New("fake opencode: no database path (set ORCHA_OPENCODE_DB_PATH)")
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, "", fmt.Errorf("fake opencode: create database dir: %w", err)
+		return nil, fmt.Errorf("fake opencode: create database dir: %w", err)
 	}
 	// busy_timeout absorbs the overlap with the daemon's read-only readers and
 	// with a second fake writing to the same shared database.
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
-		return nil, "", fmt.Errorf("fake opencode: open database %q: %w", path, err)
+		return nil, fmt.Errorf("fake opencode: open database %q: %w", path, err)
 	}
 	if err := createSchema(db); err != nil {
 		db.Close()
-		return nil, "", err
+		return nil, err
 	}
+	return db, nil
+}
 
+// createSession inserts the session row the capture sentinel binds to: title is
+// the correlation ID, directory is the launch cwd, and time_created is sampled
+// now — after the daemon's pre-spawn baseline, which discovery requires.
+func createSession(title string) (string, error) {
+	db, err := openDB()
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
 	cwd, err := os.Getwd()
 	if err != nil {
-		db.Close()
-		return nil, "", fmt.Errorf("fake opencode: getwd: %w", err)
+		return "", fmt.Errorf("fake opencode: getwd: %w", err)
 	}
 	sessionID := "ses_" + randomHex()
 	now := time.Now().UnixMilli()
-	_, err = db.Exec(
+	if _, err := db.Exec(
 		`INSERT INTO session (id, project_id, slug, directory, title, version, agent, time_created, time_updated)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, "prj_smoke", "smoke", cwd, args.title, version, "build", now, now)
-	if err != nil {
-		db.Close()
-		return nil, "", fmt.Errorf("fake opencode: insert session: %w", err)
+		sessionID, "prj_smoke", "smoke", cwd, title, version, "build", now, now); err != nil {
+		return "", fmt.Errorf("fake opencode: insert session: %w", err)
 	}
-	return db, sessionID, nil
-}
-
-// openOrResumeSession opens the database for this invocation. When args
-// carries --session (a continuation launch), it reuses that exact session ID
-// rather than inserting a new session row — orcha's continuation reads the
-// same session's rowid cursor forward, and a second row with the same ID
-// would collide. Otherwise it creates a fresh session, exactly like a
-// first-time --title launch.
-func openOrResumeSession(args runArgs) (*sql.DB, string, error) {
-	if args.sessionID == "" {
-		return openSession(args)
-	}
-	path := dbPath()
-	if path == "" {
-		return nil, "", errors.New("fake opencode: no database path (set ORCHA_OPENCODE_DB_PATH)")
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, "", fmt.Errorf("fake opencode: open database %q: %w", path, err)
-	}
-	if err := createSchema(db); err != nil {
-		db.Close()
-		return nil, "", err
-	}
-	return db, args.sessionID, nil
+	return sessionID, nil
 }
 
 // createSchema creates the tables internal/conversation reads. It matches the
-// column set of OpenCode 1.18.23 rather than the minimum orcha queries need, so
+// column set of OpenCode (recorded from 1.18.23) rather than the minimum orcha queries need, so
 // a query that starts selecting another existing column keeps working here.
 func createSchema(db *sql.DB) error {
 	_, err := db.Exec(`

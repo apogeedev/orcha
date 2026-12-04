@@ -18,8 +18,9 @@ agents:
   - name: claude
     model: sonnet
     effort: medium
+  # Hy3 preview was retired; this agent name now routes to GLM 5.3 Flash (paid).
   - name: opencode-hy3
-    model: openrouter/tencent/hy3-preview
+    model: openrouter/z-ai/glm-5.3-flash
     permission_mode: yolo
     reviewer: codex
   - name: opencode-glm
