@@ -60,29 +60,47 @@ func detectOpencodeMini(pane string) *PendingPrompt {
 		}
 	}
 
+	return detectOpencodeMiniRejection(raw, rows, lines)
+}
+
+func detectOpencodeMiniRejection(raw []string, rows []int, lines []string) *PendingPrompt {
+	const maxInputRows = 3
 	last := len(lines) - 1
-	// The rejection footer can share a row with the last line of feedback.
-	if footer := opencodeRejectFooter.FindStringIndex(lines[last]); footer != nil {
-		for i := last - 1; i >= 0; i-- {
-			if lines[i] != opencodeRejectHeading || lines[i+1] != opencodeRejectPlaceholder {
-				continue
+	// The footer can follow the three-row textarea or share one of its rows.
+	// Bound the scan to a dialog that ends at the bottom of the visible content.
+	for i := last - 2; i >= max(0, last-maxInputRows-2); i-- {
+		if lines[i] != opencodeRejectHeading || lines[i+1] != opencodeRejectPlaceholder {
+			continue
+		}
+		first := i + 2
+		footerRow := last
+		footer := opencodeRejectFooter.FindStringIndex(lines[last])
+		// When three consecutive feedback rows share the layout with the
+		// footer, OpenCode aligns the hotkeys beside the middle row.
+		if last-first == 2 && rows[last] == rows[first]+2 {
+			if middle := opencodeRejectFooter.FindStringIndex(lines[first+1]); middle != nil && middle[0] > 0 {
+				footerRow, footer = first+1, middle
 			}
-			input := strings.TrimSpace(strings.Join(lines[i+2:last], "\n") + "\n" + lines[last][:footer[0]])
-			if input == opencodeRejectPlaceholder {
-				inputRow := min(i+2, last)
-				titlePrefix, _, _ := strings.Cut(raw[rows[i+1]], opencodeRejectPlaceholder)
-				inputPrefix, _, _ := strings.Cut(raw[rows[inputRow]], opencodeRejectPlaceholder)
-				if stripANSI(titlePrefix) == titlePrefix || titlePrefix == inputPrefix {
-					input = ""
-				}
+		}
+		if footer == nil || (last-first == maxInputRows && footer[0] != 0) {
+			return nil
+		}
+		inputRows := append([]string(nil), lines[first:]...)
+		inputRows[footerRow-first] = lines[footerRow][:footer[0]]
+		input := strings.TrimSpace(strings.Join(inputRows, "\n"))
+		if input == opencodeRejectPlaceholder {
+			titlePrefix, _, _ := strings.Cut(raw[rows[i+1]], opencodeRejectPlaceholder)
+			inputPrefix, _, _ := strings.Cut(raw[rows[first]], opencodeRejectPlaceholder)
+			if stripANSI(titlePrefix) == titlePrefix || titlePrefix == inputPrefix {
+				input = ""
 			}
-			context := opencodeToolContext(lines, i)
-			options := []PromptOption{{Key: "confirm-reject", Label: "Confirm rejection"}}
-			return &PendingPrompt{
-				ID:   PromptIDWithContext(opencodeRejectHeading, context, options),
-				Kind: KindOpencodeReject, Question: "Reject permission",
-				Context: context, Options: options, Input: input,
-			}
+		}
+		context := opencodeToolContext(lines, i)
+		options := []PromptOption{{Key: "confirm-reject", Label: "Confirm rejection"}}
+		return &PendingPrompt{
+			ID:   PromptIDWithContext(opencodeRejectHeading, context, options),
+			Kind: KindOpencodeReject, Question: "Reject permission",
+			Context: context, Options: options, Input: input,
 		}
 	}
 	return nil

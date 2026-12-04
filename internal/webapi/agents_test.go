@@ -1209,6 +1209,7 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 	const reason = "Use the fixture summary instead;"
 	const longReason = "The first rows are outside the viewport. " + reason
 	const wrapped = heading + "Use the fix\nture summary\ninstead;\nenter confirm  esc cancel"
+	const centered = heading + "Use the fix\nture summary     enter confirm  esc cancel\ninstead;"
 	menu := tuipending.DetectOpencode(once)
 	form := tuipending.DetectOpencode(feedback)
 	if menu == nil || form == nil {
@@ -1229,12 +1230,15 @@ func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
 		{"menu replaced", reason, []string{once, once, strings.ReplaceAll(reject, "example.txt", "other.txt")}, menu.ID, "reject", 409, []string{"Right", "Right"}, nil},
 		{"stale menu on feedback screen", reason, []string{feedback}, menu.ID, "reject", 409, nil, nil},
 		{"wait for feedback", reason, []string{feedback, feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{reason}},
+		{"wait for feedback with centered hotkeys", reason, []string{feedback, feedback, feedback, centered}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{reason}},
 		{"retry wrapped feedback", reason, []string{wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, nil},
 		{"different feedback already typed", reason, []string{strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, nil},
 		{"literal not rendered as requested", reason, []string{feedback, feedback, strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, []string{reason}},
 		{"feedback dismissed before confirm", reason, []string{feedback, feedback, once}, form.ID, "confirm-reject", 409, nil, []string{reason}},
+		{"new content below centered hotkeys", reason, []string{feedback, feedback, centered + "\n\n  BUILD   ctrl+p cmd"}, form.ID, "confirm-reject", 409, nil, []string{reason}},
 		{"wait for clipped feedback", longReason, []string{feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{longReason}},
 		{"retry clipped feedback", longReason, []string{wrapped, wrapped, wrapped, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Home", "C-k", "Enter"}, []string{longReason}},
+		{"retry clipped feedback with centered hotkeys", longReason, []string{centered, centered, centered, feedback, centered}, form.ID, "confirm-reject", 204, []string{"Home", "C-k", "Enter"}, []string{longReason}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sender := &fakeAgentPromptSender{paneSequence: tc.panes}

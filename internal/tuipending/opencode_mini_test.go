@@ -120,9 +120,25 @@ func TestDetectOpencodeMiniAlways(t *testing.T) {
 func TestDetectOpencodeMiniWrappedRejection(t *testing.T) {
 	const heading = "→ Read example.txt\n\n△ Reject permission\n\nTell OpenCode what to do differently\n\n"
 	const input = "Keep this file unread\nuse the fixture summary\nand answer directly;"
+	initial := DetectOpencode(heading + "Tell OpenCode what to do differently     enter confirm  esc cancel")
+	if initial == nil {
+		t.Fatal("initial rejection prompt missing")
+	}
 	for _, footer := range []string{"\n  enter confirm  esc cancel", "     enter confirm  esc cancel"} {
-		if got := DetectOpencode(heading + input + footer); got == nil || got.Kind != KindOpencodeReject || got.Input != input {
+		if got := DetectOpencode(heading + input + footer); got == nil || got.ID != initial.ID || got.Input != input {
 			t.Errorf("wrapped rejection with footer %q: %+v", footer, got)
+		}
+	}
+	centered := heading + strings.Replace(input, "summary\n", "summary     enter confirm  esc cancel\n", 1)
+	if got := DetectOpencode(centered); got == nil || got.ID != initial.ID || got.Input != input {
+		t.Errorf("centered rejection footer: %+v", got)
+	}
+	for _, stale := range []string{
+		centered + "\n  BUILD   ctrl+p cmd",
+		heading + "Keep this file unread\nuse the fixture summary     enter confirm  esc cancel\n\n  BUILD   ctrl+p cmd",
+	} {
+		if got := DetectOpencode(stale); got != nil {
+			t.Errorf("stale rejection footer: %+v", got)
 		}
 	}
 	placeholder := "→ Read example.txt\n△ Reject permission\n  \x1b[38;5;8m" + opencodeRejectPlaceholder + "\n  "
