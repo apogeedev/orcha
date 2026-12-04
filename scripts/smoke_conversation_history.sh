@@ -124,6 +124,7 @@ CARD_ID=$(sbdd_create "Conversation history marker" \
 note "synthetic card: $CARD_ID"
 
 smoke_wait_window "$CARD_ID" 45
+smoke_assert_worker_cwd "$CARD_ID" "$(sbdd_field "$CARD_ID" worktree)"
 wait_for 15 200 "a capture_state row for $CARD_ID" \
   bash -c "sqlite3 '$DB_PATH' \"select count(*) from capture_state where card_id = '${CARD_ID}';\" | grep -q '^1\$'"
 WIN_ID=$(sql_scalar "select window_id from capture_state where card_id = '${CARD_ID}' limit 1;")

@@ -217,6 +217,7 @@ poll_until 30 1 "card $CARD_ID to be in_progress" \
   sbdd_status_is "$CARD_ID" in_progress
 WORKTREE=$(sbdd_field "$CARD_ID" worktree)
 [[ -n "$WORKTREE" ]] || fail "daemon did not persist a worktree path on $CARD_ID"
+smoke_assert_worker_cwd "$CARD_ID" "$WORKTREE"
 
 # ---------------------------------------------------------------------------
 step "the launch argv matches the OpenCode 1.18.23 contract"
@@ -356,6 +357,7 @@ NEG_ID=$(sbdd_create "Pane-only opencode delivery" \
 note "pane-only card: $NEG_ID"
 
 smoke_wait_window "$NEG_ID" 60
+smoke_assert_worker_cwd "$NEG_ID" "$(sbdd_field "$NEG_ID" worktree)"
 NEG_WIN=$(smoke_window_for "$NEG_ID")
 NEG_PANE="${LOG_DIR}/pane-${NEG_ID}.txt"
 wait_for 20 500 "the kickoff to reach the pane of $NEG_WIN" \
@@ -462,6 +464,7 @@ note "second opencode launch recorded a new argv for $CONT_ID"
 rm -f "$ARGV1_SNAPSHOT"
 
 smoke_wait_window "$CONT_ID" 45
+smoke_assert_worker_cwd "$CONT_ID" "$CONT_WORKTREE"
 note "continuation window resolved for $CONT_ID"
 
 # Direct, non-inferred proof that reconciliation recovered the card instead of

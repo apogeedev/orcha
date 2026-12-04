@@ -118,6 +118,7 @@ ASSIGNEE=$(sbdd_field "$IMPL_ID" assignee)
 [[ -n "$ASSIGNEE" ]] || fail "daemon dispatched $IMPL_ID without claiming it (empty assignee)"
 WORKTREE=$(sbdd_field "$IMPL_ID" worktree)
 [[ -n "$WORKTREE" ]] || fail "daemon did not persist a worktree path on $IMPL_ID"
+smoke_assert_worker_cwd "$IMPL_ID" "$WORKTREE"
 note "claimed by '$ASSIGNEE'; worktree persisted at $WORKTREE"
 
 # ---------------------------------------------------------------------------
@@ -243,6 +244,7 @@ step "reviewer window spawns and survives a subsequent reconcile pass"
 # the very next pass, looping forever. Bind-by-CardID must keep this window
 # alive across at least one more reconcile pass.
 smoke_wait_window "$REVIEW_ID" 60
+smoke_assert_worker_cwd "$REVIEW_ID" "$WORKTREE"
 REVIEW_WIN=$(smoke_window_for "$REVIEW_ID")
 [[ -n "$REVIEW_WIN" ]] || fail "no reviewer window resolved for $REVIEW_ID"
 note "reviewer window: $REVIEW_WIN"

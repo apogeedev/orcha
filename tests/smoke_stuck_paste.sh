@@ -78,6 +78,7 @@ note "dispatched window: $WIN_NAME"
 # a persisted worktree by the time the window exists.
 WORKTREE=$(sbdd_field "$CARD_ID" worktree)
 [[ -n "$WORKTREE" ]] || fail "daemon did not persist a worktree path on $CARD_ID"
+smoke_assert_worker_cwd "$CARD_ID" "$WORKTREE"
 note "claimed; worktree at $WORKTREE"
 
 # ---------------------------------------------------------------------------
