@@ -45,23 +45,20 @@
 #      web_ui/dashboard/app.jsx), re-reading planMode on every interval.
 #      Anti-regression for bug #1: a revert at any point during the hold
 #      fails the test, not just a revert visible at the end.
-#   5. Send a follow-up prompt while plan mode is on and confirm the
-#      Director proposes a plan (windowStatus reaches attention again, no
-#      new bdd card exists yet) rather than acting directly. Then reject
-#      that plan (Escape) to leave the pane idle in plan mode again without
-#      touching plan_mode.
-#   6. Toggle plan mode OFF via POST .../plan-mode {"enabled":false}. Assert
-#      204, and within the verification budget assert BOTH the pane footer
-#      returns to "bypass permissions on" AND GET reports planMode:false.
-#      Anti-regression for bug #2: a pane stuck in plan mode fails the test.
+#   5. Send a follow-up prompt and confirm the Director proposes a plan
+#      without creating a card. Assert the OFF request is blocked (409)
+#      while the dialog is active and planMode stays true.
+#   6. Reject the plan and retry the OFF request while the guard returns
+#      409. Assert the request succeeds (204), the visible footer returns
+#      to bypass mode, and GET reports planMode:false. Toggle ON again
+#      and repeat the rejection and OFF checks.
 #   7. Tear down: kill daemon, tmux sessions, remove temp state.
 #
 # Requirements: bdd, tmux, git, curl, python3, node (unused here but part of
 # the shared bootstrap contract), go (unless ORCHA_BIN is set), and a working
 # `claude` CLI login. Missing claude skips the test cleanly.
 #
-# Expected duration: ~2-4 minutes (dominated by real Claude Code plan
-# formulation and plan approval turnaround).
+# Expected duration is dominated by the three live Claude Code plan proposals.
 #
 # Run: bash tests/director_plan_approval_toggle_e2e.sh
 #
@@ -72,11 +69,8 @@
 #   KEEP                     set to 1 to skip teardown (useful for debugging)
 #   SKIP_PLAN_MODE_TOGGLE_E2E   set to 1 to skip this test entirely
 #   ATTENTION_TIMEOUT        seconds to wait for a plan dialog (default 180)
-#   TOGGLE_TIMEOUT           seconds to wait for a pane/API transition after a
-#                            plan-mode toggle (default 8; the runtime's own
-#                            BTab-verification budget is 3s wall-clock, see
-#                            internal/directorsess/runtime.go:37-48 — this
-#                            adds headroom for the HTTP round-trip)
+#   TOGGLE_TIMEOUT           seconds to retry a busy OFF request after rejection
+#                            or wait for a footer after a toggle (default 8)
 #   HOLD_INTERVALS           number of PANE_REFRESH_MS-sized polls to hold
 #                            through in step 4 (default 5, i.e. ~10s at the
 #                            dashboard's 2000ms poll interval)
@@ -112,7 +106,6 @@ smoke_cleanup_extra() {
           tmux kill-window -t "${TARGET_SESSION}:${win}" 2>/dev/null || true
         done || true
   fi
-  rm -f "${BEFORE_CARDS:-}" "${BEFORE_CARDS2:-}" 2>/dev/null || true
   if [[ -d "$PROJECT_DIR" ]]; then
     # Best-effort: killing the director-* window above signals the `claude`
     # process, but it writes its own project-stats entry back to
@@ -160,9 +153,7 @@ note "API is up"
 # ---------------------------------------------------------------------------
 step "snapshot bdd cards before the first plan"
 # ---------------------------------------------------------------------------
-BEFORE_CARDS=$(mktemp)
-pa_card_ids >"$BEFORE_CARDS"
-note "cards before first plan: $(wc -l <"$BEFORE_CARDS" | tr -d ' ')"
+note "cards before first plan: $(pa_card_ids | wc -l | tr -d ' ')"
 
 # ---------------------------------------------------------------------------
 step "create plan-mode director session and establish the baseline"
@@ -236,25 +227,60 @@ if ! pa_plan_mode_is "$SESSION_ID" false; then
 fi
 note "baseline confirmed: pane shows bypass mode, planMode:false"
 
-# ---------------------------------------------------------------------------
-step "toggle plan mode ON via POST .../plan-mode {\"enabled\":true}"
-# ---------------------------------------------------------------------------
-toggle_on_status=$(pa_set_plan_mode "$SESSION_ID" true)
-[[ "$toggle_on_status" == "204" ]] \
-  || { tail -30 "$DAEMON_LOG" >&2; pa_diagnose_toggle_failure "$SESSION_ID" "toggle ON returned unexpected status" >&2; fail "POST .../plan-mode {enabled:true} returned HTTP $toggle_on_status, want 204"; }
-note "toggle ON accepted (204)"
+toggle_failure() {
+  tail -30 "$DAEMON_LOG" >&2
+  pa_diagnose_toggle_failure "$SESSION_ID" "$1" >&2
+  fail "$1"
+}
 
-if ! pa_wait_pane_fragment "$SESSION_ID" "plan mode on" "$TOGGLE_TIMEOUT" 1; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "pane never showed 'plan mode on' after toggle ON" >&2
-  fail "director pane never showed 'plan mode on' within ${TOGGLE_TIMEOUT}s of toggling plan mode on"
-fi
-if ! pa_plan_mode_is "$SESSION_ID" true; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "planMode was not true after toggle ON" >&2
-  fail "GET /api/director/sessions/${SESSION_ID} reported planMode=$(pa_session_field "$SESSION_ID" planMode) after toggling plan mode on, want true"
-fi
-note "toggle ON confirmed: pane shows 'plan mode on', planMode:true"
+visible_pane_has_fragment() {
+  local pane
+  pane=$(tmux capture-pane -p -t "${TARGET_SESSION}:director-${SESSION_ID}") || return 1
+  grep -qF "$1" <<<"$pane"
+}
+
+verify_mode() {
+  local enabled=$1 footer=$2
+  pa_poll "$TOGGLE_TIMEOUT" 1 visible_pane_has_fragment "$footer" \
+    || toggle_failure "visible pane never showed '$footer' within ${TOGGLE_TIMEOUT}s"
+  pa_plan_mode_is "$SESSION_ID" "$enabled" \
+    || toggle_failure "GET planMode=$(pa_session_field "$SESSION_ID" planMode), want $enabled"
+  note "confirmed visible footer '$footer' and planMode:$enabled"
+}
+
+toggle_on() {
+  local status
+  status=$(pa_set_plan_mode "$SESSION_ID" true) || toggle_failure "toggle ON request failed"
+  [[ "$status" == "204" ]] || toggle_failure "toggle ON returned HTTP $status, want 204"
+  verify_mode true "plan mode on"
+}
+
+# A successful rejection acknowledges Escape; Claude may still be drawing
+# the live dialog. A 409 from this endpoint means SetPlanMode stopped before
+# sending BTab. Use that guard as the readiness check for every attempt.
+toggle_off_after_rejection() {
+  local status deadline=$((SECONDS + TOGGLE_TIMEOUT))
+  while ((SECONDS < deadline)); do
+    status=$(pa_set_plan_mode "$SESSION_ID" false) || toggle_failure "toggle OFF request failed"
+    case "$status" in
+      204)
+        note "toggle OFF accepted (204)"
+        return 0
+        ;;
+      409)
+        pa_plan_mode_is "$SESSION_ID" true \
+          || toggle_failure "planMode changed while the OFF request was blocked"
+        note "toggle OFF blocked (409) after rejection; waiting for the dialog to clear"
+        sleep 0.25
+        ;;
+      *) toggle_failure "toggle OFF returned HTTP $status, want 204" ;;
+    esac
+  done
+  toggle_failure "pane guard did not clear within ${TOGGLE_TIMEOUT}s after rejection"
+}
+
+step "toggle plan mode ON via POST .../plan-mode"
+toggle_on
 
 # ---------------------------------------------------------------------------
 step "hold across ${HOLD_INTERVALS} dashboard poll intervals (${DASHBOARD_POLL_SECONDS}s each) — anti-regression for the poll-clobber bug"
@@ -274,76 +300,53 @@ for ((i = 1; i <= HOLD_INTERVALS; i++)); do
 done
 note "planMode held true across all $HOLD_INTERVALS poll intervals"
 
-# ---------------------------------------------------------------------------
-step "send a follow-up prompt while plan mode is on and confirm planning, not direct execution"
-# ---------------------------------------------------------------------------
-BEFORE_CARDS2=$(mktemp)
-pa_card_ids >"$BEFORE_CARDS2"
+PLAN_DIALOG_MARKER=$(pa_plan_dialog_marker)
+for cycle in 1 2; do
+  step "cycle $cycle: ask for a follow-up plan and wait for the approval dialog"
 
-FOLLOWUP_LABEL="e2e-plan-toggle-followup-${TS}"
-FOLLOWUP_PROMPT="This is an automated end-to-end test with no ambiguity in scope. Do not use AskUserQuestion and do not ask clarifying questions. You are already in plan mode. Produce a one-step plan whose only action is to create exactly one bdd card with these exact fields: title \"${FOLLOWUP_LABEL}\", type task, priority 4, label role:qa, description \"Created by the plan-mode toggle e2e harness follow-up (bdd orcha-ijd4qs).\". Call ExitPlanMode as soon as that plan is ready. Do not plan or do anything else."
+  BEFORE_FOLLOWUP_CARDS=$(pa_card_ids)
+  FOLLOWUP_LABEL="e2e-plan-toggle-followup-${TS}-${cycle}"
+  FOLLOWUP_PROMPT="This is an automated end-to-end test with no ambiguity in scope. Do not use AskUserQuestion and do not ask clarifying questions. You are already in plan mode. Produce a one-step plan whose only action is to create exactly one bdd card with these exact fields: title \"${FOLLOWUP_LABEL}\", type task, priority 4, label role:qa, description \"Created by the plan-mode toggle e2e harness follow-up (bdd orcha-ijd4qs).\". Call ExitPlanMode as soon as that plan is ready. Do not plan or do anything else."
 
-pa_send_followup_prompt "$SESSION_ID" "$FOLLOWUP_PROMPT" true
+  pa_send_followup_prompt "$SESSION_ID" "$FOLLOWUP_PROMPT" true
+  pa_wait_attention "$SESSION_ID" "$ATTENTION_TIMEOUT" \
+    || toggle_failure "follow-up plan never reached windowStatus=attention"
+  pa_poll "$ATTENTION_TIMEOUT" 1 visible_pane_has_fragment "$PLAN_DIALOG_MARKER" \
+    || toggle_failure "follow-up plan dialog never appeared in the visible pane"
 
-if ! pa_wait_attention "$SESSION_ID" "$ATTENTION_TIMEOUT"; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "session never reached windowStatus=attention for the follow-up prompt" >&2
-  fail "session $SESSION_ID never proposed a plan for the follow-up prompt (windowStatus never reached attention) — Director may have acted directly instead of planning"
-fi
-note "follow-up prompt produced a new plan proposal (windowStatus=attention) — Director planned rather than acted"
+  [[ "$(pa_card_ids)" == "$BEFORE_FOLLOWUP_CARDS" ]] \
+    || toggle_failure "bdd card IDs changed before any follow-up plan approval"
 
-if pa_has_new_card "$BEFORE_CARDS2"; then
-  new_id=$(comm -13 "$BEFORE_CARDS2" <(pa_card_ids) | head -1)
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "a new bdd card ($new_id) appeared before the follow-up plan was approved" >&2
-  fail "bdd card $new_id was created from the follow-up prompt before any approval — Director acted directly instead of planning"
-fi
-note "no new bdd card exists yet — Director is waiting on plan approval, not acting directly"
+  step "cycle $cycle: verify the active dialog blocks the OFF request"
+  blocked_status=$(pa_set_plan_mode "$SESSION_ID" false) || toggle_failure "active-dialog OFF request failed"
+  [[ "$blocked_status" == "409" ]] \
+    || toggle_failure "toggle OFF during the active dialog returned HTTP $blocked_status, want 409"
+  pa_plan_mode_is "$SESSION_ID" true || toggle_failure "the blocked OFF request changed planMode"
+  visible_pane_has_fragment "$PLAN_DIALOG_MARKER" \
+    || toggle_failure "the approval dialog disappeared after the blocked OFF request"
+  note "active dialog blocked toggle OFF (409), planMode still true"
 
-# Reject (Escape) rather than approve: dismisses the dialog and returns the
-# pane to the idle plan-mode footer without flipping plan_mode, per
-# AnswerPlan's doc comment (internal/directorsess/runtime.go:1890) — leaving
-# the pane in the non-busy state SetPlanMode's ErrPaneBusy guard requires
-# before the OFF toggle below.
-reject_status=$(curl -sS -m 30 \
-  -X POST \
-  -H "Content-Type: application/json" \
-  -d '{"decision":"reject"}' \
-  -o /dev/null \
-  -w '%{http_code}' \
-  "${API_BASE}/api/director/sessions/${SESSION_ID}/approve-plan") || {
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "curl POST approve-plan (reject) failed or timed out" >&2
-  fail "curl POST approve-plan (reject) failed or timed out"
-}
-[[ "$reject_status" == "204" ]] \
-  || { tail -30 "$DAEMON_LOG" >&2; pa_diagnose_toggle_failure "$SESSION_ID" "reject returned unexpected status" >&2; fail "POST approve-plan {decision:reject} returned HTTP $reject_status, want 204"; }
-if ! pa_plan_mode_is "$SESSION_ID" true; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "planMode changed after rejecting the follow-up plan" >&2
-  fail "rejecting the follow-up plan changed planMode to $(pa_session_field "$SESSION_ID" planMode), want it to remain true"
-fi
-note "follow-up plan rejected; planMode remains true, pane idle in plan mode"
+  step "cycle $cycle: reject the plan and toggle OFF once the guard clears"
+  reject_status=$(curl -sS -m 30 \
+    -X POST \
+    -H "Content-Type: application/json" \
+    -d '{"decision":"reject"}' \
+    -o /dev/null \
+    -w '%{http_code}' \
+    "${API_BASE}/api/director/sessions/${SESSION_ID}/approve-plan") \
+    || toggle_failure "POST approve-plan (reject) failed or timed out"
+  [[ "$reject_status" == "204" ]] \
+    || toggle_failure "POST approve-plan (reject) returned HTTP $reject_status, want 204"
+  pa_plan_mode_is "$SESSION_ID" true || toggle_failure "rejecting the plan changed planMode"
 
-# ---------------------------------------------------------------------------
-step "toggle plan mode OFF via POST .../plan-mode {\"enabled\":false} — anti-regression for the stuck-in-plan-mode bug"
-# ---------------------------------------------------------------------------
-toggle_off_status=$(pa_set_plan_mode "$SESSION_ID" false)
-[[ "$toggle_off_status" == "204" ]] \
-  || { tail -30 "$DAEMON_LOG" >&2; pa_diagnose_toggle_failure "$SESSION_ID" "toggle OFF returned unexpected status" >&2; fail "POST .../plan-mode {enabled:false} returned HTTP $toggle_off_status, want 204"; }
-note "toggle OFF accepted (204)"
+  toggle_off_after_rejection
+  verify_mode false "bypass permissions on"
 
-if ! pa_wait_pane_fragment "$SESSION_ID" "bypass permissions on" "$TOGGLE_TIMEOUT" 1; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "pane never returned to bypass mode after toggle OFF" >&2
-  fail "director pane never showed 'bypass permissions on' within ${TOGGLE_TIMEOUT}s of toggling plan mode off — pane stuck in plan mode"
-fi
-if ! pa_plan_mode_is "$SESSION_ID" false; then
-  tail -30 "$DAEMON_LOG" >&2
-  pa_diagnose_toggle_failure "$SESSION_ID" "planMode was not false after toggle OFF" >&2
-  fail "GET /api/director/sessions/${SESSION_ID} reported planMode=$(pa_session_field "$SESSION_ID" planMode) after toggling plan mode off, want false"
-fi
-note "toggle OFF confirmed: pane shows 'bypass permissions on', planMode:false"
+  if [[ "$cycle" == "1" ]]; then
+    step "toggle plan mode back ON for the second rejection cycle"
+    toggle_on
+  fi
+done
 
 # ---------------------------------------------------------------------------
 step "done"
