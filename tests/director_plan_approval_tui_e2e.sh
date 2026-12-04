@@ -43,8 +43,9 @@
 # registered" / "reminder never typed" / "reminder typed but never
 # submitted", plus a pane capture and the tail of the relevant JSONL file.
 #
-# The throwaway project is marked trusted in ~/.claude.json before the session
-# starts, and the entry is reverted at teardown (kept when KEEP=1).
+# The throwaway project is trusted through Claude's own workspace-trust dialog
+# in a separate pane before the daemon starts. Claude keeps its entry for that
+# fixture path in ~/.claude.json; the script does not rewrite the file.
 #
 # Requirements: bdd, tmux, git, curl, python3, node, go (unless ORCHA_BIN is
 # set), and a working `claude` CLI login. Missing claude skips the test
@@ -89,6 +90,7 @@ CARD_TIMEOUT=${CARD_TIMEOUT:-90}
 smoke_init plantui
 
 smoke_cleanup_extra() {
+  tmux kill-session -t "=${DAEMON_SESSION}-trust" 2>/dev/null || true
   if tmux has-session -t "$TARGET_SESSION" 2>/dev/null; then
     tmux list-windows -t "$TARGET_SESSION" -F '#{window_name}' 2>/dev/null \
       | grep -E '^director-' \
@@ -97,12 +99,6 @@ smoke_cleanup_extra() {
         done || true
   fi
   rm -f "${BEFORE_CARDS:-}" 2>/dev/null || true
-  if [[ -d "$PROJECT_DIR" ]]; then
-    # Claude can write ~/.claude.json while shutting down; let it finish
-    # before reverting this fixture's trust entry (best effort).
-    sleep 1
-    pa_claude_untrust_dir "$(pa_resolved_dir "$PROJECT_DIR")"
-  fi
 }
 smoke_install_cleanup_trap
 
@@ -125,8 +121,7 @@ smoke_orcha_init
 smoke_conventions_rune "Throwaway conventions for the director plan-approval (TUI) e2e test."
 pa_write_config
 # A fresh workspace otherwise stops at Claude's trust dialog (HTTP 409).
-# Trust only this throwaway project; cleanup reverts it.
-pa_claude_trust_dir "$(pa_resolved_dir "$PROJECT_DIR")"
+pa_claude_accept_trust_dialog "$(pa_resolved_dir "$PROJECT_DIR")"
 
 # ---------------------------------------------------------------------------
 step "start 'orcha daemon --web-addr 127.0.0.1:<port>' in detached tmux session"
