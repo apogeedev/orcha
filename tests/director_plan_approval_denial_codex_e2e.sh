@@ -38,7 +38,8 @@
 #   7. Wait for a second proposed plan and windowStatus="attention". Assert
 #      its id AND text differ from the first plan's and that it names
 #      CARD_LABEL_2. Then assert the session's rollout holds exactly one user
-#      turn carrying the revised prompt, verbatim, in a Plan-mode turn.
+#      turn carrying the revised prompt, verbatim, in its own Plan-mode task
+#      (tests/lib/codex_revised_turn.py).
 #   8. Assert, again, that no plan_approval audit event was ever recorded
 #      across the whole sequence, and that planMode is still true.
 #   9. Tear down: kill daemon, tmux sessions, remove temp state.
@@ -112,10 +113,11 @@ stop_notice_watcher() {
 
 # skip_codex_update_notice — poll director windows until one shows codex's
 # update chooser, press Escape ("esc skip") once, and exit. Escape skips for
-# this launch only and leaves the user's codex settings alone.
+# this launch only and leaves the user's codex settings alone. Gives up after
+# 30s, longer than the session-create request can take.
 skip_codex_update_notice() {
-  local win pane
-  while true; do
+  local win pane deadline=$((SECONDS + 30))
+  while ((SECONDS < deadline)); do
     for win in $(tmux list-windows -t "$TARGET_SESSION" -F '#{window_id}:#{window_name}' 2>/dev/null \
         | awk -F: '$2 ~ /^director-/ {print $1}'); do
       pane=$(tmux capture-pane -p -t "$win" 2>/dev/null) || continue
@@ -129,8 +131,13 @@ skip_codex_update_notice() {
   done
 }
 
-smoke_cleanup_extra() {
+# Runs on every exit, including KEEP=1: a failed or interrupted session create
+# must not leave the watcher sending keys into a kept tmux session.
+smoke_cleanup_always() {
   stop_notice_watcher
+}
+
+smoke_cleanup_extra() {
   if tmux has-session -t "$TARGET_SESSION" 2>/dev/null; then
     tmux list-windows -t "$TARGET_SESSION" -F '#{window_name}' 2>/dev/null \
       | grep -E '^director-' \
@@ -317,48 +324,8 @@ step "assert exactly one revised user turn, in Plan mode, in the session rollout
 # ---------------------------------------------------------------------------
 # Checked after the second plan completes so a duplicate send has had time to
 # land. The isolated project must have exactly one rollout: this session's.
-python3 - "$(pa_codex_sessions_root)" "$PROJECT_DIR" "$PROMPT_2" "$CARD_LABEL_2" <<'PYEOF' || {
-import glob, json, os, sys
-root, cwd, prompt, label = sys.argv[1:]
-
-rollouts = []
-for path in glob.glob(os.path.join(root, "*", "*", "*", "rollout-*.jsonl")):
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            meta = json.loads(f.readline())
-    except (OSError, ValueError):
-        continue
-    if meta.get("type") == "session_meta" and meta.get("payload", {}).get("cwd") == cwd:
-        rollouts.append(path)
-if len(rollouts) != 1:
-    sys.exit("want exactly one rollout for %s, got %d: %s" % (cwd, len(rollouts), rollouts))
-
-mode, turns = None, []
-with open(rollouts[0], encoding="utf-8") as f:
-    for raw in f:
-        try:
-            top = json.loads(raw)
-        except ValueError:
-            continue
-        payload = top.get("payload", {})
-        if top.get("type") == "event_msg" and payload.get("type") == "task_started":
-            mode = payload.get("collaboration_mode_kind")
-        if top.get("type") != "response_item" or payload.get("type") != "message" or payload.get("role") != "user":
-            continue
-        text = "\n".join(c.get("text", "") for c in payload.get("content", []) if isinstance(c, dict))
-        # The label is unique to the revised prompt, so this also catches a
-        # split or partially delivered copy.
-        if label in text:
-            turns.append((text, mode))
-
-if len(turns) != 1:
-    sys.exit("want exactly one user turn containing %s, got %d: %r" % (label, len(turns), turns))
-text, mode = turns[0]
-if text.strip() != prompt.strip():
-    sys.exit("revised user turn differs from the sent prompt: %r" % text)
-if mode != "plan":
-    sys.exit("revised user turn ran in collaboration mode %r, want 'plan'" % mode)
-PYEOF
+python3 "${REPO_ROOT}/tests/lib/codex_revised_turn.py" \
+  "$(pa_codex_sessions_root)" "$PROJECT_DIR" "$PROMPT_2" "$CARD_LABEL_2" "$CARD_LABEL_1" || {
   pa_diagnose_denial "$SESSION_ID" >&2
   fail "revised prompt was not delivered as exactly one Plan-mode user turn"
 }

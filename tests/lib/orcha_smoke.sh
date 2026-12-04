@@ -143,9 +143,14 @@ smoke_start_tmux() {
 
 # smoke_cleanup — EXIT trap body. Preserves the caller's exit code.
 #
-# A script with extra teardown should define smoke_cleanup_extra().
+# A script with extra teardown should define smoke_cleanup_extra(). Teardown
+# that must run even with KEEP=1 (e.g. stopping background helpers) goes in
+# smoke_cleanup_always().
 smoke_cleanup() {
   local ec=$?
+  if declare -F smoke_cleanup_always >/dev/null 2>&1; then
+    smoke_cleanup_always || true
+  fi
   if [[ "${KEEP:-0}" == "1" ]]; then
     note "KEEP=1: leaving $PROJECT_DIR, $LOG_DIR, and the private tmux server in place"
     note "  inspect tmux with: tmux -S $SMOKE_TMUX_SOCKET list-sessions"
