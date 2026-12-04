@@ -133,7 +133,10 @@ smoke_init() {
 
 # Start with an empty config. A fixture session keeps the server alive during
 # daemon restarts and lets tmux distinguish a missing target from no sessions.
+# Safe to call again: a script that needs a pane before the daemon starts calls
+# this first, so no bare tmux command starts the server with the user's config.
 smoke_start_tmux() {
+  tmux -S "$SMOKE_TMUX_SOCKET" has-session -t =smoke-server 2>/dev/null && return 0
   mkdir -m 700 -p "${SMOKE_TMUX_SOCKET%/*}" \
     || fail "could not create the tmux socket directory for $SMOKE_TMUX_SOCKET"
   tmux -S "$SMOKE_TMUX_SOCKET" -f /dev/null \

@@ -399,6 +399,7 @@ pa_claude_accept_trust_dialog() {
   local dir=$1 session="${DAEMON_SESSION}-trust"
   local yes='Yes, I trust this folder'
   local selected="❯.*${yes}"
+  smoke_start_tmux
   tmux new-session -d -s "$session" -x 120 -y 40 -c "$dir" claude \
     || fail "pa_claude_accept_trust_dialog: could not start claude in $dir"
   pa_poll 30 1 pa_claude_trust_pane_has "$session" "$yes" || {
