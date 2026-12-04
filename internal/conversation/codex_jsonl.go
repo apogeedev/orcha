@@ -125,8 +125,8 @@ func codexSessionsRoot() string {
 
 // discoverCodexRolloutFile scans today and yesterday in UTC for rollout-*.jsonl
 // files with mtime >= baseline whose first JSONL line is a session_meta event
-// with payload.cwd == cwd. Returns "" with nil error when no match exists yet
-// (race with Codex starting up); the ingester retries on the next tick.
+// whose payload.cwd refers to cwd. Returns "" with nil error when no match
+// exists yet (race with Codex starting up); the ingester retries on the next tick.
 func discoverCodexRolloutFile(now time.Time, sessionsRoot, cwd string, baseline time.Time) (string, error) {
 	now = now.UTC()
 	days := []time.Time{now, now.Add(-24 * time.Hour)}
@@ -196,7 +196,23 @@ func codexLineOneCwdMatches(path, cwd string) bool {
 	if err := json.Unmarshal(bytes.TrimSpace(line), &meta); err != nil {
 		return false
 	}
-	return meta.Type == "session_meta" && meta.Payload.Cwd == cwd
+	recordedCwd := meta.Payload.Cwd
+	if meta.Type != "session_meta" || recordedCwd == "" {
+		return false
+	}
+	if recordedCwd == cwd {
+		return true
+	}
+	if !filepath.IsAbs(cwd) || !filepath.IsAbs(recordedCwd) {
+		return false
+	}
+	// Codex may record the physical cwd while tmux retains the launch path.
+	realCwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	realRecordedCwd, err := filepath.EvalSymlinks(recordedCwd)
+	return err == nil && realRecordedCwd == realCwd
 }
 
 // RenderCodexJSONL turns one or more newline-delimited Codex rollout events

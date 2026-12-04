@@ -273,7 +273,7 @@ func TestDiscoverCodexRolloutFileMissingDirNoError(t *testing.T) {
 	}
 }
 
-func TestDrainCodexJSONLResolvesSentinelAndAdvancesOffset(t *testing.T) {
+func TestDrainCodexJSONLResolvesSymlinkedCwdAndAdvancesOffset(t *testing.T) {
 	// Cannot run in parallel: mutates package-level codexSessionsRootOverride.
 
 	root := t.TempDir()
@@ -283,26 +283,53 @@ func TestDrainCodexJSONLResolvesSentinelAndAdvancesOffset(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	cwd := "/work/orcha"
-	day := time.Now().UTC()
-	dayDir := filepath.Join(root, "fakecodex", day.Format("2006"), day.Format("01"), day.Format("02"))
-	if err := os.MkdirAll(dayDir, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	physicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve test directory: %v", err)
 	}
+	project := filepath.Join(physicalRoot, "projects", "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Dir(project), alias); err != nil {
+		t.Fatalf("symlink project parent: %v", err)
+	}
+	cwd := filepath.Join(alias, filepath.Base(project))
+	sessionsRoot := filepath.Join(root, "fakecodex")
+	dayDir := todayRolloutDir(t, sessionsRoot)
+	baseline := time.Now().Truncate(time.Second).Add(-time.Minute)
 	rolloutPath := filepath.Join(dayDir, "rollout-codex-1.jsonl")
-	writeRollout(t, rolloutPath, cwd)
+	writeRollout(t, rolloutPath, project)
 	// Append additional events after the session_meta line.
 	appendRolloutLine(t, rolloutPath,
 		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}`)
 
-	withSessionsRoot(t, filepath.Join(root, "fakecodex"))
+	// Both distractors would precede the intended rollout in mtime order.
+	stalePath := filepath.Join(dayDir, "rollout-stale.jsonl")
+	writeRollout(t, stalePath, project)
+	staleTime := baseline.Add(-time.Second)
+	if err := os.Chtimes(stalePath, staleTime, staleTime); err != nil {
+		t.Fatalf("set stale rollout mtime: %v", err)
+	}
+	otherProject := filepath.Join(physicalRoot, "other", filepath.Base(project))
+	if err := os.MkdirAll(otherProject, 0o755); err != nil {
+		t.Fatalf("mkdir unrelated project: %v", err)
+	}
+	otherPath := filepath.Join(dayDir, "rollout-other.jsonl")
+	writeRollout(t, otherPath, otherProject)
+	if err := os.Chtimes(otherPath, baseline, baseline); err != nil {
+		t.Fatalf("set unrelated rollout mtime: %v", err)
+	}
+
+	withSessionsRoot(t, sessionsRoot)
 
 	ctx := context.Background()
 	cardID := "orcha-codex-1"
 	if _, err := store.GetOrCreateConversation(ctx, cardID, "title", "desc"); err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
-	sentinel := CodexJSONLSentinel(cwd, time.Now().Add(-1*time.Minute))
+	sentinel := CodexJSONLSentinel(cwd, baseline)
 	if err := store.RegisterCapture(ctx, "@1", cardID, sentinel); err != nil {
 		t.Fatalf("RegisterCapture: %v", err)
 	}
