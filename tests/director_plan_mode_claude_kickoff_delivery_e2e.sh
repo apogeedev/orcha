@@ -47,9 +47,9 @@
 #      deterministically — closing the loophole where multiple director
 #      sessions share one project directory and an identical prompt ("test")
 #      could let a stray session's transcript satisfy the check.
-#   5. Assert that transcript contains EXACTLY ONE user turn whose text is
-#      byte-for-byte (mod surrounding whitespace) the submitted prompt, and
-#      NO empty user turn — counting turns, not merely searching for one, is
+#   5. Assert that transcript contains EXACTLY ONE user turn in total, whose
+#      decoded text matches the submitted prompt byte-for-byte. Reject
+#      empty turns — counting turns, not merely searching for one, is
 #      what would have caught the reported bug: the broken code path's four
 #      retried Enter presses can produce duplicate or empty turns even when
 #      Claude was never actually confused.
@@ -214,9 +214,8 @@ window_alive() {
 # against it.
 run_case() {
   local case_name=$1 prompt_file=$2
-  local prompt case_label
+  local case_label
 
-  prompt=$(cat "$prompt_file")
   case_label="e2e-claude-plan-kickoff-${case_name}-${TS}"
 
   step "case [$case_name]: create plan-mode claude-director session"
@@ -225,7 +224,7 @@ run_case() {
   python3 - "$case_label" "$prompt_file" >"$PAYLOAD_FILE" <<'PYEOF'
 import json, sys
 label, prompt_path = sys.argv[1], sys.argv[2]
-with open(prompt_path, encoding="utf-8") as f:
+with open(prompt_path, encoding="utf-8", newline="") as f:
     prompt = f.read()
 json.dump({
     "agent_name": "claude-director",
@@ -290,79 +289,8 @@ PYEOF
   note "[$case_name] exact transcript: $transcript_path"
 
   local scan_result scan_failed=0
-  scan_result=$(python3 - "$transcript_path" "$prompt_file" "$DELIVERY_TIMEOUT" "$SETTLE_SECONDS" <<'PYEOF'
-import json, sys, time
-
-path, prompt_path, timeout, settle = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
-with open(prompt_path, encoding="utf-8") as f:
-    expected = f.read().strip()
-
-
-def event_text(evt):
-    msg = evt.get("message", {})
-    content = msg.get("content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            b.get("text", "") for b in content
-            if isinstance(b, dict) and b.get("type") == "text"
-        )
-    return ""
-
-
-def user_turns():
-    turns = []
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    evt = json.loads(line)
-                except ValueError:
-                    continue
-                if evt.get("type") != "user":
-                    continue
-                turns.append(event_text(evt))
-    except OSError:
-        return None
-    return turns
-
-
-deadline = time.time() + timeout
-last_count = 0
-stable_since = None
-turns = []
-while True:
-    t = user_turns()
-    if t is not None:
-        turns = t
-        matches = sum(1 for x in turns if x.strip() == expected)
-        if matches > 0:
-            if matches != last_count:
-                last_count = matches
-                stable_since = time.time()
-            elif stable_since is not None and time.time() - stable_since >= settle:
-                break
-    if time.time() >= deadline:
-        break
-    time.sleep(0.5)
-
-exact = [t for t in turns if t.strip() == expected]
-empty = [t for t in turns if t.strip() == ""]
-ok = len(exact) == 1 and len(empty) == 0
-result = {
-    "ok": ok,
-    "total_user_turns": len(turns),
-    "exact_matches": len(exact),
-    "empty_turns": len(empty),
-}
-print(json.dumps(result))
-sys.exit(0 if ok else 1)
-PYEOF
-) || scan_failed=1
+  scan_result=$(python3 "${REPO_ROOT}/tests/lib/claude_kickoff_transcript.py" \
+    "$transcript_path" "$prompt_file" "$DELIVERY_TIMEOUT" "$SETTLE_SECONDS") || scan_failed=1
 
   note "[$case_name] transcript scan: $scan_result"
 
@@ -385,6 +313,8 @@ PYEOF
     elif [[ "$empty_n" != "0" && "$empty_n" != "?" ]]; then
       printf 'kickoff delivery left %s empty user turn(s) in the transcript — this is the\n' "$empty_n" >&2
       printf 'retried-Enter symptom (a bare Enter submitted with nothing in the composer).\n' >&2
+    elif [[ "$total" != "1" && "$total" != "?" ]]; then
+      printf 'expected one user turn in total, found %s (one matched the kickoff prompt).\n' "$total" >&2
     else
       printf 'unexpected scan result: %s\n' "$scan_result" >&2
     fi
