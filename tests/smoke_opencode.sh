@@ -12,9 +12,10 @@
 #
 # What it exercises:
 #   1. A `runtime:opencode` card is claimed and dispatched into an agent window.
-#   2. The launch argv matches the OpenCode 1.18.23 contract exactly
-#      (`run --interactive --auto --model M --variant V --title <corr> -- <kickoff>`);
-#      the fake rejects any other shape, so launch-contract drift fails here.
+#   2. The persistent worker contract of OpenCode 1.19.6: `serve` bootstrap,
+#      authenticated session creation titled with the correlation ID, the TUI in
+#      `--auto` on that session, and one prompt_async kickoff sent only after the
+#      composer is up. The fake rejects any other shape, so drift fails here.
 #   3. Readiness completes — which for OpenCode means the dispatcher verified a
 #      durable user turn in the database, not that a pane looked alive.
 #   4. The kickoff is present as a user turn in the OpenCode database itself,
@@ -141,6 +142,12 @@ answer_prompt() {
   note "answered '$key' via POST /api/agents/${window}/answer-prompt"
 }
 
+# record_count <file> — how many records the fake appended to a state file.
+record_count() { if [[ -f "$1" ]]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
+
+# has_records <file> <n> — exit 0 once the file holds at least n records.
+has_records() { (( $(record_count "$1") >= $2 )); }
+
 # ---------------------------------------------------------------------------
 step "preflight"
 # ---------------------------------------------------------------------------
@@ -220,45 +227,52 @@ WORKTREE=$(sbdd_field "$CARD_ID" worktree)
 smoke_assert_worker_cwd "$CARD_ID" "$WORKTREE"
 
 # ---------------------------------------------------------------------------
-step "the launch argv matches the OpenCode 1.18.23 contract"
+step "the launch matches the persistent OpenCode worker contract"
 # ---------------------------------------------------------------------------
-# The fake exits with an "error:" line on any other argv shape, which the
-# dispatcher's startup-failure scan turns into an immediate bootstrap failure —
-# so reaching this assertion at all already means the contract held. Reading the
-# archived argv additionally pins the flag values, which pane capture would wrap
-# and truncate.
-ARGV_FILE=$(smoke_opencode_state_file "$WORKTREE" argv.json)
-wait_for 30 500 "the fake opencode to archive its launch argv" test -s "$ARGV_FILE"
+# The fake refuses any other argv or API shape, so reaching a recorded prompt
+# already means the contract held. The records additionally pin the values.
+INVOCATIONS=$(smoke_opencode_state_file "$WORKTREE" invocations.jsonl)
+SESSIONS=$(smoke_opencode_state_file "$WORKTREE" sessions.jsonl)
+PROMPTS=$(smoke_opencode_state_file "$WORKTREE" prompts.jsonl)
+wait_for 30 500 "the fake opencode to accept the kickoff prompt" has_records "$PROMPTS" 1
 
-python3 - "$ARGV_FILE" "$CARD_ID" <<'PYEOF' || fail "launch argv does not match the OpenCode contract"
-import json, sys
+python3 - "$INVOCATIONS" "$SESSIONS" "$PROMPTS" "$CARD_ID" <<'PYEOF' || fail "launch does not match the OpenCode worker contract"
+import json, os, sys
 
-argv = json.load(open(sys.argv[1]))
-card = sys.argv[2]
-want_prefix = ["run", "--interactive", "--auto",
-               "--model", "openrouter/z-ai/glm-5.3-flash",
-               "--variant", "high", "--title"]
-if argv[:len(want_prefix)] != want_prefix:
-    print("argv prefix mismatch: %r" % (argv[:len(want_prefix)],), file=sys.stderr)
-    sys.exit(1)
-correlation, sep, kickoff = argv[len(want_prefix)], argv[len(want_prefix) + 1], argv[len(want_prefix) + 2]
-if len(argv) != len(want_prefix) + 3:
-    print("unexpected trailing argv: %r" % (argv,), file=sys.stderr)
-    sys.exit(1)
-if sep != "--":
-    print("kickoff is not separated by --: %r" % (sep,), file=sys.stderr)
-    sys.exit(1)
-# The correlation ID is the session-binding key: it must be unique per spawn and
-# identify this card.
-if not correlation.startswith("orcha-%s-" % card):
-    print("correlation ID %r does not identify %s" % (correlation, card), file=sys.stderr)
-    sys.exit(1)
-if ("bdd show %s" % card) not in kickoff:
-    print("kickoff does not carry the card brief", file=sys.stderr)
-    sys.exit(1)
-print("argv OK: correlation=%s kickoff=%d bytes" % (correlation, len(kickoff)))
+load = lambda path: [json.loads(line) for line in open(path)]
+invocations, sessions, prompts = (load(p) for p in sys.argv[1:4])
+card = sys.argv[4]
+
+def check(ok, what):
+    if not ok:
+        sys.exit("%s: invocations=%r sessions=%r" % (what, invocations, sessions))
+
+check(len(invocations) == 2, "want one bootstrap server and one TUI")
+serve, tui = invocations
+check(serve["argv"][0] == "serve", "first process is not the bootstrap server")
+check(len(sessions) == 1, "want exactly one created session")
+session = sessions[0]
+# The correlation ID is the session-binding key: it must identify this card.
+check(session["title"].startswith("orcha-%s-" % card), "title does not identify the card")
+argv = tui["argv"]
+check("--auto" in argv, "TUI is not in auto mode")
+check(argv[argv.index("--session") + 1] == session["id"], "TUI opened another session")
+check(argv[argv.index("--model") + 1] == "openrouter/z-ai/glm-5.3-flash", "wrong TUI model")
+check(len(prompts) == 1 and prompts[0]["session"] == session["id"], "want one kickoff on that session")
+body = prompts[0]["body"]
+check(body["model"] == {"providerID": "openrouter", "modelID": "z-ai/glm-5.3-flash"}, "wrong prompt model")
+check(body["variant"] == "high", "wrong prompt variant")
+text = body["parts"][0]["text"]
+check(("bdd show %s" % card) in text, "kickoff does not carry the card brief")
+# The bootstrap server must not outlive session creation.
+try:
+    os.kill(serve["pid"], 0)
+    sys.exit("bootstrap server pid %d is still running" % serve["pid"])
+except ProcessLookupError:
+    pass
+print("contract OK: title=%s kickoff=%d bytes" % (session["title"], len(text)))
 PYEOF
-note "launch argv verified from $ARGV_FILE"
+note "worker contract verified from $FAKE_OPENCODE_STATE_DIR"
 
 # ---------------------------------------------------------------------------
 step "the kickoff is recorded as a user turn in the OpenCode database"
@@ -388,7 +402,7 @@ step "OpenCode premature stop: orcha continues the same session"
 # complete: no marker, no commit, no permission dialog - just a kickoff turn,
 # a step-finish(reason=stop) part, and an immediate exit. The tmux window
 # disappears with the card untouched. orcha must recognize this as recoverable
-# and relaunch `opencode run --session <id>` against the very same session,
+# and reopen the TUI with `--session <id>` on the very same session,
 # not release the card back to the ready queue and redispatch fresh.
 CONT_ID=$(sbdd_create "Exercise the opencode premature-stop continuation" \
   "Simulate a normal stop before the tool call, then verify orcha continues the same session." 2 \
@@ -401,25 +415,10 @@ poll_until 30 1 "card $CONT_ID to be in_progress" \
 CONT_WORKTREE=$(sbdd_field "$CONT_ID" worktree)
 [[ -n "$CONT_WORKTREE" ]] || fail "daemon did not persist a worktree path on $CONT_ID"
 
-ARGV1_FILE=$(smoke_opencode_state_file "$CONT_WORKTREE" argv.json)
-wait_for 30 500 "the fake opencode to archive its first-run argv" test -s "$ARGV1_FILE"
-python3 - "$ARGV1_FILE" <<'PYEOF' || fail "first launch argv did not match a fresh --title launch"
-import json, sys
-argv = json.load(open(sys.argv[1]))
-if "--session" in argv:
-    print("first launch already carries --session: %r" % (argv,), file=sys.stderr)
-    sys.exit(1)
-if "--title" not in argv:
-    print("first launch is missing --title: %r" % (argv,), file=sys.stderr)
-    sys.exit(1)
-PYEOF
-note "first launch argv verified fresh (--title, no --session)"
-# Snapshotted to a separate file, not a shell variable: the argv blob embeds
-# the full kickoff prompt verbatim, backticks and all, and interpolating that
-# into a bash -c command string (even single-quoted) would hand the outer
-# shell backtick command substitution to run on arbitrary prompt text.
-ARGV1_SNAPSHOT=$(mktemp)
-cp "$ARGV1_FILE" "$ARGV1_SNAPSHOT"
+CONT_INVOCATIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" invocations.jsonl)
+CONT_SESSIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" sessions.jsonl)
+CONT_PROMPTS=$(smoke_opencode_state_file "$CONT_WORKTREE" prompts.jsonl)
+wait_for 30 500 "the first kickoff prompt of $CONT_ID" has_records "$CONT_PROMPTS" 1
 
 wait_for 20 500 "the fake opencode database to record the first session for $CONT_ID" \
   bash -c "sqlite3 '$FAKE_OPENCODE_DB' \"select id from session where directory = '${CONT_WORKTREE}';\" | grep -q ."
@@ -443,25 +442,14 @@ CONT_STATUS1=$(git -C "$CONT_WORKTREE" status --porcelain)
   || fail "worktree $CONT_WORKTREE is not clean after the first premature-stop run: $CONT_STATUS1"
 note "worktree $CONT_WORKTREE clean at HEAD $CONT_HEAD1 after the first premature-stop run, no commit"
 
-# The fake exits immediately after that write - no idle, no marker, no
-# permission dialog - so its window dies on its own, almost immediately, and
-# without any daemon action: there is no reliable window of wall-clock time in
-# which a shell loop can catch the card "mid-recovery" between the window
-# dying and the continuation launching. `smoke_wait_window` alone is not a
-# safe sync point here: it matches on card id only, so it can (and does)
-# succeed immediately against the still-alive first-run window, long before
-# the first-run window has died and reconciliation has run. The real,
-# non-racy sync point is the argv.json file itself changing: the fake
-# archives every accepted launch's argv to the same path, overwriting it, so
-# a change in its content is proof a *second* `opencode run` invocation has
-# actually been accepted - which can only happen after the first window died
-# and the daemon relaunched. Only once that has happened is it meaningful to
-# assert the card/worktree outcome below.
-ARGV2_FILE=$(smoke_opencode_state_file "$CONT_WORKTREE" argv.json)
-wait_for 45 1000 "a second opencode launch to overwrite $ARGV2_FILE" \
-  bash -c '[[ -s "$1" ]] && ! cmp -s "$1" "$2"' _ "$ARGV2_FILE" "$ARGV1_SNAPSHOT"
-note "second opencode launch recorded a new argv for $CONT_ID"
-rm -f "$ARGV1_SNAPSHOT"
+# The TUI exits shortly after that write - no idle, no marker, no permission
+# dialog - so its window dies without any daemon action. `smoke_wait_window`
+# alone is not a safe sync point: it matches on card id only and can succeed
+# against the still-alive first-run window. A second prompt_async record is
+# proof that a new TUI was launched and handed the continuation, which can only
+# happen after the first window died and the daemon relaunched.
+wait_for 45 1000 "a continuation prompt for $CONT_ID" has_records "$CONT_PROMPTS" 2
+note "the fake recorded a second prompt for $CONT_ID"
 
 smoke_wait_window "$CONT_ID" 45
 smoke_assert_worker_cwd "$CONT_ID" "$CONT_WORKTREE"
@@ -494,22 +482,30 @@ CONT_STATUS2=$(git -C "$CONT_WORKTREE" status --porcelain)
   || fail "worktree $CONT_WORKTREE is not clean after the continuation launch: $CONT_STATUS2"
 note "worktree $CONT_WORKTREE still clean at HEAD $CONT_HEAD2 after the continuation launch, no commit"
 
-python3 - "$ARGV2_FILE" "$SESSION1" <<'PYEOF' || fail "the second launch did not continue session $SESSION1"
+python3 - "$CONT_INVOCATIONS" "$CONT_SESSIONS" "$CONT_PROMPTS" "$SESSION1" <<'PYEOF' || fail "the second launch did not continue session $SESSION1"
 import json, sys
-argv = json.load(open(sys.argv[1]))
-session1 = sys.argv[2]
-if "--title" in argv:
-    print("second launch still carries --title: %r" % (argv,), file=sys.stderr)
-    sys.exit(1)
-if "--session" not in argv:
-    print("second launch has no --session: %r" % (argv,), file=sys.stderr)
-    sys.exit(1)
-got = argv[argv.index("--session") + 1]
-if got != session1:
-    print("second launch continues session %r, want %r" % (got, session1), file=sys.stderr)
-    sys.exit(1)
+
+load = lambda path: [json.loads(line) for line in open(path)]
+invocations, sessions, prompts = (load(p) for p in sys.argv[1:4])
+session1 = sys.argv[4]
+
+def check(ok, what):
+    if not ok:
+        sys.exit("%s: invocations=%r sessions=%r" % (what, invocations, sessions))
+
+kinds = ["serve" if i["argv"][0] == "serve" else "tui" for i in invocations]
+# A resume starts the TUI alone: no bootstrap server and no new session.
+check(kinds == ["serve", "tui", "tui"], "unexpected process sequence")
+check([s["id"] for s in sessions] == [session1], "want only the original session")
+for invocation in invocations[1:]:
+    argv = invocation["argv"]
+    check(argv[argv.index("--session") + 1] == session1, "TUI opened another session")
+check([p["session"] for p in prompts] == [session1, session1], "prompts left the session")
+first, second = (p["body"] for p in prompts)
+check(first["parts"] != second["parts"], "the kickoff was replayed instead of a continuation prompt")
+check((second["model"], second["variant"]) == (first["model"], first["variant"]), "model or variant changed")
 PYEOF
-note "second launch argv verified: --session $SESSION1, no --title"
+note "continuation verified: TUI and prompt_async on $SESSION1, no new session"
 
 SESSION_ROWS=$(oc_sql "select count(*) from session where id = '${SESSION1}';")
 [[ "$SESSION_ROWS" == "1" ]] \
@@ -532,8 +528,8 @@ card_notes_contain "$CONT_ID" "no live window and no recoverable work" \
   && fail "card $CONT_ID carries the release-and-abandon note; the continuation regressed to release + fresh dispatch"
 note "no release-and-abandon note on $CONT_ID"
 
-# The continuation run idles (mode premature-stop behaves like `ready` once it
-# has --session on argv), so its window is stable and safe to name now.
+# The continuation run idles (mode premature-stop behaves like `ready` once the
+# session already has a turn), so its window is stable and safe to name now.
 WIN2=$(smoke_window_for "$CONT_ID")
 [[ -n "$WIN2" ]] || fail "no continuation window resolved for $CONT_ID"
 note "continuation window: $WIN2"

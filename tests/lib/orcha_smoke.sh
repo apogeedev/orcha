@@ -581,12 +581,8 @@ smoke_workspace_file() {
 # Sets: FAKE_OPENCODE_DIR, FAKE_OPENCODE_DB, FAKE_OPENCODE_STATE_DIR.
 #
 # Unlike smoke_write_fake_claude, this fake is a compiled binary rather than a
-# shell script, because OpenCode's readiness contract inspects the process
-# itself: agentruntime.IsLive requires tmux's #{pane_current_command} to be
-# `opencode` (or `opencode-*`), and tmux reports a script's interpreter, so a
-# `#!/usr/bin/env bash` fake is rejected as "bootstrap failed before ready".
-# Copying a system binary under an opencode-* name does not work either — macOS
-# kills a copy of a signed system binary on exec. See tests/fakeopencode.
+# shell script: it stands in for both OpenCode's HTTP server and its TUI, and
+# writes its SQLite database. See tests/fakeopencode.
 #
 # The database lives inside the throwaway instance, reached through the
 # supported ORCHA_OPENCODE_DB_PATH override, so the real
@@ -644,7 +640,8 @@ YAML
 }
 
 # smoke_opencode_state_file <worktree-path> <suffix> — echo the path the fake
-# opencode archives per launch directory (argv.json, answers.txt).
+# opencode records per launch directory (invocations.jsonl, sessions.jsonl,
+# prompts.jsonl, answers.txt).
 smoke_opencode_state_file() {
   printf '%s/%s.%s\n' "$FAKE_OPENCODE_STATE_DIR" "$(basename "$1")" "$2"
 }
