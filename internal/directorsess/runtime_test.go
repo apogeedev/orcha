@@ -2069,33 +2069,42 @@ func TestSendPromptFollowUp_EmptyClaudeSessionIDUsesUnverifiedPath(t *testing.T)
 	}
 }
 
-// TestSendPromptFollowUp_CodexFamilyUsesUnverifiedPath verifies AC4's other
-// fallback condition: a codex-family session uses the plain unverified
-// tmux.SendPrompt path even if a ClaudeSessionID happens to be persisted on
-// its row (defensive — codex sessions never actually set one).
-func TestSendPromptFollowUp_CodexFamilyUsesUnverifiedPath(t *testing.T) {
+func TestSendPromptFollowUp_CodexRejectsWrongModeTurn(t *testing.T) {
 	store := openTestStoreRT(t)
-	fr := newFakeRunner(map[string]string{"send-keys": ""})
+	fr := newFakeRunner(map[string]string{"capture-pane": "  Plan mode"})
 	rt := makeRuntimeWithFake(t, store, fr)
-	verifierCalled := false
-	rt.verifyClaudeSessionUserTurnFn = func(context.Context, string, string, time.Time, string, time.Duration) (bool, error) {
-		verifierCalled = true
-		return true, nil
-	}
+	cs := openTestConvStore(t)
+	rt.convStore = cs
 
-	sess, err := store.Create(context.Background(), "codex", false, "test", "@70c")
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "codex", true, "test", "@70c")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := store.SetClaudeSessionID(context.Background(), sess.ID, "should-be-ignored-for-codex"); err != nil {
-		t.Fatalf("SetClaudeSessionID: %v", err)
+	convKey := "director:" + sess.ID
+	if _, err := cs.GetOrCreateConversation(ctx, convKey, "", ""); err != nil {
+		t.Fatal(err)
 	}
-
-	if err := rt.SendPrompt(context.Background(), sess.ID, "follow up", false); err != nil {
-		t.Fatalf("SendPrompt: %v", err)
+	rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "send-keys" && args[len(args)-1] == "Enter" {
+			err := cs.AppendSyntheticMessages(ctx, convKey, []conversation.MessageEvent{
+				{Role: "collaboration_mode", PayloadJSON: `{"payload":{"collaboration_mode_kind":"default"}}`, Ts: time.Now()},
+				{Role: "user", RenderedText: "USER: follow up\n\n", Ts: time.Now()},
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		return fr.run(ctx, args...)
+	}))
+	if err := rt.SendPrompt(ctx, sess.ID, "follow up", true); err == nil || !strings.Contains(err.Error(), `mode "default"`) {
+		t.Fatalf("SendPrompt error = %v, want verification failure for Default mode", err)
 	}
-	if verifierCalled {
-		t.Error("verifyClaudeSessionUserTurnFn must not be called for a codex-family session")
+	if keys := collectSendKeysCalls(fr.calledWith("send-keys")); !slices.Equal(keys, []string{"Enter"}) {
+		t.Fatalf("send keys = %q, want one submission", keys)
+	}
+	if msgs, err := store.Messages(ctx, sess.ID, 0, 10); err != nil || len(msgs) != 0 {
+		t.Fatalf("director messages = %v, err = %v, want no persisted follow-up", msgs, err)
 	}
 }
 
@@ -5317,7 +5326,6 @@ func TestAnswerPlan_CodexRejectSends3AndReplanIsIdempotent(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	rt := NewRuntime(store, tmux.New(tmux.WithRunner(fr.run)), reg, "test-session", t.TempDir(), "", cs)
-	rt.verifyClaudeSessionUserTurnFn = alwaysVerifiedFn
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
 
 	sess, err := store.Create(context.Background(), "codex", true, "test", "@codex-reject")
@@ -5342,6 +5350,18 @@ func TestAnswerPlan_CodexRejectSends3AndReplanIsIdempotent(t *testing.T) {
 	if err := rt.AnswerPlan(context.Background(), sess.ID, "reject", ""); err != nil {
 		t.Fatalf("AnswerPlan reject: %v", err)
 	}
+	rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "send-keys" && args[len(args)-1] == "Enter" {
+			err := cs.AppendSyntheticMessages(ctx, convKey, []conversation.MessageEvent{
+				{Role: "collaboration_mode", PayloadJSON: `{"payload":{"collaboration_mode_kind":"plan"}}`, Ts: time.Now()},
+				{Role: "user", RenderedText: "USER: revise the plan\n\n", Ts: time.Now()},
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		return fr.run(ctx, args...)
+	}))
 	if err := rt.SendPrompt(context.Background(), sess.ID, "revise the plan", true); err != nil {
 		t.Fatalf("SendPrompt replan: %v", err)
 	}

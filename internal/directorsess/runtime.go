@@ -327,6 +327,7 @@ type directorTmux interface {
 	SendLiteral(ctx context.Context, session, window, text string) error
 	SendPrompt(ctx context.Context, session, window, prompt string) error
 	SendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error
+	SendCodexPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error
 }
 
 // Runtime manages live director sessions. One Runtime is shared per daemon.
@@ -2101,12 +2102,12 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 	return nil
 }
 
-// SendPrompt delivers a follow-up prompt to the running claude TUI and records
+// SendPrompt delivers a follow-up prompt to the running TUI and records
 // it as a user message in the store.
 //
 // When planMode is true, the stored text is prefixed with "Plan Mode\n\n" so
 // the chat UI can render the Plan Mode pill on the user bubble. The prefix is
-// NOT forwarded to the claude process — only the original text is sent.
+// NOT forwarded to the runtime — only the original text is sent.
 //
 // When planMode is true, SendPrompt re-enters plan mode in the TUI before
 // delivering the prompt, completing a full re-plan cycle:
@@ -2122,10 +2123,12 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	if err != nil {
 		return fmt.Errorf("directorsess/runtime: get session: %w", err)
 	}
+	agent, agentFound := r.registry.Get(sess.AgentName)
+	isCodex := agentFound && agent.Family == agentcfg.FamilyCodex
 	if planMode {
 		transitioning := !sess.PlanMode
 		runtimeName := agentruntime.Claude
-		if agent, ok := r.registry.Get(sess.AgentName); ok && agent.Family == agentcfg.FamilyCodex {
+		if isCodex {
 			runtimeName = agentruntime.Codex
 		}
 
@@ -2149,7 +2152,7 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 				return fmt.Errorf("directorsess/runtime: update plan mode: %w", err)
 			}
 			// Re-arm the one-shot TUI approval detector for the new plan cycle.
-			if agent, ok := r.registry.Get(sess.AgentName); ok {
+			if agentFound {
 				r.startTuiApprovalDetector(sessionID, sess.TmuxWindow, *agent)
 			}
 		}
@@ -2161,16 +2164,19 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	// send fails (e.g. the window is already gone), we skip the DB write so
 	// we don't create an orphaned user message for a prompt never delivered.
 	//
-	// Sessions with a persisted ClaudeSessionID (set by Spawn at launch) use
-	// transcript-verified delivery so a Claude Code TUI rendering change that
-	// makes ❯ prefix a submitted turn (as in 2.1.251) cannot cause a false
-	// "still in input" retry storm on a follow-up prompt the same way it did
-	// for the kickoff. Sessions created before this change, and codex-family
-	// sessions, have no persisted ClaudeSessionID and keep using the
-	// unverified path.
-	agent, ok := r.registry.Get(sess.AgentName)
-	isClaude := ok && agent.Family == agentcfg.FamilyClaude
-	if isClaude && sess.ClaudeSessionID != "" {
+	switch {
+	case isCodex && promptText != "":
+		if r.convStore == nil {
+			return errors.New("directorsess/runtime: Codex follow-up verification requires conversation capture")
+		}
+		baseline := time.Now()
+		verify := func(vctx context.Context) (bool, error) {
+			return r.waitForCodexFollowup(vctx, "director:"+sessionID, baseline, promptText, planMode)
+		}
+		if err := r.tmux.SendCodexPromptVerified(ctx, r.projectName, sess.TmuxWindow, promptText, verify); err != nil {
+			return fmt.Errorf("directorsess/runtime: send prompt: %w", err)
+		}
+	case agentFound && agent.Family == agentcfg.FamilyClaude && sess.ClaudeSessionID != "":
 		baseline := time.Now()
 		needle := conversation.PasteNeedle(promptText)
 		verify := func(vctx context.Context) (bool, error) {
@@ -2179,8 +2185,10 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 		if err := r.tmux.SendPromptVerified(ctx, r.projectName, sess.TmuxWindow, promptText, verify); err != nil {
 			return fmt.Errorf("directorsess/runtime: send prompt: %w", err)
 		}
-	} else if err := r.tmux.SendPrompt(ctx, r.projectName, sess.TmuxWindow, promptText); err != nil {
-		return fmt.Errorf("directorsess/runtime: send prompt: %w", err)
+	default:
+		if err := r.tmux.SendPrompt(ctx, r.projectName, sess.TmuxWindow, promptText); err != nil {
+			return fmt.Errorf("directorsess/runtime: send prompt: %w", err)
+		}
 	}
 
 	storedText := promptText
@@ -2196,6 +2204,52 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 		return fmt.Errorf("directorsess/runtime: update last activity: %w", err)
 	}
 	return nil
+}
+
+// waitForCodexFollowup reads only the rollout events captured for this director
+// session. A matching message in another window or from an earlier send cannot
+// acknowledge the current prompt.
+func (r *Runtime) waitForCodexFollowup(ctx context.Context, convKey string, baseline time.Time, prompt string, planMode bool) (bool, error) {
+	deadline := time.NewTimer(kickoffVerifyDeadlineDefault)
+	defer deadline.Stop()
+	poll := time.NewTicker(codexKickoffModeConfirmPollInterval)
+	defer poll.Stop()
+
+	want := strings.TrimSpace(strings.ReplaceAll(prompt, "\r\n", "\n"))
+	var since int64
+	var mode string
+	for {
+		msgs, _, err := r.convStore.ListMessages(ctx, convKey, since, 1000)
+		if err != nil {
+			return false, err
+		}
+		for _, msg := range msgs {
+			since = msg.Seq
+			if msg.Ts.Before(baseline) {
+				continue
+			}
+			if msg.Role == "collaboration_mode" {
+				mode = latestCodexCollaborationMode([]conversation.Message{msg})
+			}
+			if msg.Role != "user" || want == "" || strings.TrimSpace(strings.TrimPrefix(msg.RenderedText, "USER: ")) != want {
+				continue
+			}
+			if planMode && mode != "plan" {
+				return false, fmt.Errorf("Codex recorded the follow-up without Plan mode confirmation (mode %q)", mode)
+			}
+			return true, nil
+		}
+		if len(msgs) == 1000 {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-deadline.C:
+			return false, nil
+		case <-poll.C:
+		}
+	}
 }
 
 // SetPlanMode drives the director pane directly into (enabled=true) or out of

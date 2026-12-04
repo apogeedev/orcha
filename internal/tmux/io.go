@@ -107,7 +107,7 @@ func (c *Client) SendPrompt(ctx context.Context, session, window, prompt string)
 		if err := c.sendViaBuffer(ctx, target, prompt); err != nil {
 			return err
 		}
-		if err := c.waitForPasteRendered(ctx, target, pasteNeedleN(prompt, effectiveMax)); err != nil {
+		if err := c.waitForPasteRendered(ctx, target, pasteNeedleN(prompt, effectiveMax), nil); err != nil {
 			return err
 		}
 		// Give Claude's terminal parser time to process \e[201~ and exit
@@ -361,7 +361,14 @@ func (c *Client) paneWidth(ctx context.Context, target string) int {
 // contains codexFoldedPasteMarker — the folded-placeholder form the codex CLI
 // composer renders for long pastes. Returns an error if none of these
 // conditions is satisfied within sendPromptPasteRenderTimeout.
-func (c *Client) waitForPasteRendered(ctx context.Context, target, needle string) error {
+func (c *Client) waitForPasteRendered(ctx context.Context, target, needle string, draftVisible func(string) bool) error {
+	if draftVisible == nil {
+		draftVisible = func(pane string) bool {
+			return promptStillInInput(pane, needle, -1) ||
+				strings.Contains(pane, claudeFoldedPasteMarker) ||
+				strings.Contains(pane, codexFoldedPasteMarker)
+		}
+	}
 	deadline := time.Now().Add(sendPromptPasteRenderTimeout)
 	pollTicker := time.NewTicker(sendPromptPasteRenderInterval)
 	defer pollTicker.Stop()
@@ -370,8 +377,7 @@ func (c *Client) waitForPasteRendered(ctx context.Context, target, needle string
 		if err != nil {
 			return fmt.Errorf("capture-pane waiting for paste on %s: %w", target, err)
 		}
-		pane := string(out)
-		if promptStillInInput(pane, needle, -1) || strings.Contains(pane, claudeFoldedPasteMarker) || strings.Contains(pane, codexFoldedPasteMarker) {
+		if draftVisible(string(out)) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -466,6 +472,19 @@ func pasteNeedleN(prompt string, maxLen int) string {
 // (e.g. a prior one), so that case is also treated as not-yet-delivered and
 // retried the same way a false verify result is.
 func (c *Client) SendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error {
+	return c.sendPromptVerified(ctx, session, window, prompt, verify, false)
+}
+
+// SendCodexPromptVerified pastes a follow-up once and requires transcript
+// verification. It retries Enter only while the Codex composer holds the draft.
+func (c *Client) SendCodexPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error {
+	if verify == nil {
+		return errors.New("tmux: Codex prompt requires a transcript verifier")
+	}
+	return c.sendPromptVerified(ctx, session, window, prompt, verify, true)
+}
+
+func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error), codex bool) error {
 	if err := validateName(session); err != nil {
 		return err
 	}
@@ -475,11 +494,17 @@ func (c *Client) SendPromptVerified(ctx context.Context, session, window, prompt
 
 	target := windowTarget(session, window)
 
-	if len(prompt) > inlinePromptThreshold {
+	if len(prompt) > inlinePromptThreshold || (codex && strings.ContainsAny(prompt, "\r\n")) {
 		if err := c.sendViaBuffer(ctx, target, prompt); err != nil {
 			return err
 		}
-		if err := c.waitForPasteRendered(ctx, target, pasteNeedle(prompt)); err != nil {
+		var draftVisible func(string) bool
+		if codex {
+			draftVisible = func(pane string) bool {
+				return codexComposerContainsDraft(pane, prompt, c.cursorRow(ctx, target))
+			}
+		}
+		if err := c.waitForPasteRendered(ctx, target, pasteNeedle(prompt), draftVisible); err != nil {
 			return err
 		}
 		time.Sleep(sendPromptPasteSettleDelay)
@@ -498,6 +523,9 @@ func (c *Client) SendPromptVerified(ctx context.Context, session, window, prompt
 	// no prompt content to fold or verify a turn for.
 	if prompt == "" {
 		return nil
+	}
+	if codex {
+		return c.verifyCodexSubmission(ctx, session, window, target, prompt, verify)
 	}
 
 	// foldedSeen records whether the most recent attempt found a folded-paste
@@ -564,6 +592,61 @@ func (c *Client) SendPromptVerified(ctx context.Context, session, window, prompt
 		return fmt.Errorf("tmux: prompt to %s: folded paste still in input after %d Enter attempts", target, sendPromptMaxRetries+1)
 	}
 	return fmt.Errorf("tmux: prompt to %s: claude did not record a user turn after %d Enter attempts", target, sendPromptMaxRetries+1)
+}
+
+func (c *Client) verifyCodexSubmission(ctx context.Context, session, window, target, prompt string, verify func(context.Context) (bool, error)) error {
+	for attempt := 0; ; attempt++ {
+		ok, err := verify(ctx)
+		if err != nil {
+			return fmt.Errorf("tmux: verify user turn for %s: %w", target, err)
+		}
+		if ok {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pane, err := c.CapturePane(ctx, session, window, sendPromptCaptureLines)
+		if err != nil {
+			return err
+		}
+		if codexComposerContainsDraft(pane, prompt, c.cursorRow(ctx, target)) {
+			if attempt < sendPromptMaxRetries {
+				if err := c.SendKey(ctx, session, window, "Enter"); err != nil {
+					return err
+				}
+				continue
+			}
+			return fmt.Errorf("tmux: prompt to %s: draft still in Codex composer after %d Enter attempts", target, attempt+1)
+		}
+		return fmt.Errorf("tmux: prompt to %s: Codex did not record the user turn", target)
+	}
+}
+
+func codexComposerContainsDraft(pane, prompt string, cursorRow int) bool {
+	lines := strings.Split(strings.TrimRight(pane, "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		draft, ok := strings.CutPrefix(line, "›")
+		if !ok {
+			continue
+		}
+		// Codex wraps composer text across indented rows. The last composer
+		// glyph distinguishes the draft from the submitted prompt above it.
+		end := i + 1
+		for end < len(lines) && (strings.HasPrefix(lines[end], "  ") || lines[end] == "") {
+			end++
+		}
+		if cursorRow < i || cursorRow >= end {
+			return false
+		}
+		composer := draft + "\n" + strings.Join(lines[i+1:end], "\n")
+		// Ignore spaces inserted by wrapping, including breaks within words.
+		needle := strings.Join(strings.Fields(pasteNeedle(prompt)), "")
+		return strings.Contains(draft, codexFoldedPasteMarker) ||
+			(needle != "" && strings.Contains(strings.Join(strings.Fields(composer), ""), needle))
+	}
+	return false
 }
 
 // foldedPasteStillInInput reports whether a folded-paste placeholder is still

@@ -1686,6 +1686,60 @@ func waitForCurrentCommand(t *testing.T, c *Client, session, window string, ok f
 	return last
 }
 
+func TestSendCodexPromptVerifiedRetriesOnlyVisibleDraft(t *testing.T) {
+	const prompt = "Revise the plan.\nUse the revised title."
+	tests := []struct {
+		name       string
+		pane       string
+		cursorRow  string
+		wantEnters int
+	}{
+		{"wrapped draft", "› Revise the plan.\n\n  Use the revised\n  title.\n\n  Plan mode", "3", 2},
+		{"folded draft", "› [Pasted Content 40 chars]\n\n  Plan mode", "0", 2},
+		{"submitted text above composer", "› Revise the plan.\n  Use the revised title.\n\n› Suggest a change\n\n  Plan mode", "3", 1},
+		{"composer absent", "› Revise the plan.\n  Use the revised title.\n\n• Working\n", "3", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var pastes, enters int
+			runner := func(_ context.Context, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "display-message":
+					if lastArg(args) == "#{cursor_y}" {
+						if enters == 0 {
+							return []byte("0"), nil
+						}
+						return []byte(tt.cursorRow), nil
+					}
+					return []byte("1"), nil
+				case "paste-buffer":
+					pastes++
+				case "capture-pane":
+					if enters == 0 {
+						return []byte("› [Pasted Content 40 chars]"), nil
+					}
+					return []byte(tt.pane), nil
+				case "send-keys":
+					if lastArg(args) == "Enter" {
+						enters++
+					}
+				}
+				return nil, nil
+			}
+			client := New(WithRunner(runner))
+			err := client.SendCodexPromptVerified(context.Background(), "sess", "win", prompt, func(context.Context) (bool, error) {
+				return enters == 2, nil
+			})
+			if pastes != 1 || enters != tt.wantEnters {
+				t.Fatalf("pastes = %d, Enter sends = %d, want 1 paste and %d Enter sends", pastes, enters, tt.wantEnters)
+			}
+			if (err == nil) != (tt.wantEnters == 2) {
+				t.Fatalf("SendCodexPromptVerified() error = %v after %d Enter sends", err, enters)
+			}
+		})
+	}
+}
+
 func TestSendPromptVerifiedRetryOnFalseThenTrue(t *testing.T) {
 	// verifier returns false on first call, true on second → exactly one Enter
 	// retry, function returns nil.
