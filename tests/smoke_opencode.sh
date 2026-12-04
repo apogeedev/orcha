@@ -102,6 +102,12 @@ for a in json.load(sys.stdin):
 ' "$1" "$2"
 }
 
+# worktree_persisted <card-id> — exit 0 once the card records a worktree path.
+worktree_persisted() {
+  local path
+  path=$(sbdd_field "$1" worktree) && [[ -n "$path" && "$path" != "None" ]]
+}
+
 # card_notes_contain <card-id> <needle> — exit 0 when any note body on the
 # card contains needle. Used for the negative check that the continuation
 # path never leaves the old release-and-abandon note behind (see
@@ -410,10 +416,15 @@ CONT_ID=$(sbdd_create "Exercise the opencode premature-stop continuation" \
 [[ -n "$CONT_ID" ]] || fail "could not create the premature-stop card"
 note "premature-stop card: $CONT_ID"
 
-poll_until 30 1 "card $CONT_ID to be in_progress" \
-  sbdd_status_is "$CONT_ID" in_progress
+# The daemon claims (in_progress) before it creates and persists the worktree,
+# so wait for the path itself. Do not wait for the window instead: the first
+# run's pane exits almost immediately and can be gone before a poll sees it.
+if ! (wait_for 30 200 "a persisted worktree path on $CONT_ID" worktree_persisted "$CONT_ID"); then
+  sbdd show "$CONT_ID" >&2 || true
+  tail -n 40 "$DAEMON_LOG" >&2 || true
+  fail "daemon did not persist a worktree path on $CONT_ID (card and daemon log above; rerun with KEEP=1 to keep $DAEMON_LOG)"
+fi
 CONT_WORKTREE=$(sbdd_field "$CONT_ID" worktree)
-[[ -n "$CONT_WORKTREE" ]] || fail "daemon did not persist a worktree path on $CONT_ID"
 
 CONT_INVOCATIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" invocations.jsonl)
 CONT_SESSIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" sessions.jsonl)
