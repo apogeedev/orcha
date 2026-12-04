@@ -376,6 +376,28 @@ func (h *harness) pass() {
 	}
 }
 
+func TestOpenCodeReadinessBudgetFlowsToWorker(t *testing.T) {
+	h := newHarness(t, nil)
+	agent := &agentcfg.Agent{Family: agentcfg.FamilyOpencode}
+	for _, tc := range []struct {
+		configured, opencode, claude time.Duration
+	}{
+		{0, agentruntime.DefaultOpencodeReadyTimeout, DefaultReadyTimeout},
+		{25 * time.Second, 25 * time.Second, 25 * time.Second},
+	} {
+		h.d.cfg.ReadyTimeout = tc.configured
+		if got := h.d.readyTimeout(agentruntime.Opencode); got != tc.opencode {
+			t.Errorf("OpenCode dispatch timeout = %v, want %v", got, tc.opencode)
+		}
+		if got := h.d.launchOptions(agent).OpencodeReadyTimeout; got != tc.opencode {
+			t.Errorf("OpenCode worker timeout = %v, want %v", got, tc.opencode)
+		}
+		if got := h.d.readyTimeout(agentruntime.Claude); got != tc.claude {
+			t.Errorf("Claude dispatch timeout = %v, want %v", got, tc.claude)
+		}
+	}
+}
+
 func TestWaitUntilReadyOpencode(t *testing.T) {
 	t.Run("live process with verified user turn is ready without legacy footer", func(t *testing.T) {
 		h := newHarness(t, nil)

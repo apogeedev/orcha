@@ -88,6 +88,7 @@ func run(program string, args []string, stdout, stderr io.Writer) int {
 		flags.StringVar(&opts.CorrelationID, "title", "", "")
 		flags.StringVar(&opts.Model, "model", "", "")
 		flags.StringVar(&opts.Effort, "variant", "", "")
+		flags.DurationVar(&opts.OpencodeReadyTimeout, "ready-timeout", agentruntime.DefaultOpencodeReadyTimeout, "")
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 1 {
 			fmt.Fprintln(stderr, "Error: invalid OpenCode worker launch arguments")
 			return 1

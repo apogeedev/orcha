@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -122,7 +123,9 @@ type LaunchOptions struct {
 	// `opencode --session <id>` instead of starting a fresh one. The
 	// session already exists and retains its original title.
 	OpencodeSessionID string
-	Env               map[string]string
+	// OpencodeReadyTimeout is the dispatch readiness budget for OpenCode.
+	OpencodeReadyTimeout time.Duration
+	Env                  map[string]string
 }
 
 // LaunchArgs returns the argv used to start the runtime. For runtimes that
@@ -171,6 +174,9 @@ func (n Name) LaunchArgs(kickoff string, opts ...LaunchOptions) []string {
 		return args
 	case Opencode:
 		args := []string{OpencodeWorkerCommand}
+		if opt.OpencodeReadyTimeout > 0 {
+			args = append(args, "--ready-timeout", opt.OpencodeReadyTimeout.String())
+		}
 		if sessionID := strings.TrimSpace(opt.OpencodeSessionID); sessionID != "" {
 			args = append(args, "--session", sessionID)
 		} else {

@@ -130,20 +130,37 @@ opencode-family agents have no built-in default. Each one must be declared in `a
 - `model` is required, for example `llamacoder/qwen3-coder-next` or `anthropic/claude-sonnet-4`. orcha refuses to start if it is missing.
 - `reviewer` is required. orcha refuses to start if it is missing.
 - `permission_mode` accepts only `yolo`, which maps to OpenCode's `--auto` permission flag.
-- `effort` is optional. When set, orcha passes it verbatim to `opencode run` as `--variant <effort>`. Examples include `medium`, `high`, `max`, and `minimal`; orcha does not translate the value, so use a value supported by OpenCode and the selected provider.
-- Workers use the OpenCode 1.18.23 interactive-run interface: `opencode run --interactive --auto --model <provider/model> [--variant <effort>] --title <correlation-id> -- <kickoff>`. The opaque title identifies the launched session for readiness verification; the kickoff is supplied at launch, not typed into a TUI afterward.
+- `effort` is optional. Orcha sends it as the kickoff request's `variant` field. Use a value supported by the selected OpenCode provider and model.
+
+Workers use OpenCode's persistent TUI, verified with OpenCode 1.19.6. For a new
+worker, orcha briefly runs `opencode serve` to create a session titled with an
+opaque correlation ID. It then opens that session in tmux with
+`opencode --session <id> --auto --model <provider/model>`. Continuations open
+the existing session directly and keep its title.
+
+Orcha waits for the TUI's auto-mode composer, submits the kickoff text verbatim
+through OpenCode's local API, and verifies the user turn in the OpenCode
+database. The composer stays available for follow-up messages.
+
+This launch requires tmux pane capture and available TCP ports on
+`127.0.0.1`. Orcha binds the bootstrap and TUI API servers to loopback with
+mDNS disabled and sets `OPENCODE_SERVER_USERNAME` and
+`OPENCODE_SERVER_PASSWORD` for those processes using a generated password.
+Set `dispatch.ready-timeout` to give the worker and dispatcher the same
+readiness budget. Without that setting, OpenCode workers get 30 seconds and
+other workers get 5 seconds.
 
 ### OpenCode doctor diagnostics
 
 When at least one opencode-family agent is configured, `orcha doctor` runs the
 OpenCode CLI with that agent's `envs` applied. It verifies `opencode --version`,
-the worker flags shown by `opencode run --help`, `opencode db path`, and the
+the TUI flags shown by `opencode --help`, `opencode db path`, and the
 configured model in `opencode models`; it never refreshes models or changes
 provider settings. `orcha doctor --fix` also makes no OpenCode changes.
 
 - If OpenCode is missing, install it with `npm install -g opencode-ai` and run
   `opencode --version`.
-- If the worker flags are missing, upgrade OpenCode, then run `opencode run --help`.
+- If the TUI flags are missing, upgrade OpenCode, then run `opencode --help`.
 - If the database does not exist, run `opencode` once; if it is inaccessible,
   correct its ownership or permissions and confirm with `opencode db path`.
 - If a configured model is absent, run `opencode models` and either configure

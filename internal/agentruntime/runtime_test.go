@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestLaunchArgs(t *testing.T) {
@@ -177,7 +178,7 @@ func TestLaunchArgsOpencode(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "model only includes interactive run contract",
+			name: "model only uses the worker command",
 			opts: LaunchOptions{Model: "llamacoder/qwen3-coder-next"},
 			want: []string{OpencodeWorkerCommand, "--title", correlationID, "--model", "llamacoder/qwen3-coder-next", "--", prompt},
 		},
@@ -205,6 +206,11 @@ func TestLaunchArgsOpencode(t *testing.T) {
 			name: "session id alone omits title",
 			opts: LaunchOptions{CorrelationID: correlationID, OpencodeSessionID: "ses_abc123"},
 			want: []string{OpencodeWorkerCommand, "--session", "ses_abc123", "--", prompt},
+		},
+		{
+			name: "passes the dispatch readiness budget",
+			opts: LaunchOptions{OpencodeReadyTimeout: 25 * time.Second},
+			want: []string{OpencodeWorkerCommand, "--ready-timeout", "25s", "--title", correlationID, "--", prompt},
 		},
 	}
 

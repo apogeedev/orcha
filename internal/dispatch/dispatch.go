@@ -396,9 +396,6 @@ func New(cfg Config, store Store, classifier Classifier, discoverer RoleDiscover
 	if cfg.Interval <= 0 {
 		cfg.Interval = DefaultInterval
 	}
-	if cfg.ReadyTimeout <= 0 {
-		cfg.ReadyTimeout = DefaultReadyTimeout
-	}
 	if cfg.ReadyPollInterval <= 0 {
 		cfg.ReadyPollInterval = DefaultReadyPollInterval
 	}
@@ -816,7 +813,7 @@ func (d *Dispatcher) launchOptions(agent *agentcfg.Agent, correlationIDs ...stri
 		env[k] = v
 	}
 	env["BDD_WORKSPACE"] = d.cfg.WorkspaceDir
-	return agentruntime.LaunchOptions{
+	opts := agentruntime.LaunchOptions{
 		ClaudePermMode:   agent.ClaudePermMode,
 		CodexPermMode:    agent.CodexPermMode,
 		OpencodePermMode: agent.OpencodePermMode,
@@ -825,6 +822,10 @@ func (d *Dispatcher) launchOptions(agent *agentcfg.Agent, correlationIDs ...stri
 		CorrelationID:    correlationID,
 		Env:              env,
 	}
+	if agent.Family == agentcfg.FamilyOpencode {
+		opts.OpencodeReadyTimeout = d.readyTimeout(agentruntime.Opencode)
+	}
+	return opts
 }
 
 // reviewerRoleFor maps an implementation role to its reviewer role.

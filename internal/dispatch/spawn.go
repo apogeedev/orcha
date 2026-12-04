@@ -727,19 +727,30 @@ func (d *Dispatcher) sendPrompt(ctx context.Context, w *worker, cwd, prompt stri
 	return d.tmux.SendPrompt(ctx, d.cfg.Session, w.window, prompt)
 }
 
+func (d *Dispatcher) readyTimeout(runtimeName agentruntime.Name) time.Duration {
+	if d.cfg.ReadyTimeout > 0 {
+		return d.cfg.ReadyTimeout
+	}
+	if runtimeName == agentruntime.Opencode {
+		return agentruntime.DefaultOpencodeReadyTimeout
+	}
+	return DefaultReadyTimeout
+}
+
 // waitUntilReady polls the fresh window until the runtime shows an
 // interactive prompt, a rate-limit dialog appears, or the ready timeout
 // elapses.
 func (d *Dispatcher) waitUntilReady(ctx context.Context, window string, runtimeName agentruntime.Name, cwd, correlationID, prompt string) error {
-	deadline := d.now().Add(d.cfg.ReadyTimeout)
+	timeout := d.readyTimeout(runtimeName)
+	deadline := d.now().Add(timeout)
 	var lastErr error
 
 	for {
 		if d.now().After(deadline) {
 			if lastErr != nil {
-				return fmt.Errorf("timeout after %s: %w", d.cfg.ReadyTimeout, lastErr)
+				return fmt.Errorf("timeout after %s: %w", timeout, lastErr)
 			}
-			return fmt.Errorf("timeout after %s waiting for prompt", d.cfg.ReadyTimeout)
+			return fmt.Errorf("timeout after %s waiting for prompt", timeout)
 		}
 
 		state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, window, defaultReadyCaptureLines)

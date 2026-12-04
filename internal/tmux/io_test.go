@@ -323,6 +323,38 @@ func TestCurrentCommandReportsForegroundProcess(t *testing.T) {
 	}
 }
 
+func TestCurrentCommandReportsMarkedOpenCodePaneState(t *testing.T) {
+	t.Parallel()
+
+	client := newIsolatedTmuxClient(t)
+	ctx := context.Background()
+	const session = "orcha-test-opencode-command"
+	const window = "open-worker"
+	if err := client.EnsureSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	target := windowTarget(session, window)
+	for _, args := range [][]string{
+		{"new-window", "-t", sessionTarget(session), "-n", window, "cat"},
+		{"set-option", "-p", "-t", target, opencodeWorkerPaneOption, "1"},
+		{"set-option", "-w", "-t", target, "remain-on-exit", "on"},
+	} {
+		if _, err := client.run(ctx, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+
+	if got, err := client.CurrentCommand(ctx, session, window); got != "opencode" || err != nil {
+		t.Fatalf("CurrentCommand() = %q, %v, want opencode", got, err)
+	}
+	if err := client.SendKey(ctx, session, window, "C-d"); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForCurrentCommand(t, client, session, window, func(s string) bool { return s == "dead" }); got != "dead" {
+		t.Fatalf("CurrentCommand() = %q, want dead", got)
+	}
+}
+
 func TestInspectWindowOnMissingWindowReturnsSentinel(t *testing.T) {
 	t.Parallel()
 

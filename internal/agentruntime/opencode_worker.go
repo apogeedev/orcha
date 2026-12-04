@@ -22,13 +22,24 @@ import (
 // OpencodeWorkerCommand is the internal Orcha subcommand run in the worker pane.
 const OpencodeWorkerCommand = "_opencode-worker"
 
-const openCodeStartupTimeout = 15 * time.Second
+// DefaultOpencodeReadyTimeout covers the server and TUI startup, kickoff
+// submission, and the dispatcher's database ingestion and readiness polls.
+const DefaultOpencodeReadyTimeout = 30 * time.Second
 
 // RunOpencodeWorker opens OpenCode's persistent TUI and submits the initial
 // turn through its local API. On OpenCode 1.19.6, "run --interactive" exits
 // after one turn, and the TUI has no title or variant flags. The API also
 // preserves prompt text verbatim when resuming, where the TUI ignores --prompt.
 func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBinary string) error {
+	payload := openCodePrompt{Variant: opts.Effort, Parts: []openCodeText{{Type: "text", Text: prompt}}}
+	if opts.Model != "" {
+		provider, model, ok := strings.Cut(opts.Model, "/")
+		if !ok || provider == "" || model == "" {
+			return fmt.Errorf("invalid OpenCode model %q", opts.Model)
+		}
+		payload.Model = &openCodeModel{ProviderID: provider, ModelID: model}
+	}
+
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
@@ -44,7 +55,11 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 	}
 	defer api.client.CloseIdleConnections()
 	env := append(os.Environ(), "OPENCODE_SERVER_USERNAME=opencode", "OPENCODE_SERVER_PASSWORD="+api.password)
-	startup, stopStartup := context.WithTimeout(ctx, openCodeStartupTimeout)
+	timeout := opts.OpencodeReadyTimeout
+	if timeout <= 0 {
+		timeout = DefaultOpencodeReadyTimeout
+	}
+	startup, stopStartup := context.WithTimeout(ctx, timeout)
 	defer stopStartup()
 
 	id := opts.OpencodeSessionID
@@ -60,13 +75,7 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 	}
 	api.base = "http://127.0.0.1:" + port
 	tuiArgs := []string{"--hostname", "127.0.0.1", "--port", port, "--no-mdns", "--auto", "--session", id}
-	payload := openCodePrompt{Variant: opts.Effort, Parts: []openCodeText{{Type: "text", Text: prompt}}}
 	if opts.Model != "" {
-		provider, model, ok := strings.Cut(opts.Model, "/")
-		if !ok || provider == "" || model == "" {
-			return fmt.Errorf("invalid OpenCode model %q", opts.Model)
-		}
-		payload.Model = &openCodeModel{ProviderID: provider, ModelID: model}
 		tuiArgs = append(tuiArgs, "--model", opts.Model)
 	}
 
@@ -129,22 +138,30 @@ type openCodePrompt struct {
 	Parts   []openCodeText `json:"parts"`
 }
 
-func (api openCodeAPI) createSession(ctx context.Context, env []string, title string) (string, error) {
+func (api openCodeAPI) createSession(ctx context.Context, env []string, title string) (id string, resultErr error) {
 	serverCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	server := exec.CommandContext(serverCtx, Opencode.Command(), "serve", "--hostname", "127.0.0.1", "--port", "0", "--no-mdns")
 	server.Env = env
+	// A child of a launcher script can inherit its output pipes.
+	server.WaitDelay = time.Second
+	var stderr openCodeStderrTail
+	server.Stderr = &stderr
 	out, err := server.StdoutPipe()
 	if err != nil {
-		stop()
 		return "", err
 	}
 	if err := server.Start(); err != nil {
-		stop()
 		return "", err
 	}
+	closeOutput := context.AfterFunc(serverCtx, func() { _ = out.Close() })
+	defer closeOutput()
 	defer func() {
 		stop()
 		_ = server.Wait()
+		if tail := strings.TrimSpace(string(stderr)); resultErr != nil && tail != "" {
+			resultErr = fmt.Errorf("%w; OpenCode bootstrap stderr: %s", resultErr, tail)
+		}
 	}()
 
 	scanner := bufio.NewScanner(out)
@@ -168,12 +185,32 @@ func (api openCodeAPI) createSession(ctx context.Context, env []string, title st
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read OpenCode bootstrap server address: %w", err)
+	}
 	return "", fmt.Errorf("OpenCode bootstrap server did not report its listening address")
+}
+
+type openCodeStderrTail []byte
+
+func (tail *openCodeStderrTail) Write(p []byte) (int, error) {
+	const limit = 4096
+	if len(p) >= limit {
+		*tail = append((*tail)[:0], p[len(p)-limit:]...)
+		return len(p), nil
+	}
+	if drop := len(*tail) + len(p) - limit; drop > 0 {
+		retained := copy(*tail, (*tail)[drop:])
+		*tail = (*tail)[:retained]
+	}
+	*tail = append(*tail, p...)
+	return len(p), nil
 }
 
 // The control server starts before the TUI subscribes to session events.
 // Waiting for the auto-mode composer keeps the first permission request on
 // the same native TUI event path as later turns.
+// " auto · " is the composer footer rendered by OpenCode 1.19.6.
 func waitForOpenCodeComposer(ctx context.Context, tmuxBinary string) error {
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
