@@ -110,11 +110,8 @@ func TestDashboardHandler_ServesViewerJSAsJavaScript(t *testing.T) {
 	if !strings.Contains(js, "AskUserQuestionWidget") {
 		t.Errorf("viewer.js missing AskUserQuestionWidget component")
 	}
-	if !strings.Contains(js, "answer-question") {
-		t.Errorf("viewer.js missing answer-question API endpoint")
-	}
-	if !strings.Contains(js, "extractDirectorSessionId") {
-		t.Errorf("viewer.js missing extractDirectorSessionId helper")
+	if !strings.Contains(js, "answerUrl") {
+		t.Errorf("viewer.js missing the answerUrl the question widget submits to")
 	}
 	if !strings.Contains(js, "AskUserQuestionAnsweredView") {
 		t.Errorf("viewer.js missing AskUserQuestionAnsweredView read-only answered render")

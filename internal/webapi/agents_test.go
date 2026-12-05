@@ -592,7 +592,7 @@ func TestAgentsPendingPromptOpencode(t *testing.T) {
 // so that r.PathValue("name") is populated in tests.
 func agentAnswerPromptMux(sender AgentPromptSender, session string) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("POST /api/agents/{name}/answer-prompt", AgentAnswerPromptHandler(sender, session, nil))
+	mux.Handle("POST /api/agents/{name}/answer-prompt", AgentAnswerPromptHandler(sender, session, &AgentWindowLocks{}, nil))
 	return mux
 }
 

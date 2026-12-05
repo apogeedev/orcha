@@ -219,14 +219,6 @@ function collectSuppressedPlanEchoSeqs(rows, toolViews) {
   return suppressed
 }
 
-// extractDirectorSessionId parses the session ID from a director messages URL
-// of the form /api/director/sessions/{id}/messages.
-function extractDirectorSessionId(messagesUrl) {
-  if (!messagesUrl) return null
-  const m = messagesUrl.match(/\/api\/director\/sessions\/([^/]+)\/messages/)
-  return m ? decodeURIComponent(m[1]) : null
-}
-
 /* ── buildToolCallViews ──────────────────────────────────────────── */
 
 function buildToolCallViews(rows) {
@@ -1005,7 +997,7 @@ function AskUserQuestionAnsweredView({ questions, resolvedAnswers }) {
 
 /* ── AskUserQuestionWidget ───────────────────────────────────────── */
 
-function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
+function AskUserQuestionWidget({ view, answerUrl, abandoned, answeredMap }) {
   const toolUseBlock = claudeToolUseBlock(view.toolCall.payload)
   const toolUseId = toolUseBlock ? (toolUseBlock.tool_use_id || toolUseBlock.id || '') : ''
   const input = view.argInput || {}
@@ -1053,6 +1045,9 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
   if (isAnswered && externalAnswers) {
     return <AskUserQuestionAnsweredView questions={questions} resolvedAnswers={externalAnswers} />
   }
+
+  const answerable = !abandoned && !!answerUrl
+  const locked = submitting || !answerable
 
   function toggleOption(qIdx, label, multiSelect) {
     setAnswers(prev => {
@@ -1109,12 +1104,12 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
   }
 
   async function handleSubmit() {
-    if (!isSubmittable() || submitting || !directorSessionId) return
+    if (!isSubmittable() || submitting || !answerable) return
     setSubmitting(true)
     setError(null)
     try {
       const resp = await fetch(
-        `/api/director/sessions/${encodeURIComponent(directorSessionId)}/answer-question`,
+        answerUrl,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1148,7 +1143,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
         <div className="cv-askq">
           <div className="cv-askq__header">
             <span className="cv-askq__title">Question</span>
-            <span className="cv-askq__status">{directorSessionId ? 'Awaiting answer' : 'No session'}</span>
+            <span className="cv-askq__status">{abandoned ? 'Abandoned (earlier session)' : answerUrl ? 'Awaiting answer' : 'Agent not running'}</span>
           </div>
           <div className="cv-askq__body">
             {questions.map((q, qIdx) => {
@@ -1172,7 +1167,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
                             name={inputName}
                             checked={selected}
                             onChange={() => toggleOption(qIdx, opt.label, q.multiSelect)}
-                            disabled={submitting}
+                            disabled={locked}
                           />
                           <span className="cv-askq__opt-label">{opt.label}</span>
                           {opt.description && <span className="cv-askq__opt-desc">{opt.description}</span>}
@@ -1185,7 +1180,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
                         name={inputName}
                         checked={otherOn}
                         onChange={() => toggleOther(qIdx, q.multiSelect)}
-                        disabled={submitting}
+                        disabled={locked}
                       />
                       <span className="cv-askq__opt-label cv-askq__opt-label--dim">{isPreviewLayout ? 'Notes' : 'Other'}</span>
                       <input
@@ -1195,7 +1190,7 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
                         value={ans.customText}
                         onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)}
                         ref={el => { otherInputRefs.current[qIdx] = el }}
-                        disabled={submitting}
+                        disabled={locked}
                       />
                     </label>
                   </div>
@@ -1203,14 +1198,16 @@ function AskUserQuestionWidget({ view, directorSessionId, answeredMap }) {
               )
             })}
             {error && <div className="cv-askq__error">{error}</div>}
-            <button
-              type="button"
-              className="cv-askq__submit"
-              onClick={handleSubmit}
-              disabled={submitting || !isSubmittable() || !directorSessionId}
-            >
-              {submitting ? 'Submitting…' : 'Submit'}
-            </button>
+            {answerable && (
+              <button
+                type="button"
+                className="cv-askq__submit"
+                onClick={handleSubmit}
+                disabled={submitting || !isSubmittable()}
+              >
+                {submitting ? 'Submitting…' : 'Submit'}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1514,7 +1511,7 @@ function stampAvatars(items) {
   })
 }
 
-function RenderedItem({ item, directorSessionId, answeredMap }) {
+function RenderedItem({ item, answerUrl, latestQuestionKey, answeredMap }) {
   switch (item.kind) {
     case 'user': return <UserMessage row={item.row} />
     case 'assistant': return <AssistantMessage row={item.row} lead={item.lead} />
@@ -1524,7 +1521,7 @@ function RenderedItem({ item, directorSessionId, answeredMap }) {
     case 'file_checkpoint': return <FileCheckpointBlock row={item.row} />
     case 'runtime_error': return <RuntimeErrorBlock row={item.row} />
     case 'compaction': return <CompactionBlock row={item.row} />
-    case 'askuserquestion': return <AskUserQuestionWidget view={item.view} directorSessionId={directorSessionId} answeredMap={answeredMap} />
+    case 'askuserquestion': return <AskUserQuestionWidget view={item.view} answerUrl={answerUrl} abandoned={item.key !== latestQuestionKey} answeredMap={answeredMap} />
     case 'tool': return <ToolCall view={item.view} />
     case 'apply_patch': return <ApplyPatchBlock view={item.view} />
     case 'tool_cluster': return <ToolCluster views={item.views} />
@@ -1532,7 +1529,7 @@ function RenderedItem({ item, directorSessionId, answeredMap }) {
   }
 }
 
-function MessageList({ messages, showReasoning, directorSessionId, answeredMap }) {
+function MessageList({ messages, showReasoning, answerUrl, answeredMap }) {
   const items = React.useMemo(() => {
     // Find the highest seq among opencode_todo rows so earlier snapshots are
     // suppressed. Each state change appends a new snapshot row; only the last
@@ -1550,18 +1547,21 @@ function MessageList({ messages, showReasoning, directorSessionId, answeredMap }
     return stampAvatars(coalesceToolClusters(raw))
   }, [messages, showReasoning])
 
+  // Only the last question asked can still be open: an unanswered one with a
+  // later question after it was left behind by an earlier session.
+  const latestQuestionKey = items.reduce((key, item) => item.kind === 'askuserquestion' ? item.key : key, null)
+
   return (
     <div className="cv-message-list">
-      {items.map(item => <RenderedItem key={item.key} item={item} directorSessionId={directorSessionId} answeredMap={answeredMap} />)}
+      {items.map(item => <RenderedItem key={item.key} item={item} answerUrl={answerUrl} latestQuestionKey={latestQuestionKey} answeredMap={answeredMap} />)}
     </div>
   )
 }
 
 /* ── InlineConversationViewer ────────────────────────────────────── */
 
-function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, extraMessages, onMessages, onWorking, onViewportScroll, sessionId, answeredMap, mobile, bottomClearance }) {
+function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, extraMessages, onMessages, onWorking, onViewportScroll, sessionId, answerUrl, answeredMap, mobile, bottomClearance }) {
   const { messages, loading, error, working, legacyFallback } = useMessages(cardId, messagesUrl)
-  const directorSessionId = React.useMemo(() => extractDirectorSessionId(messagesUrl), [messagesUrl])
 
   React.useEffect(() => {
     if (onMessages) onMessages(messages)
@@ -1623,7 +1623,7 @@ function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, ex
       {loading && displayMessages.length === 0 && (
         <div className="cv-loading">loading conversation…</div>
       )}
-      <MessageList messages={displayMessages} showReasoning={showReasoning} directorSessionId={directorSessionId} answeredMap={answeredMap} />
+      <MessageList messages={displayMessages} showReasoning={showReasoning} answerUrl={answerUrl} answeredMap={answeredMap} />
       {working?.active && <WorkingIndicator elapsedSeconds={working.elapsedSeconds} label={working.label} />}
       {showJump && (
         <button

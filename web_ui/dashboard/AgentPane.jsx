@@ -30,6 +30,8 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
   }
 
   const showViewer = !!cardId
+  // Archived panes have no live window, so their questions are read-only.
+  const answerUrl = !archived && win ? `/api/agents/${encodeURIComponent(win)}/answer-question` : null
 
   return (
     <div className={`ansi-pane ${dark ? 'dark' : 'light'}`} data-readonly={String(readOnly)} style={{
@@ -94,6 +96,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
         {showViewer ? (
           <InlineConversationViewer
             cardId={cardId}
+            answerUrl={answerUrl}
             showReasoning={showReasoning}
             dark={dark}
           />

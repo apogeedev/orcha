@@ -132,6 +132,12 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 	})
 }
 
+// AgentWindowLocks guards against concurrent answer submissions to the same
+// agent window. It is shared by every handler that types into agent windows,
+// so their key sequences cannot interleave. Keys are tmux window targets as
+// returned by tmuxTargetFromDisplay.
+type AgentWindowLocks struct{ sync.Map }
+
 // AgentAnswerPromptHandler returns an http.Handler for
 // POST /api/agents/{name}/answer-prompt. It re-captures the named agent
 // window, validates the requested key against the currently visible prompt,
@@ -155,14 +161,10 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 //
 // The {name} path parameter is the display window string (e.g. "orcha:1"),
 // URL-encoded. Go 1.22+ path params decode it automatically.
-func AgentAnswerPromptHandler(sender AgentPromptSender, session string, logger *slog.Logger) http.Handler {
+func AgentAnswerPromptHandler(sender AgentPromptSender, session string, inFlight *AgentWindowLocks, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
 	}
-	// inFlight guards against concurrent answer submissions to the same window.
-	// Only one answer is processed at a time per window; a concurrent second
-	// request receives 409 Conflict. Scoped to this handler so tests are isolated.
-	var inFlight sync.Map
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		displayWindow := r.PathValue("name")
 		if strings.TrimSpace(displayWindow) == "" {
@@ -572,7 +574,9 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 				// and answer it, not just the answer endpoint.
 				if selectPrompt := tuipending.DetectClaudeSelectDialog(pane); selectPrompt != nil {
 					pendingPrompt = selectPrompt
-				} else {
+				} else if tuipending.Classify(pane) != tuipending.PaneClassAskUserQuestion {
+					// AskUserQuestion forms are answered through the
+					// conversation view; a single-key banner cannot.
 					pendingPrompt = tuipending.DetectClaude(pane)
 				}
 			}

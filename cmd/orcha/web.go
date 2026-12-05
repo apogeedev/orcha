@@ -61,7 +61,11 @@ func startWebServer(listener net.Listener, store *conversation.Store, trackerSto
 	mux.Handle("/api/attachment/", webapi.AttachmentHandler(trackerStore, logger))
 	mux.Handle("/api/agents/search", buildAgentSearchHandler(trackerStore, issueLabels, logger))
 	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, registry, issueLabels, tmuxSession, logger))
-	mux.Handle("POST /api/agents/{name}/answer-prompt", webapi.AgentAnswerPromptHandler(tmux.New(), tmuxSession, logger))
+	agentLocks := &webapi.AgentWindowLocks{}
+	mux.Handle("POST /api/agents/{name}/answer-prompt", webapi.AgentAnswerPromptHandler(tmux.New(), tmuxSession, agentLocks, logger))
+	// Card workers have no director session: this runtime only drives keystrokes.
+	agentDriver := directorsess.NewRuntime(nil, tmux.New(), registry, tmuxSession, projectDir, "", nil)
+	mux.Handle("POST /api/agents/{window}/answer-question", webapi.AgentAnswerQuestionHandler(tmux.New(), agentDriver, store, tmuxSession, agentLocks, logger))
 	mux.Handle("/api/agent/", buildAgentOutputHandler(projectDir, store, logger))
 	mux.Handle("/api/conversations", webapi.ConversationsHandler(store, logger))
 	mux.Handle("GET /api/conversation/{cardID}/messages", webapi.MessagesHandler(store, buildAgentWorkingStatusFn(projectDir, mon), logger))

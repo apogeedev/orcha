@@ -3278,6 +3278,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
           onWorking={setWorking}
           onViewportScroll={handleConversationScroll}
           sessionId={sessionId}
+          answerUrl={`/api/director/sessions/${encodeURIComponent(sessionId)}/answer-question`}
           answeredMap={answeredMap}
           mobile={isMobile}
           bottomClearance={isMobile && pendingQuestion ? mobileAskSheetHeight : 0}

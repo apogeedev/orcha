@@ -11814,3 +11814,30 @@ func TestWaitForReadyRuntime_RetriesTransientInspectFailure(t *testing.T) {
 		t.Errorf("captures = %d, want 2", captures)
 	}
 }
+
+// The keystroke engine drives any window target in the project session, with no
+// director session or store behind it.
+func TestAnswerQuestionInWindow_NonDirectorWindow(t *testing.T) {
+	fr := newFakeRunner(map[string]string{"send-keys": ""})
+	fr.seqResp = map[string][]string{
+		"capture-pane": {"\x00ERR:normalization skip", ""},
+	}
+	rt := makeRuntimeWithFake(t, nil, fr)
+
+	specs := []QuestionSpec{{Options: []string{"Alpha", "Beta"}}}
+	answers := []AnswerEntry{{SelectedOptions: []string{"Beta"}}}
+	if err := rt.AnswerQuestionInWindow(context.Background(), "@77", specs, answers); err != nil {
+		t.Fatalf("AnswerQuestionInWindow: %v", err)
+	}
+
+	calls := fr.calledWith("send-keys")
+	want := []string{"Down", "Enter", "Right", "Enter"}
+	if got := collectSendKeysCalls(calls); !slicesEqual(got, want) {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+	for _, call := range calls {
+		if !strings.Contains(strings.Join(call, " "), "-t @77 ") {
+			t.Errorf("send-keys targeted the wrong window: %v", call)
+		}
+	}
+}

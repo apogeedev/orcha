@@ -1694,95 +1694,24 @@ func directorAnswerQuestionHandler(store *directorsess.Store, convStore *convers
 				writeJSONError(w, http.StatusGatewayTimeout, errors.New("answer sent but Claude did not record it; retry"))
 				return
 			}
-			// If the tool_result carries is_error:true, Claude rejected the answer.
-			// Return an error and leave the session in "attention" so the UI stays visible.
-			if payload, found, perr := convStore.GetToolResultPayload(r.Context(), convKey, resolvedID); perr == nil && found {
-				var env askUserQuestionToolResultEnv
-				if json.Unmarshal([]byte(payload), &env) == nil {
-					var resultContent string
-					for _, c := range env.Message.Content {
-						if c.IsError {
-							logger.Warn("api.director.answer.rejected", "id", id, "request_id", resolvedID)
-							writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by Claude; check the session for clarification"))
-							return
-						}
-						if text := toolResultText(c.Content); text != "" {
-							resultContent = text
-						}
-					}
-					// A stale/misdirected key during tmux navigation can toggle the
-					// wrong option (orcha-x1i57): the handler returning 204 in that
-					// case would silently drop a user selection. Compare what Claude
-					// actually recorded against what was requested and surface a
-					// mismatch as a non-2xx error instead of treating a corrupted
-					// answer as delivered.
-					//
-					// Prefer the structured toolUseResult.answers map (stable across
-					// Claude Code versions) and fall back to prose parsing only when
-					// it is absent. Only answers the parser actually decoded (Decoded
-					// == true) are compared: an undecoded answer means the source
-					// format wasn't recognized, and asserting a mismatch against a
-					// guess would itself be the false-positive this is guarding
-					// against.
-					//
-					// The nil check (not len()>0) is deliberate: json.Unmarshal leaves
-					// Answers nil when the "answers" key is absent from the envelope,
-					// but sets it to a non-nil empty map when the key is present as
-					// `{}`. Presence, not non-emptiness, is what makes this map
-					// authoritative — a present-but-empty map (Claude recorded answers
-					// for nothing) must still be resolved structurally so every
-					// requested question comes back as a decoded, empty-vs-requested
-					// mismatch rather than silently falling back to (possibly absent
-					// or unrecognized) prose.
-					var parsed []auqParsedAnswer
-					if env.ToolUseResult.Answers != nil {
-						parsed = resolveAUQAnswersFromToolUseResult(body.Questions, env.ToolUseResult.Answers, env.ToolUseResult.Annotations)
-					} else if resultContent != "" {
-						parsed = parseAUQAnswers(body.Questions, resultContent)
-					}
-					var mismatches []auqMismatchQuestion
-					for i := range body.Questions {
-						if i >= len(body.Answers) || i >= len(parsed) {
-							break
-						}
-						if !parsed[i].Decoded {
-							continue
-						}
-						want := body.Answers[i]
-						got := parsed[i]
-						if stringSetsEqual(want.SelectedOptions, got.SelectedOptions) &&
-							strings.TrimSpace(want.CustomText) == strings.TrimSpace(got.CustomText) {
-							continue
-						}
-						logger.Warn("api.director.answer.selection_mismatch", "id", id, "request_id", resolvedID,
-							"question", i, "want_options", want.SelectedOptions, "want_custom", want.CustomText,
-							"got_options", got.SelectedOptions, "got_custom", got.CustomText)
-						q := ""
-						if i < len(body.Questions) {
-							q = body.Questions[i].Question
-						}
-						mismatches = append(mismatches, auqMismatchQuestion{
-							Question:            q,
-							RequestedOptions:    want.SelectedOptions,
-							RequestedCustomText: want.CustomText,
-							RecordedOptions:     got.SelectedOptions,
-							RecordedCustomText:  got.CustomText,
-						})
-					}
-					if len(mismatches) > 0 {
-						// The tool call is already resolved by the time we get here —
-						// Claude may already have continued past it — so there is no
-						// AUQ left to retry. Clear attention/pending state instead of
-						// leaving the session stuck waiting for a retry that can't
-						// happen, and report what was requested vs. what got recorded
-						// so the caller can decide what to do next.
-						if err := store.UpdateStatus(r.Context(), id, "active"); err != nil {
-							logger.Warn("api.director.answer.clear_attention_error", "id", id, "err", err)
-						}
-						writeAUQMismatchResponse(w, mismatches)
-						return
-					}
+			rejected, mismatches := checkAUQResult(r.Context(), convStore, convKey, resolvedID, body.Questions, body.Answers,
+				logger.With("id", id, "request_id", resolvedID), "api.director.answer")
+			if rejected {
+				writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by Claude; check the session for clarification"))
+				return
+			}
+			if len(mismatches) > 0 {
+				// The tool call is already resolved by the time we get here —
+				// Claude may already have continued past it — so there is no
+				// AUQ left to retry. Clear attention/pending state instead of
+				// leaving the session stuck waiting for a retry that can't
+				// happen, and report what was requested vs. what got recorded
+				// so the caller can decide what to do next.
+				if err := store.UpdateStatus(r.Context(), id, "active"); err != nil {
+					logger.Warn("api.director.answer.clear_attention_error", "id", id, "err", err)
 				}
+				writeAUQMismatchResponse(w, mismatches)
+				return
 			}
 		}
 
@@ -1791,6 +1720,91 @@ func directorAnswerQuestionHandler(store *directorsess.Store, convStore *convers
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// checkAUQResult inspects the recorded tool_result for an answered
+// AskUserQuestion. rejected reports that Claude refused the answer
+// (is_error:true); mismatches lists the questions whose recorded answer differs
+// from what was requested. A missing or unparsable payload reports neither.
+func checkAUQResult(ctx context.Context, convStore *conversation.Store, convKey, toolCallID string, questions []directorsess.QuestionSpec, answers []directorsess.AnswerEntry, logger *slog.Logger, event string) (rejected bool, _ []auqMismatchQuestion) {
+	payload, found, err := convStore.GetToolResultPayload(ctx, convKey, toolCallID)
+	if err != nil || !found {
+		return false, nil
+	}
+	var env askUserQuestionToolResultEnv
+	if json.Unmarshal([]byte(payload), &env) != nil {
+		return false, nil
+	}
+	var resultContent string
+	for _, c := range env.Message.Content {
+		if c.IsError {
+			logger.Warn(event + ".rejected")
+			return true, nil
+		}
+		if text := toolResultText(c.Content); text != "" {
+			resultContent = text
+		}
+	}
+	// A stale/misdirected key during tmux navigation can toggle the
+	// wrong option (orcha-x1i57): the handler returning 204 in that
+	// case would silently drop a user selection. Compare what Claude
+	// actually recorded against what was requested and surface a
+	// mismatch as a non-2xx error instead of treating a corrupted
+	// answer as delivered.
+	//
+	// Prefer the structured toolUseResult.answers map (stable across
+	// Claude Code versions) and fall back to prose parsing only when
+	// it is absent. Only answers the parser actually decoded (Decoded
+	// == true) are compared: an undecoded answer means the source
+	// format wasn't recognized, and asserting a mismatch against a
+	// guess would itself be the false-positive this is guarding
+	// against.
+	//
+	// The nil check (not len()>0) is deliberate: json.Unmarshal leaves
+	// Answers nil when the "answers" key is absent from the envelope,
+	// but sets it to a non-nil empty map when the key is present as
+	// `{}`. Presence, not non-emptiness, is what makes this map
+	// authoritative — a present-but-empty map (Claude recorded answers
+	// for nothing) must still be resolved structurally so every
+	// requested question comes back as a decoded, empty-vs-requested
+	// mismatch rather than silently falling back to (possibly absent
+	// or unrecognized) prose.
+	var parsed []auqParsedAnswer
+	if env.ToolUseResult.Answers != nil {
+		parsed = resolveAUQAnswersFromToolUseResult(questions, env.ToolUseResult.Answers, env.ToolUseResult.Annotations)
+	} else if resultContent != "" {
+		parsed = parseAUQAnswers(questions, resultContent)
+	}
+	var mismatches []auqMismatchQuestion
+	for i := range questions {
+		if i >= len(answers) || i >= len(parsed) {
+			break
+		}
+		if !parsed[i].Decoded {
+			continue
+		}
+		want := answers[i]
+		got := parsed[i]
+		if stringSetsEqual(want.SelectedOptions, got.SelectedOptions) &&
+			strings.TrimSpace(want.CustomText) == strings.TrimSpace(got.CustomText) {
+			continue
+		}
+		logger.Warn(event+".selection_mismatch",
+			"question", i, "want_options", want.SelectedOptions, "want_custom", want.CustomText,
+			"got_options", got.SelectedOptions, "got_custom", got.CustomText)
+		q := ""
+		if i < len(questions) {
+			q = questions[i].Question
+		}
+		mismatches = append(mismatches, auqMismatchQuestion{
+			Question:            q,
+			RequestedOptions:    want.SelectedOptions,
+			RequestedCustomText: want.CustomText,
+			RecordedOptions:     got.SelectedOptions,
+			RecordedCustomText:  got.CustomText,
+		})
+	}
+	return false, mismatches
 }
 
 // preToolUseHookBody is the JSON payload that Claude Code's PreToolUse hook

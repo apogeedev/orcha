@@ -3196,6 +3196,15 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, sessionID string, specs []
 	r.answerQuestionInflight.Add(1)
 	defer r.answerQuestionInflight.Add(-1)
 
+	return r.AnswerQuestionInWindow(ctx, sess.TmuxWindow, specs, answers)
+}
+
+// AnswerQuestionInWindow is the keystroke engine behind AnswerQuestion (see
+// there for the key semantics), addressed by tmux window target within the
+// runtime's project session so that non-Director windows can be driven too. It
+// needs no session store. It does not pause the Director bypass poller;
+// AnswerQuestion does that itself.
+func (r *Runtime) AnswerQuestionInWindow(ctx context.Context, window string, specs []QuestionSpec, answers []AnswerEntry) error {
 	answers = normalizeAnswers(specs, answers)
 
 	// Normalize focus before driving answers. If the pane starts on the AUQ
@@ -3211,7 +3220,7 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, sessionID string, specs []
 	// driving answers blind: from an unknown position, every key risks
 	// mutating an unanswered question or submitting an incomplete form.
 	if len(specs) > 0 {
-		normPane, captureErr := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+		normPane, captureErr := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 		if captureErr == nil {
 			var leftPresses int
 			switch {
@@ -3239,10 +3248,10 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, sessionID string, specs []
 			}
 			normSig := tuipending.PaneSignature(normPane)
 			for range leftPresses {
-				_ = r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Left") // best-effort
+				_ = r.tmux.SendKey(ctx, r.projectName, window, "Left") // best-effort
 			}
 			if leftPresses > 0 {
-				_, _ = r.waitForTabContent(ctx, sess.TmuxWindow, normSig, specs, 0, 0) // best-effort
+				_, _ = r.waitForTabContent(ctx, window, normSig, specs, 0, 0) // best-effort
 			}
 		}
 	}
@@ -3282,7 +3291,7 @@ questionLoop:
 				// exactly as it does to single-select ones. Only the numbered-form
 				// numeric-keypress shortcut remains single-select-only, since
 				// multi-select always toggles via cursor-nav + Enter.
-				selectPrePane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+				selectPrePane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane before question %d: %w", qIdx, err)
 				}
@@ -3301,12 +3310,12 @@ questionLoop:
 				// where the ❯ cursor sits. Matches the RespondPermission idiom
 				// and eliminates the assumed-qCursor=0 bug after custom-text Next.
 				numKey := strconv.Itoa(oIdx + 1)
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, numKey); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, numKey); err != nil {
 					return fmt.Errorf("directorsess/runtime: select option %d by number: %w", oIdx+1, err)
 				}
 			} else {
 				for qCursor < oIdx {
-					if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Down"); err != nil {
+					if err := r.tmux.SendKey(ctx, r.projectName, window, "Down"); err != nil {
 						return fmt.Errorf("directorsess/runtime: send key %q: %w", "Down", err)
 					}
 					qCursor++
@@ -3322,9 +3331,9 @@ questionLoop:
 				// selection is just as exposed to the race as any later one
 				// (orcha-x1i57 review round 1).
 				if selectIsDescriptionLayout || selectIsPreviewLayout {
-					r.waitForCursorOnOption(ctx, sess.TmuxWindow, oIdx+1)
+					r.waitForCursorOnOption(ctx, window, oIdx+1)
 				}
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: send key %q: %w", "Enter", err)
 				}
 				if spec.MultiSelect && (selectIsDescriptionLayout || selectIsPreviewLayout) {
@@ -3333,7 +3342,7 @@ questionLoop:
 					// Enter racing the async render can otherwise silently uncheck a
 					// previously-selected option (orcha-x1i57); this does not error on
 					// timeout since the driver has no better recovery than proceeding.
-					r.waitForCheckboxChecked(ctx, sess.TmuxWindow, oIdx+1)
+					r.waitForCheckboxChecked(ctx, window, oIdx+1)
 				}
 			}
 			if !spec.MultiSelect && !isLastQ && (selectFromNumberedForm || selectIsPreviewLayout || selectIsDescriptionLayout) {
@@ -3341,7 +3350,7 @@ questionLoop:
 				// (numeric or cursor-nav) causes the TUI to auto-advance to the next
 				// question. Poll briefly; if the next question appeared, skip the
 				// manual Right press.
-				advanced, err := r.waitForNextQuestionContent(ctx, sess.TmuxWindow, selectPreSig, specs, qIdx+1, qIdx, 2*time.Second)
+				advanced, err := r.waitForNextQuestionContent(ctx, window, selectPreSig, specs, qIdx+1, qIdx, 2*time.Second)
 				if err != nil {
 					return err
 				}
@@ -3355,7 +3364,7 @@ questionLoop:
 
 		// "Other" free-text field sits immediately after the regular options.
 		if ans.CustomText != "" {
-			openPane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+			openPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 			if err != nil {
 				return fmt.Errorf("directorsess/runtime: capture pane before open custom text: %w", err)
 			}
@@ -3379,23 +3388,23 @@ questionLoop:
 				// wants to clarify" rejection (orcha-9mwws) — this branch
 				// must never send Down.
 				openSig := tuipending.PaneSignature(openPane)
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "n"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "n"); err != nil {
 					return fmt.Errorf("directorsess/runtime: open notes input: %w", err)
 				}
-				postOpenSig, err := r.waitForPaneChange(ctx, sess.TmuxWindow, openSig, qIdx)
+				postOpenSig, err := r.waitForPaneChange(ctx, window, openSig, qIdx)
 				if err != nil {
 					return err
 				}
-				if err := r.tmux.SendLiteral(ctx, r.projectName, sess.TmuxWindow, ans.CustomText); err != nil {
+				if err := r.tmux.SendLiteral(ctx, r.projectName, window, ans.CustomText); err != nil {
 					return fmt.Errorf("directorsess/runtime: type notes text: %w", err)
 				}
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: commit notes text: %w", err)
 				}
-				if _, err := r.waitForPaneChange(ctx, sess.TmuxWindow, postOpenSig, qIdx); err != nil {
+				if _, err := r.waitForPaneChange(ctx, window, postOpenSig, qIdx); err != nil {
 					return err
 				}
-				notesPane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+				notesPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane after notes commit: %w", err)
 				}
@@ -3403,7 +3412,7 @@ questionLoop:
 					// TUI may have auto-advanced to the submit/review screen after
 					// the notes commit; go straight to drain if so.
 					if paneLooksLikeAskUserQuestionReviewSubmit(notesPane) {
-						return r.drainAskUserQuestionSubmit(ctx, sess.TmuxWindow)
+						return r.drainAskUserQuestionSubmit(ctx, window)
 					}
 					// Not yet at the submit screen; fall through to Right-based advance.
 				} else {
@@ -3416,7 +3425,7 @@ questionLoop:
 					// custom-text advance below: if advanced, continue; else fall
 					// through to the shared Right-based advance.
 					notesSig := tuipending.PaneSignature(notesPane)
-					advanced, err := r.waitForNextQuestionContent(ctx, sess.TmuxWindow, notesSig, specs, qIdx+1, qIdx, 2*time.Second)
+					advanced, err := r.waitForNextQuestionContent(ctx, window, notesSig, specs, qIdx+1, qIdx, 2*time.Second)
 					if err != nil {
 						return err
 					}
@@ -3437,35 +3446,35 @@ questionLoop:
 				// then Enter both commits the row and advances the form.
 				otherIdx := len(spec.Options)
 				for qCursor < otherIdx {
-					if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Down"); err != nil {
+					if err := r.tmux.SendKey(ctx, r.projectName, window, "Down"); err != nil {
 						return fmt.Errorf("directorsess/runtime: send key %q: %w", "Down", err)
 					}
 					qCursor++
 				}
 				openSig := tuipending.PaneSignature(openPane)
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: open custom text input: %w", err)
 				}
-				if _, err := r.waitForPaneChange(ctx, sess.TmuxWindow, openSig, qIdx); err != nil {
+				if _, err := r.waitForPaneChange(ctx, window, openSig, qIdx); err != nil {
 					return err
 				}
-				if err := r.tmux.SendLiteral(ctx, r.projectName, sess.TmuxWindow, ans.CustomText); err != nil {
+				if err := r.tmux.SendLiteral(ctx, r.projectName, window, ans.CustomText); err != nil {
 					return fmt.Errorf("directorsess/runtime: type custom text: %w", err)
 				}
 				// Best-effort confirmation that typing auto-checked the
 				// custom row before moving on; the authoritative check
 				// happens later against the persisted tool_result.
-				r.waitForCheckboxChecked(ctx, sess.TmuxWindow, otherIdx+1)
+				r.waitForCheckboxChecked(ctx, window, otherIdx+1)
 
-				navPane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+				navPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane before multi-select custom text advance: %w", err)
 				}
 				navSig := tuipending.PaneSignature(navPane)
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Down"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Down"); err != nil {
 					return fmt.Errorf("directorsess/runtime: send key %q: %w", "Down", err)
 				}
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: commit multi-select custom text: %w", err)
 				}
 				if isLastQ {
@@ -3478,10 +3487,10 @@ questionLoop:
 					// is already gone and return success without ever
 					// sending the review-confirm Enter — leaving the review
 					// screen open and unconfirmed.
-					r.waitForFinalQuestionAdvance(ctx, sess.TmuxWindow, qIdx)
-					return r.drainAskUserQuestionSubmit(ctx, sess.TmuxWindow)
+					r.waitForFinalQuestionAdvance(ctx, window, qIdx)
+					return r.drainAskUserQuestionSubmit(ctx, window)
 				}
-				if _, err := r.waitForNextQuestionContent(ctx, sess.TmuxWindow, navSig, specs, qIdx+1, qIdx, 2*time.Second); err != nil {
+				if _, err := r.waitForNextQuestionContent(ctx, window, navSig, specs, qIdx+1, qIdx, 2*time.Second); err != nil {
 					return err
 				}
 				continue questionLoop
@@ -3491,13 +3500,13 @@ questionLoop:
 				if !useNumberShortcut {
 					otherIdx := len(spec.Options)
 					for qCursor < otherIdx {
-						if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Down"); err != nil {
+						if err := r.tmux.SendKey(ctx, r.projectName, window, "Down"); err != nil {
 							return fmt.Errorf("directorsess/runtime: send key %q: %w", "Down", err)
 						}
 						qCursor++
 					}
 					if customFromNumberedForm {
-						openPane, err = r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+						openPane, err = r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 						if err != nil {
 							return fmt.Errorf("directorsess/runtime: capture pane before open custom text: %w", err)
 						}
@@ -3506,40 +3515,40 @@ questionLoop:
 				openSig := tuipending.PaneSignature(openPane)
 				if useNumberShortcut {
 					customKey := strconv.Itoa(len(spec.Options) + 1)
-					if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, customKey); err != nil {
+					if err := r.tmux.SendKey(ctx, r.projectName, window, customKey); err != nil {
 						return fmt.Errorf("directorsess/runtime: open custom text input with key %q: %w", customKey, err)
 					}
 				} else {
 					// Enter opens the text-input field.
-					if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+					if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 						return fmt.Errorf("directorsess/runtime: open custom text input: %w", err)
 					}
 				}
-				postOpenSig, err := r.waitForPaneChange(ctx, sess.TmuxWindow, openSig, qIdx)
+				postOpenSig, err := r.waitForPaneChange(ctx, window, openSig, qIdx)
 				if err != nil {
 					return err
 				}
-				if err := r.tmux.SendLiteral(ctx, r.projectName, sess.TmuxWindow, ans.CustomText); err != nil {
+				if err := r.tmux.SendLiteral(ctx, r.projectName, window, ans.CustomText); err != nil {
 					return fmt.Errorf("directorsess/runtime: type custom text: %w", err)
 				}
 				// Commit the typed text and wait for the input field to close before
 				// capturing the nav pane to locate Next/Submit.
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: commit custom text: %w", err)
 				}
-				if _, err := r.waitForPaneChange(ctx, sess.TmuxWindow, postOpenSig, qIdx); err != nil {
+				if _, err := r.waitForPaneChange(ctx, window, postOpenSig, qIdx); err != nil {
 					return err
 				}
 				if customFromNumberedForm {
-					customPane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+					customPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 					if err != nil {
 						return fmt.Errorf("directorsess/runtime: capture pane after custom text: %w", err)
 					}
 					if paneContainsUncheckedCustomOption(customPane, ans.CustomText) {
-						if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+						if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 							return fmt.Errorf("directorsess/runtime: select custom text option: %w", err)
 						}
-						customPane, err = r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+						customPane, err = r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 						if err != nil {
 							return fmt.Errorf("directorsess/runtime: capture pane after custom select: %w", err)
 						}
@@ -3548,7 +3557,7 @@ questionLoop:
 						// TUI may have auto-advanced to the submit/review screen after the
 						// custom-text commit; go straight to drain if so.
 						if paneLooksLikeAskUserQuestionReviewSubmit(customPane) {
-							return r.drainAskUserQuestionSubmit(ctx, sess.TmuxWindow)
+							return r.drainAskUserQuestionSubmit(ctx, window)
 						}
 						// Not yet at the submit screen; fall through to Right-based advance.
 					} else {
@@ -3560,7 +3569,7 @@ questionLoop:
 						// Not yet visible; poll briefly using the same flow as the numbered-select
 						// branch (1481-1489): if advanced, continue; else fall through to Right.
 						customSig := tuipending.PaneSignature(customPane)
-						advanced, err := r.waitForNextQuestionContent(ctx, sess.TmuxWindow, customSig, specs, qIdx+1, qIdx, 2*time.Second)
+						advanced, err := r.waitForNextQuestionContent(ctx, window, customSig, specs, qIdx+1, qIdx, 2*time.Second)
 						if err != nil {
 							return err
 						}
@@ -3581,28 +3590,28 @@ questionLoop:
 			// The final selection's Enter can auto-advance straight to the review
 			// screen (skipping the Submit tab entirely) on a timing-dependent race,
 			// so Right must never be sent once the review screen is already showing.
-			pane, captureErr := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+			pane, captureErr := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 			isReview := captureErr == nil && paneLooksLikeAskUserQuestionReviewSubmit(pane)
 			isSubmitTab := captureErr == nil && paneLooksLikeAskUserQuestionSubmitTab(pane)
 			if !isReview && !isSubmitTab {
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Right"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Right"); err != nil {
 					return fmt.Errorf("directorsess/runtime: send Right for question %d: %w", qIdx, err)
 				}
 				// A successful SendKey is not a TUI acknowledgement: best-effort wait
 				// for the pane to settle on the Submit tab or review screen before
 				// deciding what to send next. On timeout, fall through and send Enter
 				// as before — never worse than the prior blind-Enter behavior.
-				isReview = r.waitForFinalQuestionAdvance(ctx, sess.TmuxWindow, qIdx)
+				isReview = r.waitForFinalQuestionAdvance(ctx, window, qIdx)
 			}
 			if !isReview {
 				// The ✔ Submit tab is focused; Enter submits the form. This may land
 				// directly on the review/confirm screen or clear the form outright —
 				// drainAskUserQuestionSubmit observes whichever it is.
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Enter"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 					return fmt.Errorf("directorsess/runtime: send Submit Enter for question %d: %w", qIdx, err)
 				}
 			}
-			return r.drainAskUserQuestionSubmit(ctx, sess.TmuxWindow)
+			return r.drainAskUserQuestionSubmit(ctx, window)
 		}
 
 		// Non-last question: resolve which tab is actually active before sending
@@ -3628,23 +3637,23 @@ questionLoop:
 		// exactly like any other unresolved transition.
 		curContentless := len(spec.Options) == 0 && spec.Question == ""
 		if next := specs[qIdx+1]; curContentless && len(next.Options) == 0 && next.Question == "" {
-			advPane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+			advPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 			if err != nil {
 				return fmt.Errorf("directorsess/runtime: capture pane before advancing to question %d (expected %q); pane: %s: %w",
 					qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt("(no pane captured yet)"), err)
 			}
 			preSig := tuipending.PaneSignature(advPane)
-			if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Right"); err != nil {
+			if err := r.tmux.SendKey(ctx, r.projectName, window, "Right"); err != nil {
 				return fmt.Errorf("directorsess/runtime: send Right advancing to question %d (expected %q); pane: %s: %w",
 					qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt(advPane), err)
 			}
-			if _, err := r.waitForTabContent(ctx, sess.TmuxWindow, preSig, specs, qIdx+1, qIdx); err != nil {
+			if _, err := r.waitForTabContent(ctx, window, preSig, specs, qIdx+1, qIdx); err != nil {
 				return err
 			}
 			continue questionLoop
 		}
 
-		resolvePane, err := r.tmux.CapturePane(ctx, r.projectName, sess.TmuxWindow, pendingPromptCaptureLines)
+		resolvePane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
 		if err != nil {
 			return fmt.Errorf("directorsess/runtime: capture pane before advancing to question %d (expected %q); pane: %s: %w",
 				qIdx+2, specs[qIdx+1].Question, sanitizeAskUserQuestionPaneExcerpt("(no pane captured yet)"), err)
@@ -3653,14 +3662,14 @@ questionLoop:
 		switch active := paneActiveAskUserQuestionIndex(resolvePane, specs); {
 		case active == qIdx:
 			// Genuinely still on the current question tab: advance normally.
-			if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Right"); err != nil {
+			if err := r.tmux.SendKey(ctx, r.projectName, window, "Right"); err != nil {
 				return fmt.Errorf("directorsess/runtime: send Right advancing to question %d (expected %q); pane: %s: %w",
 					qIdx+2, specs[qIdx+1].Question, sanitizeAskUserQuestionPaneExcerpt(resolvePane), err)
 			}
 			// Wait for the next question's body content to appear before driving
 			// it. Active-tab detection uses numbered options and/or the question
 			// text, never the ☒/☐ tab markers (☒ marks answered, not active).
-			if _, err := r.waitForTabContent(ctx, sess.TmuxWindow, resolveSig, specs, qIdx+1, qIdx); err != nil {
+			if _, err := r.waitForTabContent(ctx, window, resolveSig, specs, qIdx+1, qIdx); err != nil {
 				return err
 			}
 		case active == qIdx+1:
@@ -3671,12 +3680,12 @@ questionLoop:
 			// Overshot: rewind exactly once, then confirm landing on qIdx+1. No
 			// retry loop beyond this single rewind attempt.
 			for i := 0; i < active-(qIdx+1); i++ {
-				if err := r.tmux.SendKey(ctx, r.projectName, sess.TmuxWindow, "Left"); err != nil {
+				if err := r.tmux.SendKey(ctx, r.projectName, window, "Left"); err != nil {
 					return fmt.Errorf("directorsess/runtime: send Left rewinding to question %d (expected %q); pane: %s: %w",
 						qIdx+2, specs[qIdx+1].Question, sanitizeAskUserQuestionPaneExcerpt(resolvePane), err)
 				}
 			}
-			if _, err := r.waitForTabContent(ctx, sess.TmuxWindow, resolveSig, specs, qIdx+1, qIdx); err != nil {
+			if _, err := r.waitForTabContent(ctx, window, resolveSig, specs, qIdx+1, qIdx); err != nil {
 				return err
 			}
 		default:
