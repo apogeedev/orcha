@@ -323,6 +323,7 @@ type directorTmux interface {
 	KillWindow(ctx context.Context, session, window string) error
 	CapturePane(ctx context.Context, session, window string, lastN int) (string, error)
 	InspectWindow(ctx context.Context, session, window string, lastN int) (tmux.WindowState, error)
+	PaneExit(ctx context.Context, session, window string) (bool, string, error)
 	SendKey(ctx context.Context, session, window, key string) error
 	SendLiteral(ctx context.Context, session, window, text string) error
 	SendPrompt(ctx context.Context, session, window, prompt string) error
@@ -347,6 +348,9 @@ type Runtime struct {
 	// readyFn overrides waitForReady when non-nil. Injected in tests to avoid
 	// requiring a real tmux pane with a claude banner.
 	readyFn func(ctx context.Context, windowID string) error
+	// readyTimeout overrides directorReadyTimeout in tests. Zero means "use
+	// the constant".
+	readyTimeout time.Duration
 	// appendMessageFn overrides store.AppendMessage when non-nil. Injected in
 	// tests to simulate a failing kickoff-message persist.
 	appendMessageFn func(ctx context.Context, sessionID, msgType string, payload json.RawMessage) (Message, error)
@@ -470,6 +474,18 @@ func (r *Runtime) finalizeCapture(ctx context.Context, windowID string) {
 	}
 }
 
+// StartupError reports that a director CLI did not reach a ready TUI. Its text
+// is returned to API clients and logged, so it must never carry pane contents,
+// commands, prompts or filesystem paths.
+type StartupError struct {
+	msg   string
+	cause error
+}
+
+func (e *StartupError) Error() string { return e.msg }
+
+func (e *StartupError) Unwrap() error { return e.cause }
+
 // waitForReady polls the tmux window until the vanilla claude TUI banner is
 // visible, mirroring the dispatch path's waitUntilReady. It returns an error if
 // the timeout elapses or the context is cancelled before the banner appears.
@@ -484,7 +500,14 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 	if r.readyFn != nil {
 		return r.readyFn(ctx, windowID)
 	}
-	deadline := time.Now().Add(directorReadyTimeout)
+	timeout := directorReadyTimeout
+	if r.readyTimeout > 0 {
+		timeout = r.readyTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	// observation is the latest thing learned about the pane; failed
+	// inspections only replace it when nothing better has been seen.
+	observation := ""
 	trustAttempted, trustPending := false, false
 	trustError := fmt.Sprintf("Codex folder trust is required: open Codex in %q, confirm folder trust, then retry starting the director", r.projectDir)
 	for {
@@ -492,10 +515,36 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 			if trustPending {
 				return errors.New(trustError)
 			}
-			return fmt.Errorf("directorsess/runtime: timeout after %s waiting for %s TUI ready in window %s", directorReadyTimeout, rt, windowID)
+			if observation == "" {
+				observation = "the pane was never inspected"
+			}
+			return &StartupError{msg: fmt.Sprintf("timeout after %s waiting for %s TUI ready; last observation: %s", timeout, rt, observation)}
 		}
 		state, err := r.tmux.InspectWindow(ctx, r.projectName, windowID, directorReadyCaptureLines)
+		var dead bool
+		var exitStatus string
 		if err == nil {
+			// Checked before readiness: a dead pane keeps its last frame.
+			dead, exitStatus, err = r.tmux.PaneExit(ctx, r.projectName, windowID)
+		}
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case errors.Is(err, tmux.ErrWindowNotFound):
+			return startupExitError(fmt.Sprintf("%s startup failed: tmux window disappeared before the TUI was ready (the CLI likely exited)", rt),
+				observation, tmux.ErrWindowNotFound)
+		case err != nil:
+			if observation == "" {
+				observation = "tmux could not inspect the pane"
+			}
+		case dead:
+			msg := fmt.Sprintf("%s CLI exited during startup", rt)
+			if exitStatus != "" {
+				msg += " with exit code " + exitStatus
+			}
+			return startupExitError(msg, observation, nil)
+		default:
+			observation = "the pane was running but the TUI was not ready"
 			if rt == agentruntime.Claude && claudeWorkspaceTrustVisible(state.Pane) {
 				// Check the visible pane before treating dialog text in scrollback
 				// as a pending trust decision.
@@ -519,6 +568,9 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 					}
 				}
 			}
+			if trustPending {
+				observation = "a folder trust dialog was pending; confirm folder trust in the project directory, then retry"
+			}
 			if !trustPending && isDirectorRuntimeReady(rt, state.CurrentCommand, state.Pane) {
 				return nil
 			}
@@ -529,6 +581,15 @@ func (r *Runtime) waitForReadyRuntime(ctx context.Context, windowID string, rt a
 		case <-time.After(directorReadyPollInterval):
 		}
 	}
+}
+
+// startupExitError builds the error for a CLI that is gone, keeping whatever
+// was last observed before the caller removes the window.
+func startupExitError(msg, observation string, cause error) *StartupError {
+	if observation != "" {
+		msg += "; last observation: " + observation
+	}
+	return &StartupError{msg: msg, cause: cause}
 }
 
 func claudeWorkspaceTrustVisible(pane string) bool {

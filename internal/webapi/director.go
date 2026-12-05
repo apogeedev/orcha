@@ -788,6 +788,12 @@ func directorCreateSessionHandler(registry *agentcfg.Registry, store *directorse
 			if errors.Is(err, directorsess.ErrClaudeWorkspaceTrustRequired) {
 				status = http.StatusConflict
 			}
+			// Startup failures carry client-ready text; drop the internal
+			// wrapping prefixes.
+			var startupErr *directorsess.StartupError
+			if errors.As(err, &startupErr) {
+				err = startupErr
+			}
 			writeJSONError(w, status, err)
 			return
 		}

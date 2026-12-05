@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11717,5 +11718,99 @@ func TestSpawnCodex_FirstDefaultThenNoRetryRow_SpawnSucceeds(t *testing.T) {
 	}
 	if pastes := prober.pasteCnt.Load(); pastes != 2 {
 		t.Errorf("paste-buffer deliveries = %d, want exactly 2 (kickoff + recovery re-send)", pastes)
+	}
+}
+
+func TestSpawn_ReportsStartupFailures(t *testing.T) {
+	missing := func(ctx context.Context) error {
+		// tmux's real response for a vanished window.
+		_, err := exec.CommandContext(ctx, "sh", "-c", "echo \"can't find window: @9\" >&2; exit 1").Output()
+		return err
+	}
+	cases := []struct {
+		name        string
+		paneExit    string
+		missing     bool
+		timeout     time.Duration
+		want        []string
+		wantMissing bool
+	}{
+		{name: "window gone", missing: true, want: []string{"tmux window disappeared"}, wantMissing: true},
+		{name: "dead pane with code", paneExit: "1:42", want: []string{"exited during startup with exit code 42"}},
+		{name: "dead pane without code", paneExit: "1:", want: []string{"exited during startup"}},
+		{name: "running but unready", paneExit: "0:", timeout: 20 * time.Millisecond, want: []string{"timeout after 20ms", "running but the TUI was not ready"}},
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		for _, tc := range cases {
+			t.Run(agent+"/"+tc.name, func(t *testing.T) {
+				store := openTestStoreRT(t)
+				fr := newFakeRunner(map[string]string{"new-window": "@9"})
+				rt := makeRuntimeWithFake(t, store, fr)
+				rt.readyFn = nil
+				rt.readyTimeout = tc.timeout
+				rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+					out, err := fr.run(ctx, args...)
+					switch {
+					case args[0] == "capture-pane" && tc.missing:
+						return nil, missing(ctx)
+					case args[0] == "capture-pane":
+						return []byte("SECRET pane text"), nil
+					case args[0] == "display-message" && strings.Contains(args[len(args)-1], "pane_dead_status"):
+						return []byte(tc.paneExit), nil
+					}
+					return out, err
+				}))
+				sess, err := store.Create(context.Background(), agent, false, "test", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				start := time.Now()
+				err = rt.Spawn(context.Background(), sess, "SECRET prompt", false)
+				var startupErr *StartupError
+				if !errors.As(err, &startupErr) {
+					t.Fatalf("Spawn error = %v, want *StartupError", err)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(startupErr.Error(), want) {
+						t.Errorf("error %q does not contain %q", startupErr, want)
+					}
+				}
+				if got := errors.Is(err, tmux.ErrWindowNotFound); got != tc.wantMissing {
+					t.Errorf("errors.Is(ErrWindowNotFound) = %v, want %v", got, tc.wantMissing)
+				}
+				if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), rt.projectDir) {
+					t.Errorf("error leaks private detail: %q", err)
+				}
+				if elapsed := time.Since(start); elapsed > 5*time.Second {
+					t.Errorf("Spawn took %s, want prompt failure", elapsed)
+				}
+				if len(fr.calledWith("kill-window")) == 0 {
+					t.Error("expected kill-window cleanup")
+				}
+			})
+		}
+	}
+}
+
+func TestWaitForReadyRuntime_RetriesTransientInspectFailure(t *testing.T) {
+	rt := makeRuntimeWithFake(t, openTestStoreRT(t), newFakeRunner(nil))
+	rt.readyFn = nil
+	captures := 0
+	rt.tmux = tmux.New(tmux.WithRunner(func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "capture-pane" {
+			captures++
+			if captures == 1 {
+				return nil, errors.New("transient")
+			}
+			return []byte("OpenAI Codex\n? for shortcuts\n  ← for agents · ? for shortcuts"), nil
+		}
+		return []byte("codex"), nil
+	}))
+	if err := rt.waitForReadyRuntime(context.Background(), "@9", agentruntime.Codex); err != nil {
+		t.Fatalf("waitForReadyRuntime: %v", err)
+	}
+	if captures != 2 {
+		t.Errorf("captures = %d, want 2", captures)
 	}
 }

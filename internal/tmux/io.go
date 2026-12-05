@@ -281,6 +281,33 @@ func (c *Client) CurrentCommand(ctx context.Context, session, window string) (st
 	return strings.TrimSpace(string(out)), nil
 }
 
+// PaneExit reports whether the window's active pane is dead (retained by
+// tmux's remain-on-exit). status is the process exit code, or empty when tmux
+// has none to report. A missing window may report not dead: tmux's
+// display-message succeeds with empty output for unknown targets.
+func (c *Client) PaneExit(ctx context.Context, session, window string) (dead bool, status string, err error) {
+	if err := validateName(session); err != nil {
+		return false, "", err
+	}
+	if strings.TrimSpace(window) == "" {
+		return false, "", errors.New("tmux: window name is required")
+	}
+
+	target := windowTarget(session, window)
+	out, err := c.run(ctx, "display-message", "-p", "-t", target, "#{pane_dead}:#{pane_dead_status}")
+	if err != nil {
+		if isMissingTarget(err) {
+			return false, "", fmt.Errorf("%w: %s", ErrWindowNotFound, target)
+		}
+		return false, "", fmt.Errorf("display-message %s pane exit: %w", target, err)
+	}
+	flag, code, _ := strings.Cut(strings.TrimSpace(string(out)), ":")
+	if flag != "1" {
+		return false, "", nil
+	}
+	return true, code, nil
+}
+
 // InspectWindow returns the current foreground command plus recent pane output.
 func (c *Client) InspectWindow(ctx context.Context, session, window string, lastN int) (WindowState, error) {
 	command, err := c.CurrentCommand(ctx, session, window)
