@@ -652,6 +652,7 @@ func (d *Dispatcher) trackWorker(w *worker) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.workers[w.cardID] = w
+	delete(d.exitExcused, w.cardID) // an excuse covers only the window it was granted for
 }
 
 // bootstrap waits for the fresh window to become interactive and delivers the
@@ -672,6 +673,7 @@ func (d *Dispatcher) bootstrap(ctx context.Context, w *worker, cwd, prompt, corr
 		}
 		var rateLimited *runtimeRateLimitError
 		if errors.As(err, &rateLimited) {
+			d.excuseWorkerExit(w.cardID)
 			d.setBackoff(runtimeName, rateLimited.status.NextRetry)
 			d.logger.Warn("bootstrap.rate_limited",
 				slog.String("card", w.cardID),
@@ -861,6 +863,7 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 
 	if status, ok := detectRuntimeRateLimit(w.agent.Family, state.Pane, now); ok {
 		runtimeName := familyRuntime(w.agent.Family)
+		d.excuseWorkerExit(c.ID)
 		d.setBackoff(runtimeName, status.NextRetry)
 		d.logger.Warn("worker.rate_limited",
 			slog.String("card", c.ID),

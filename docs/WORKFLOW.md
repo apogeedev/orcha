@@ -348,6 +348,14 @@ Process supervision remains necessary:
 - pending TUI input may be nudged by the runtime adapter;
 - repeated spawn, worktree, or finalization failure is escalated with
   `HumanCard` and a diagnostic note.
+- workers (implementer or reviewer) that disappear without progress are
+  counted across claim/release cycles, whether they failed during bootstrap or
+  exited later. At the same operation-failure cap, the daemon calls `HumanCard`
+  before releasing, so the card stays out of ready dispatch. A dirty or ahead
+  worktree, submission, or a consumed verdict resets the count; releases that
+  follow a detected provider failure are not counted. The count is in memory,
+  so a daemon restart also resets it. Removing `human` retries with a fresh
+  count.
 
 There are no special-case timers for "awaiting review with no review card" or
 "ready review never dispatched": the daemon owns review creation and retries

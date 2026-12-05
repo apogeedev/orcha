@@ -343,6 +343,10 @@ type Dispatcher struct {
 	// opFailures counts consecutive failures per "<cardID>/<op>" so repeated
 	// concrete-operation failures escalate with HumanCard.
 	opFailures map[string]int
+	// exitExcused marks cards whose current window the daemon recycled for a
+	// provider failure that has its own backoff or escalation, so the release
+	// that follows does not count toward the worker-exit cap.
+	exitExcused map[string]bool
 
 	reconcileMu sync.Mutex
 	paused      atomic.Bool
@@ -449,6 +453,7 @@ func New(cfg Config, store Store, classifier Classifier, discoverer RoleDiscover
 		opencodeBackoffs:          make(map[opencodeBackoffKey]time.Time),
 		opencodeContinueCooldowns: make(map[string]*opencodeContinueCooldown),
 		opFailures:                make(map[string]int),
+		exitExcused:               make(map[string]bool),
 		now:                       now,
 		gitRun:                    gitRun,
 	}, nil
@@ -736,11 +741,13 @@ func (d *Dispatcher) cleanupConversationCapture(ctx context.Context, window stri
 // escalate parks a card for a human decision. HumanCard is atomic
 // (label + note); the human label then keeps the card out of every automated
 // path, including bdd readiness.
-func (d *Dispatcher) escalate(ctx context.Context, cardID, reason string) {
+func (d *Dispatcher) escalate(ctx context.Context, cardID, reason string) bool {
 	d.logger.Warn("card.escalated_human", slog.String("card", cardID), slog.String("reason", reason))
 	if _, err := d.store.HumanCard(ctx, cardID, "", reason); err != nil {
 		d.logger.Error("card.escalate_failed", slog.String("card", cardID), slog.Any("err", err))
+		return false
 	}
+	return true
 }
 
 // opFailed increments the consecutive-failure count for one concrete
@@ -764,7 +771,12 @@ func (d *Dispatcher) opFailed(ctx context.Context, cardID, op string, err error)
 	d.mu.Lock()
 	delete(d.opFailures, key)
 	d.mu.Unlock()
-	d.escalate(ctx, cardID, fmt.Sprintf("%s failed %d times, last error: %v", op, count, err))
+	reason := fmt.Sprintf("%s failed %d times, last error: %v", op, count, err)
+	if op == "spawn" {
+		// tmux errors echo the whole command line, prompt and paths included.
+		reason = fmt.Sprintf("spawn failed %d times; see op.failed in the daemon log", count)
+	}
+	d.escalate(ctx, cardID, reason)
 	return true
 }
 
@@ -773,6 +785,62 @@ func (d *Dispatcher) opSucceeded(cardID, op string) {
 	d.mu.Lock()
 	delete(d.opFailures, cardID+"/"+op)
 	d.mu.Unlock()
+}
+
+// workerExitOp is the opFailures key counting windows that disappeared without
+// leaving progress behind. It spans claim/release cycles: a launch that only
+// got as far as scheduling bootstrap proves nothing, so a successful spawn
+// does not clear it.
+const workerExitOp = "worker-exit"
+
+// excuseWorkerExit keeps the next release of cardID out of the worker-exit
+// count.
+func (d *Dispatcher) excuseWorkerExit(cardID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.exitExcused[cardID] = true
+}
+
+// recordWorkerExit counts one worker lost without progress, before its claim
+// is released. At MaxOpFailures the card is escalated while still claimed, so
+// it never reappears in the ready queue unlabeled. It returns false when that
+// escalation could not be recorded: the caller must keep the claim so a later
+// pass retries.
+//
+// The count is in memory, like every opFailures entry. The escalation note is
+// deliberately generic: launch errors and pane output can carry prompts and
+// local paths, so they stay in the daemon log.
+func (d *Dispatcher) recordWorkerExit(ctx context.Context, c bdd.Card) bool {
+	key := c.ID + "/" + workerExitOp
+	d.mu.Lock()
+	if d.exitExcused[c.ID] {
+		delete(d.exitExcused, c.ID)
+		d.mu.Unlock()
+		return true
+	}
+	d.opFailures[key]++
+	count := d.opFailures[key]
+	d.mu.Unlock()
+	d.logger.Warn("worker.exited_without_progress", slog.String("card", c.ID), slog.Int("count", count))
+	if count < d.cfg.MaxOpFailures {
+		return true
+	}
+	reason := fmt.Sprintf("orcha: %d consecutive workers (runtime %s) disappeared without recoverable progress. "+
+		"Check that the runtime launches and stays running (daemon log: bootstrap.not_ready, bootstrap.kickoff_failed), "+
+		"then remove the %s label to retry.", count, d.agentForRuntime(runtimeOf(c)).Name, humanLabel)
+	if !d.escalate(ctx, c.ID, reason) {
+		return false
+	}
+	d.opSucceeded(c.ID, workerExitOp)
+	return true
+}
+
+// clearWorkerExits forgets worker-exit evidence once a card shows progress.
+func (d *Dispatcher) clearWorkerExits(cardID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.opFailures, cardID+"/"+workerExitOp)
+	delete(d.exitExcused, cardID)
 }
 
 // agentForRuntime resolves a runtime:<name> label value to a configured

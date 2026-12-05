@@ -139,6 +139,7 @@ func (d *Dispatcher) recoverFromOpencodeError(ctx context.Context, cardID string
 		return false
 	}
 
+	d.excuseWorkerExit(cardID)
 	d.killWindow(ctx, w.window)
 	d.removeWorker(cardID)
 	return true

@@ -48,6 +48,7 @@ func (d *Dispatcher) reconcileInProgressImpl(ctx context.Context, c bdd.Card, wi
 			}
 			d.opSucceeded(c.ID, "worktree")
 			if dirty || ahead > 0 {
+				d.clearWorkerExits(c.ID)
 				// A dirty/ahead worktree takes the ordinary respawn path, not
 				// session continuation.  A previously claimed normal-stop may
 				// still be durably pending (for example while its continuation
@@ -94,6 +95,9 @@ func (d *Dispatcher) reconcileInProgressImpl(ctx context.Context, c bdd.Card, wi
 // clearing the card's worktree field afterwards.
 func (d *Dispatcher) releaseAbandoned(ctx context.Context, c bdd.Card, lease *gitworktree.Lease) {
 	d.clearOpencodeContinueCooldown(c.ID)
+	if !d.recordWorkerExit(ctx, c) {
+		return
+	}
 	if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: no live window and no recoverable work; released back to the ready queue"); err != nil {
 		d.logger.Error("card.release_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return
@@ -148,6 +152,7 @@ func (d *Dispatcher) reconcileInProgressReview(ctx context.Context, c bdd.Card, 
 			d.killWindow(ctx, win)
 		}
 		d.removeWorker(c.ID)
+		d.clearWorkerExits(c.ID)
 		if _, err := d.store.CloseCard(ctx, c.ID, "", "orcha: verdict "+verdict+" recorded"); err != nil {
 			d.logger.Error("review.close_failed", slog.String("review", c.ID), slog.Any("err", err))
 			return
@@ -167,6 +172,9 @@ func (d *Dispatcher) reconcileInProgressReview(ctx context.Context, c bdd.Card, 
 		d.adoptWindow(ctx, c, win, workerReviewer)
 		return
 	}
+	if !d.recordWorkerExit(ctx, c) {
+		return
+	}
 	if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: reviewer window gone; review released for a fresh claim"); err != nil {
 		d.logger.Error("review.release_failed", slog.String("review", c.ID), slog.Any("err", err))
 	}
@@ -181,6 +189,7 @@ func (d *Dispatcher) reconcileAwaitingReview(ctx context.Context, c bdd.Card, wi
 	// it is stale. A later continuation (a fresh implementer, or a later
 	// round) starts from the initial delay.
 	d.clearOpencodeContinueCooldown(c.ID)
+	d.clearWorkerExits(c.ID)
 
 	// An implementation awaiting review must have no live implementer window
 	// and consumes no concurrency slot.
