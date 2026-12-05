@@ -320,7 +320,8 @@ optionally, `fallback_threshold` at the root.
   `fallback`, the chain is followed. It stops at the first agent that is below
   the threshold or has no `fallback`.
 - **Continuations.** Resumed or adopted work keeps the agent it was launched
-  with; see [`WORKFLOW.md`](WORKFLOW.md) §11.
+  with, unless the card's runtime was changed from the dashboard since; see
+  [`WORKFLOW.md`](WORKFLOW.md) §11.
 - **Recovery.** Once an agent's usage drops below the threshold, new workers use
   the regular agent again.
 - **No default.** No agent has a fallback unless you set one, built-ins

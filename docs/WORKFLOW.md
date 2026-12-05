@@ -454,12 +454,17 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
 - **Labels.** `runtime:` always keeps the requested agent. A fallback launch
   adds `fallback-agent:<name>`, meaning "this card was launched with `<name>`",
   and rewrites `model:`/`effort:` to that agent's values. A later regular fresh
-  launch removes the label and restores them. Changing a card's runtime from
-  the dashboard also removes it.
+  launch removes the label and restores them. A field the newly selected agent
+  leaves unset has its label removed.
+- **Runtime override.** Changing a card's runtime from the dashboard removes
+  `fallback-agent:` and adds `runtime-override`. The next launch, including a
+  resume, evaluates fallback once for the new runtime and clears the marker
+  (an OpenCode session continuation leaves it for a later launch). A runtime
+  edit that lands while a launch is being decided voids that decision.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
   OpenCode continuation, and window adoption after a daemon restart) do not
-  re-evaluate usage: they use the `fallback-agent:` agent when present,
-  otherwise the `runtime:` agent.
+  re-evaluate usage (except after a runtime override): they use the
+  `fallback-agent:` agent when present, otherwise the `runtime:` agent.
 - **Reviewer.** The reviewer comes from the effective implementation agent, so
   a fallback is a full alias including its `reviewer`. That reviewer can itself
   fall back; the review card carries the same labels.

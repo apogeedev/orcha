@@ -2,9 +2,7 @@ package dispatch
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"strings"
 
 	"orcha/internal/agentcfg"
 
@@ -79,40 +77,27 @@ func (d *Dispatcher) launchedAgentOf(c bdd.Card) *agentcfg.Agent {
 	return d.agentForRuntime(runtimeOf(c))
 }
 
-// applyFallbackLabels records the outcome of a fresh launch on the card. A
+// applyFallbackLabels records the outcome of a launch decision on the card. A
 // fallback launch sets fallback-agent: and points model:/effort: at the
 // effective agent; a regular launch clears whatever an earlier fallback left.
-func (d *Dispatcher) applyFallbackLabels(ctx context.Context, c *bdd.Card, requested, effective *agentcfg.Agent) error {
+// switched reports that the card's labels may describe another agent for a
+// reason the fallback record does not show, so they must be rewritten.
+func (d *Dispatcher) applyFallbackLabels(ctx context.Context, c *bdd.Card, requested, effective *agentcfg.Agent, switched bool) error {
 	if effective.Name != requested.Name {
 		// fallback-agent: goes first so a partial failure is still cleaned up
 		// by a later regular launch.
 		if err := d.setLabelValue(ctx, c, fallbackAgentLabelPrefix, effective.Name); err != nil {
 			return err
 		}
-		return d.syncAgentLabels(ctx, c, effective, true)
+		return d.replaceAgentLabels(ctx, c, effective)
 	}
-
-	var stale, kept []string
-	for _, l := range c.Labels {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), fallbackAgentLabelPrefix) {
-			stale = append(stale, l)
-		} else {
-			kept = append(kept, l)
-		}
-	}
-	if len(stale) == 0 {
+	if !switched && fallbackAgentOf(*c) == "" {
 		return nil
 	}
-	c.Labels = kept
-	// model:/effort: still show the fallback; restore them before dropping the
-	// label that says so.
-	if err := d.syncAgentLabels(ctx, c, requested, true); err != nil {
+	// model:/effort: may still show another agent; restore them before
+	// dropping the label that says so.
+	if err := d.replaceAgentLabels(ctx, c, requested); err != nil {
 		return err
 	}
-	for _, l := range stale {
-		if _, err := d.store.RemoveLabel(ctx, c.ID, l); err != nil {
-			return fmt.Errorf("remove fallback-agent label: %w", err)
-		}
-	}
-	return nil
+	return d.removeLabelsWithPrefix(ctx, c, fallbackAgentLabelPrefix)
 }

@@ -13,6 +13,10 @@ import (
 // fallback agent instead of the one named by runtime:.
 const FallbackAgentLabelPrefix = "fallback-agent:"
 
+// RuntimeOverrideLabel marks a card whose runtime: label a human changed and
+// that has not been launched since: its next launch re-evaluates fallback.
+const RuntimeOverrideLabel = "runtime-override"
+
 // Complete label vocabulary the 2.0 dispatcher attaches meaning to. Role and
 // runtime selection read only these labels; nothing is parsed from titles.
 const (

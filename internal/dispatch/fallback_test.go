@@ -8,6 +8,8 @@ import (
 
 	"orcha/internal/agentcfg"
 	"orcha/internal/agentruntime"
+
+	"github.com/viq111/bdd"
 )
 
 type fakeUsage struct {
@@ -268,4 +270,110 @@ func TestFreshLaunchRemovesStaleFallbackLabel(t *testing.T) {
 	if c := h.card(impl.ID); fallbackAgentOf(*c) != "" {
 		t.Fatalf("stale fallback label: %v", c.Labels)
 	}
+}
+
+type hookUsage struct {
+	*fakeUsage
+	hook func()
+}
+
+func (u *hookUsage) Usage(ctx context.Context, family agentcfg.Family) (int, bool) {
+	if u.hook != nil {
+		hook := u.hook
+		u.hook = nil
+		hook()
+	}
+	return u.fakeUsage.Usage(ctx, family)
+}
+
+func (h *harness) overrideRuntime(id, from, to string) {
+	h.t.Helper()
+	in := bdd.UpdateCard{
+		AddLabels:    []string{"runtime:" + to, RuntimeOverrideLabel},
+		RemoveLabels: []string{"runtime:" + from, "fallback-agent:codex-test"},
+	}
+	if _, err := h.store.UpdateCard(h.ctx, id, in); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestRuntimeChangeDuringUsageLookup(t *testing.T) {
+	t.Parallel()
+	usage := &hookUsage{fakeUsage: claudeAt(95)}
+	h := newHarness(t, func(cfg *Config) {
+		cfg.Registry = fallbackRegistry(t, nil)
+		cfg.Usage = usage
+		cfg.FallbackThreshold = 90
+	})
+	impl := h.newImpl("Work")
+	usage.hook = func() { h.overrideRuntime(impl.ID, "claude", "claude-director") }
+	h.pass()
+	if w := h.d.getWorker(impl.ID); w != nil {
+		t.Fatalf("stale decision launched %s", w.agent.Name)
+	}
+	if c := h.card(impl.ID); fallbackAgentOf(*c) != "" || c.Assignee != "" {
+		t.Fatalf("stale metadata: assignee %q labels %v", c.Assignee, c.Labels)
+	}
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude-director" {
+		t.Fatalf("worker agent = %s, want claude-director", got)
+	}
+}
+
+func TestRuntimeOverrideReevaluatedOnceOnResume(t *testing.T) {
+	t.Parallel()
+	usage := claudeAt(95)
+	reg := fallbackRegistry(t, func(m map[string]*agentcfg.Agent) {
+		m["claude-director"].FallbackName = "codex-rev"
+	})
+	h := fallbackHarness(t, reg, usage)
+	impl := h.newImpl("Work")
+	h.pass()
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	h.overrideRuntime(impl.ID, "claude", "claude-director")
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-rev" {
+		t.Fatalf("resume agent = %s, want codex-rev", got)
+	}
+	wantLabels(t, h, impl.ID, "runtime:claude-director", "fallback-agent:codex-rev", "model:rev-model")
+	c := h.card(impl.ID)
+	if hasLabel(c.Labels, RuntimeOverrideLabel) || effortOf(*c) != "" {
+		t.Fatalf("labels = %v, want no override marker and no effort", c.Labels)
+	}
+
+	usage.set(agentcfg.FamilyClaude, 10)
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-rev" {
+		t.Fatalf("second resume agent = %s, want sticky codex-rev", got)
+	}
+}
+
+func TestAgentSwitchClearsUnsetLabels(t *testing.T) {
+	t.Parallel()
+	t.Run("fallback without effort", func(t *testing.T) {
+		reg := fallbackRegistry(t, func(m map[string]*agentcfg.Agent) {
+			m["claude"].FallbackName = "codex-rev"
+		})
+		h := fallbackHarness(t, reg, claudeAt(95))
+		impl := h.newImpl("Work")
+		h.pass()
+		wantLabels(t, h, impl.ID, "fallback-agent:codex-rev", "model:rev-model")
+		if c := h.card(impl.ID); effortOf(*c) != "" {
+			t.Fatalf("stale effort: %v", c.Labels)
+		}
+	})
+	t.Run("fresh launch after override", func(t *testing.T) {
+		h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(10))
+		impl := h.newImpl("Work", "role:programmer", "runtime:claude", RuntimeOverrideLabel, "model:test-model", "effort:low")
+		h.pass()
+		wantLabels(t, h, impl.ID, "model:sonnet", "effort:medium")
+		if c := h.card(impl.ID); hasLabel(c.Labels, RuntimeOverrideLabel) {
+			t.Fatalf("override marker not consumed: %v", c.Labels)
+		}
+	})
 }

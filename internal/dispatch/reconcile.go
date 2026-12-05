@@ -371,7 +371,7 @@ func mirrorableFilterLabels(filter, existing []string) []string {
 			continue
 		}
 		switch lower {
-		case verdictApprovedLabel, verdictChangesNeededLabel, humanLabel, selfTestLabel:
+		case verdictApprovedLabel, verdictChangesNeededLabel, humanLabel, selfTestLabel, RuntimeOverrideLabel:
 			continue
 		}
 		if hasLabel(existing, l) || hasLabel(out, l) {

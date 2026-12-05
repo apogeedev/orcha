@@ -86,8 +86,22 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	if role == "" {
 		role = "programmer"
 	}
-	// A continuation sticks to the agent the card was launched with.
+	// A continuation sticks to the agent the card was launched with, unless a
+	// human changed the runtime since: that choice is resolved once, like a
+	// fresh launch. An OpenCode session continuation cannot switch agents.
 	agent := d.launchedAgentOf(c)
+	override := item.kind != resumeContinue && hasLabel(c.Labels, RuntimeOverrideLabel)
+	expected := runtimeOf(c)
+	var requested *agentcfg.Agent
+	if override {
+		requested = d.agentForRuntime(expected)
+		agent = d.effectiveAgent(ctx, c.ID, requested)
+		fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected)
+		if !ok {
+			return false
+		}
+		c = *fresh
+	}
 	if d.agentBackoffActive(agent) {
 		return false
 	}
@@ -96,7 +110,16 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	// agent actually being launched. The labels are display metadata —
 	// launchOptions reads the agent config directly — so this is about the
 	// dashboard chip, not the launch.
-	if err := d.syncAgentLabels(ctx, &c, agent, true); err != nil {
+	if override {
+		if err := d.applyFallbackLabels(ctx, &c, requested, agent, true); err != nil {
+			d.opFailed(ctx, c.ID, "labels", err)
+			return false
+		}
+		if _, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+			d.dropFallbackLabel(ctx, &c)
+			return false
+		}
+	} else if err := d.syncAgentLabels(ctx, &c, agent, true); err != nil {
 		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
@@ -165,6 +188,9 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 		return false
 	}
 	d.opSucceeded(c.ID, "spawn")
+	if override {
+		d.consumeRuntimeOverride(ctx, c.ID, expected)
+	}
 	d.logger.Info("resume.started", slog.String("card", c.ID), slog.Int("kind", int(item.kind)))
 	return true
 }
@@ -178,20 +204,34 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		d.opFailed(ctx, c.ID, "classify", err)
 		return false
 	}
+	expected := runtimeOf(c)
 	agent := d.effectiveAgent(ctx, c.ID, requested)
 	if d.agentBackoffActive(agent) {
 		return false
 	}
-	if err := d.applyFallbackLabels(ctx, &c, requested, agent); err != nil {
+	// The usage lookup can be slow: a runtime edit made meanwhile voids this
+	// decision, and the next pass makes a new one.
+	fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected)
+	if !ok {
+		return false
+	}
+	c = *fresh
+	override := hasLabel(c.Labels, RuntimeOverrideLabel)
+	if err := d.applyFallbackLabels(ctx, &c, requested, agent, override); err != nil {
 		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
 
-	if _, err := d.store.ClaimCard(ctx, c.ID, agent.Name); err != nil {
+	claimed, err := d.store.ClaimCard(ctx, c.ID, agent.Name)
+	if err != nil {
 		if errors.Is(err, bdd.ErrClaimed) {
 			return false
 		}
 		d.opFailed(ctx, c.ID, "claim", err)
+		return false
+	}
+	if runtimeOf(*claimed) != expected {
+		d.abandonClaim(ctx, claimed)
 		return false
 	}
 
@@ -217,6 +257,9 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		return false
 	}
 	d.opSucceeded(c.ID, "spawn")
+	if override {
+		d.consumeRuntimeOverride(ctx, c.ID, expected)
+	}
 	d.logger.Info("impl.dispatched",
 		slog.String("card", c.ID),
 		slog.String("role", role),
@@ -271,6 +314,17 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 	if d.agentBackoffActive(agent) {
 		return false
 	}
+	// A runtime edit on the implementation during the usage lookup voids this
+	// decision.
+	impl, err = d.store.GetCard(ctx, implID)
+	if err != nil {
+		d.opFailed(ctx, c.ID, "review-target", err)
+		return false
+	}
+	if d.reviewerRuntimeFor(*impl) != want {
+		return false
+	}
+	switched := runtimeOf(c) != want
 
 	cwd := strings.TrimSpace(impl.Worktree)
 	if cwd == "" {
@@ -285,7 +339,7 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		d.opFailed(ctx, c.ID, "review-runtime", err)
 		return false
 	}
-	if err := d.applyFallbackLabels(ctx, &c, requested, agent); err != nil {
+	if err := d.applyFallbackLabels(ctx, &c, requested, agent, switched); err != nil {
 		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
@@ -314,6 +368,53 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		slog.String("agent", agent.Name),
 	)
 	return true
+}
+
+// runtimeUnchanged re-reads the card and reports whether its runtime: label
+// still names expected.
+func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) (*bdd.Card, bool) {
+	fresh, err := d.store.GetCard(ctx, id)
+	if err != nil {
+		d.opFailed(ctx, id, "runtime-recheck", err)
+		return nil, false
+	}
+	if runtimeOf(*fresh) != expected {
+		d.logger.Info("launch.runtime_changed", slog.String("card", id))
+		return nil, false
+	}
+	return fresh, true
+}
+
+// dropFallbackLabel discards a fallback record written for a launch that a
+// concurrent runtime edit voided.
+func (d *Dispatcher) dropFallbackLabel(ctx context.Context, c *bdd.Card) {
+	if err := d.removeLabelsWithPrefix(ctx, c, fallbackAgentLabelPrefix); err != nil {
+		d.opFailed(ctx, c.ID, "labels", err)
+	}
+}
+
+// abandonClaim undoes a claim whose launch decision is stale.
+func (d *Dispatcher) abandonClaim(ctx context.Context, c *bdd.Card) {
+	d.dropFallbackLabel(ctx, c)
+	if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: runtime changed during launch; released for a new decision"); err != nil {
+		d.opFailed(ctx, c.ID, "release", err)
+	}
+}
+
+// consumeRuntimeOverride clears the override marker once its launch happened.
+// A newer runtime edit keeps the marker for the launch after.
+func (d *Dispatcher) consumeRuntimeOverride(ctx context.Context, id, launched string) {
+	fresh, ok := d.runtimeUnchanged(ctx, id, launched)
+	if !ok {
+		return
+	}
+	for _, l := range fresh.Labels {
+		if strings.EqualFold(strings.TrimSpace(l), RuntimeOverrideLabel) {
+			if _, err := d.store.RemoveLabel(ctx, id, l); err != nil {
+				d.logger.Warn("launch.override_clear_failed", slog.String("card", id), slog.Any("err", err))
+			}
+		}
+	}
 }
 
 // resolveRoleRuntime returns the card's role and agent. role:/runtime: labels
@@ -436,6 +537,40 @@ func (d *Dispatcher) setLabelValue(ctx context.Context, c *bdd.Card, prefix, wan
 	return nil
 }
 
+// replaceAgentLabels makes model:/effort: describe exactly agent after an agent
+// switch: a field the agent leaves unset loses the previous agent's label.
+func (d *Dispatcher) replaceAgentLabels(ctx context.Context, c *bdd.Card, agent *agentcfg.Agent) error {
+	if agent.Model == "" {
+		if err := d.removeLabelsWithPrefix(ctx, c, modelLabelPrefix); err != nil {
+			return err
+		}
+	}
+	if agent.Effort == "" {
+		if err := d.removeLabelsWithPrefix(ctx, c, effortLabelPrefix); err != nil {
+			return err
+		}
+	}
+	return d.syncAgentLabels(ctx, c, agent, true)
+}
+
+func (d *Dispatcher) removeLabelsWithPrefix(ctx context.Context, c *bdd.Card, prefix string) error {
+	var stale, kept []string
+	for _, l := range c.Labels {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), prefix) {
+			stale = append(stale, l)
+		} else {
+			kept = append(kept, l)
+		}
+	}
+	for _, l := range stale {
+		if _, err := d.store.RemoveLabel(ctx, c.ID, l); err != nil {
+			return fmt.Errorf("remove %s label: %w", strings.TrimSuffix(prefix, ":"), err)
+		}
+	}
+	c.Labels = kept
+	return nil
+}
+
 // syncAgentLabels aligns the card's model:/effort: labels with the agent
 // actually being launched.
 //
@@ -445,7 +580,7 @@ func (d *Dispatcher) setLabelValue(ctx context.Context, c *bdd.Card, prefix, wan
 // run on which a between-rounds runtime change takes effect — a stale value
 // is replaced so the card ends up with exactly one label per prefix matching
 // the newly launched agent. An empty agent.Model or agent.Effort writes
-// nothing and removes nothing.
+// nothing and removes nothing; a known agent switch uses replaceAgentLabels.
 func (d *Dispatcher) syncAgentLabels(ctx context.Context, c *bdd.Card, agent *agentcfg.Agent, overwrite bool) error {
 	if agent == nil {
 		return nil

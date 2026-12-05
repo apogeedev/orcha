@@ -12,6 +12,7 @@ import (
 	"github.com/viq111/bdd"
 
 	"orcha/internal/agentcfg"
+	"orcha/internal/dispatch"
 	"orcha/internal/trackerstore"
 )
 
@@ -382,6 +383,9 @@ func TestIssueRuntimeHandler_FallbackAgentLabel(t *testing.T) {
 		}
 		if has := slices.Contains(got.Labels, "fallback-agent:opencode-worker"); has != tc.kept {
 			t.Errorf("runtime %s: labels = %v, fallback kept = %v, want %v", tc.runtime, got.Labels, has, tc.kept)
+		}
+		if has := slices.Contains(got.Labels, dispatch.RuntimeOverrideLabel); has == tc.kept {
+			t.Errorf("runtime %s: labels = %v, override marker = %v, want %v", tc.runtime, got.Labels, has, !tc.kept)
 		}
 	}
 }
