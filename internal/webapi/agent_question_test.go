@@ -1,15 +1,19 @@
 package webapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
 	"orcha/internal/directorsess"
 	"orcha/internal/tmux"
@@ -236,6 +240,74 @@ func TestAgentAnswerQuestionAfterRestart(t *testing.T) {
 				t.Errorf("pending = %q, %v, %v; want %q kept", pending, found, err, oldID)
 			}
 		})
+	}
+}
+
+// The hook can arrive before Claude has written any transcript, so a spawned
+// worker must be matched to it without the ingester's discovery.
+func TestSpawnedWorkerQuestionBeforeTranscript(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cs := openTestConvStore(t)
+	cwd := t.TempDir()
+	var command string
+	client := tmux.New(
+		tmux.WithRunner(func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "new-window" {
+				command = args[len(args)-1]
+				return []byte("@7\n"), nil
+			}
+			return nil, nil
+		}),
+		tmux.WithConversationCapture(t.TempDir(), cs, slog.New(slog.NewTextHandler(noopWriter{}, nil))),
+	)
+	client.EnableQuestionHook("/opt/bin/orcha", "127.0.0.1:9999")
+	if _, err := client.SpawnAgent(ctx, "orcha", agentruntime.Claude, "", "programmer", "orcha-c1", "card", "", "task", cwd,
+		agentruntime.ClaudePermissionYolo, agentruntime.CodexPermissionYolo); err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`'--session-id' '([0-9a-f-]{36})'`).FindStringSubmatch(command)
+	if match == nil {
+		t.Fatalf("no --session-id in command: %s", command)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"transcript_path": conversation.ClaudeJSONLKnownPath(home, cwd, match[1]),
+		"tool_name":       "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": map[string]any{"questions": []any{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	directorPreToolUseHookHandler(nil, cs, slog.New(slog.NewTextHandler(noopWriter{}, nil))).ServeHTTP(rr,
+		httptest.NewRequest(http.MethodPost, "/api/director/hook/pretooluse", bytes.NewReader(payload)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("hook: status = %d", rr.Code)
+	}
+
+	tm := &fakeTmuxClient{
+		windows:  []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}},
+		captured: map[string]string{"@7": agentAUQPane},
+	}
+	driver := &fakeQuestionDriver{onDrive: func() {
+		if err := cs.AppendMessages(ctx, "orcha-c1", "@7", "", []conversation.MessageEvent{
+			{Role: "tool_call", ToolName: "AskUserQuestion", ToolCallID: "toolu_1", PayloadJSON: `{}`, Ts: time.Now().UTC()},
+			{Role: "tool_result", ToolCallID: "toolu_1", PayloadJSON: `{}`, Ts: time.Now().UTC()},
+		}, 1); err != nil {
+			t.Errorf("ingest: %v", err)
+		}
+	}}
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/agents/{window}/answer-question",
+		AgentAnswerQuestionHandler(tm, driver, cs, "orcha", &AgentWindowLocks{}, nil))
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-question",
+		strings.NewReader(`{"request_id":"toolu_1","questions":[{"options":["A","B"]}],"answers":[{"selectedOptions":["A"]}]}`)))
+	if rr.Code != http.StatusNoContent || len(driver.windows) != 1 {
+		t.Fatalf("status = %d, driven = %v; body=%s", rr.Code, driver.windows, rr.Body.String())
 	}
 }
 

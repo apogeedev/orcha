@@ -1011,7 +1011,7 @@ func TestSpawnAgentQuestionHook(t *testing.T) {
 		if _, err := client.SpawnAgent(context.Background(), "sess", runtimeName, "", "programmer", "orcha-1", "", "", "x", "/tmp", agentruntime.ClaudePermissionYolo, agentruntime.CodexPermissionYolo); err != nil {
 			t.Fatalf("%s: SpawnAgent: %v", runtimeName, err)
 		}
-		for _, want := range []string{"--settings", "hook pretooluse", "AskUserQuestion", "ORCHA_WEB_ADDR=127.0.0.1:9999"} {
+		for _, want := range []string{"--settings", "--session-id", "hook pretooluse", "AskUserQuestion", "ORCHA_WEB_ADDR=127.0.0.1:9999"} {
 			if got := strings.Contains(command, want); got != (runtimeName == agentruntime.Claude) {
 				t.Errorf("%s: command contains %q = %v; command: %s", runtimeName, want, got, command)
 			}

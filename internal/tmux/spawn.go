@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
 	"orcha/internal/projecthook"
@@ -86,6 +88,8 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 	}
 	env := launchOpt.Env
 	args := runtimeName.LaunchArgs(kickoffPrompt, launchOpt)
+	// Set only when the question hook is on; see below.
+	claudeSessionID := ""
 	if runtimeName == agentruntime.Claude && c.questionHookBinary != "" {
 		// Workers run in worktrees, which the project's .claude/settings.json
 		// hooks do not reach, so the hook travels with the launch command.
@@ -95,6 +99,12 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 			env = map[string]string{}
 		}
 		env["ORCHA_WEB_ADDR"] = c.questionHookAddr
+		// The hook is matched to its worker by transcript path, and Claude can
+		// ask before writing anything transcript discovery could find. Choosing
+		// the session ID here lets the capture name the exact path before the
+		// kickoff prompt is sent.
+		claudeSessionID = uuid.NewString()
+		args = append(args, "--session-id", claudeSessionID)
 	}
 	envFlags, err := buildEnvFlags(env)
 	if err != nil {
@@ -169,7 +179,7 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 			return "", fmt.Errorf("mark OpenCode worker pane %s: %w", windowID, err)
 		}
 	}
-	c.registerConversationCapture(ctx, session, windowID, runtimeName, cardID, bdTitle, bdDescription, cwd, captureBaseline, "", launchOpt, opencodeDB)
+	c.registerConversationCapture(ctx, session, windowID, runtimeName, cardID, bdTitle, bdDescription, cwd, captureBaseline, claudeSessionID, launchOpt, opencodeDB)
 	return windowID, nil
 }
 
