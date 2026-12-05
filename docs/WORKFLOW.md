@@ -457,7 +457,8 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   launch removes the label and restores them. A field the newly selected agent
   leaves unset has its label removed.
 - **Runtime override.** Changing a card's runtime from the dashboard removes
-  `fallback-agent:` and adds `runtime-override`. The next launch, including a
+  `fallback-agent:`, adds `runtime-override`, and writes a new
+  `runtime-edit:<id>` that identifies this edit. The next launch, including a
   resume, evaluates fallback once for the new runtime and clears the marker
   (an OpenCode session continuation leaves it for a later launch). A runtime
   edit that completes before the window is created, including during worktree

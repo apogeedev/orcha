@@ -92,11 +92,12 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	agent := d.launchedAgentOf(c)
 	override := item.kind != resumeContinue && hasLabel(c.Labels, RuntimeOverrideLabel)
 	expected := runtimeOf(c)
+	decided := c // as read before any usage lookup
 	var requested *agentcfg.Agent
 	if override {
 		requested = d.agentForRuntime(expected)
 		agent = d.effectiveAgent(ctx, c.ID, requested)
-		fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected)
+		fresh, ok := d.runtimeUnchanged(ctx, decided)
 		if !ok {
 			return false
 		}
@@ -115,7 +116,7 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 			d.opFailed(ctx, c.ID, "labels", err)
 			return false
 		}
-		if _, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+		if _, ok := d.runtimeUnchanged(ctx, decided); !ok {
 			d.dropFallbackLabel(ctx, &c)
 			return false
 		}
@@ -205,7 +206,7 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	}
 	d.opSucceeded(c.ID, "spawn")
 	if override {
-		d.consumeRuntimeOverride(ctx, c.ID, expected)
+		d.consumeRuntimeOverride(ctx, decided)
 	}
 	d.logger.Info("resume.started", slog.String("card", c.ID), slog.Int("kind", int(item.kind)))
 	return true
@@ -220,14 +221,16 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		d.opFailed(ctx, c.ID, "classify", err)
 		return false
 	}
-	expected := runtimeOf(c)
+	decided := c // as read before the usage lookup
 	agent := d.effectiveAgent(ctx, c.ID, requested)
 	if d.agentBackoffActive(agent) {
 		return false
 	}
 	// The usage lookup can be slow: a runtime edit made meanwhile voids this
 	// decision, and the next pass makes a new one.
-	fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected)
+	// resolveRoleRuntime may have just added the runtime: label.
+	decided.Labels = c.Labels
+	fresh, ok := d.runtimeUnchanged(ctx, decided)
 	if !ok {
 		return false
 	}
@@ -247,7 +250,7 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		return false
 	}
 	fellBack := agent.Name != requested.Name
-	if runtimeOf(*claimed) != expected {
+	if !sameRuntimeChoice(*claimed, decided) {
 		d.abandonClaim(ctx, claimed, fellBack)
 		return false
 	}
@@ -284,7 +287,7 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 	}
 	d.opSucceeded(c.ID, "spawn")
 	if override && !adopted {
-		d.consumeRuntimeOverride(ctx, c.ID, expected)
+		d.consumeRuntimeOverride(ctx, decided)
 	}
 	d.logger.Info("impl.dispatched",
 		slog.String("card", c.ID),
@@ -408,16 +411,22 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 	return true
 }
 
-// runtimeUnchanged re-reads the card and reports whether its runtime: label
-// still names expected. The card is nil only when the read failed.
-func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) (*bdd.Card, bool) {
-	fresh, err := d.store.GetCard(ctx, id)
+// sameRuntimeChoice reports whether no runtime change separates the two reads
+// of a card.
+func sameRuntimeChoice(a, b bdd.Card) bool {
+	return runtimeOf(a) == runtimeOf(b) && runtimeEditOf(a) == runtimeEditOf(b)
+}
+
+// runtimeUnchanged re-reads the card and reports whether its runtime choice is
+// still that of decided. The card is nil only when the read failed.
+func (d *Dispatcher) runtimeUnchanged(ctx context.Context, decided bdd.Card) (*bdd.Card, bool) {
+	fresh, err := d.store.GetCard(ctx, decided.ID)
 	if err != nil {
-		d.opFailed(ctx, id, "runtime-recheck", err)
+		d.opFailed(ctx, decided.ID, "runtime-recheck", err)
 		return nil, false
 	}
-	if runtimeOf(*fresh) != expected {
-		d.logger.Info("launch.runtime_changed", slog.String("card", id))
+	if !sameRuntimeChoice(*fresh, decided) {
+		d.logger.Info("launch.runtime_changed", slog.String("card", decided.ID))
 		return fresh, false
 	}
 	return fresh, true
@@ -425,10 +434,10 @@ func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) 
 
 // decisionUnchanged is runtimeUnchanged for the final check before a spawn: it
 // also compares the fallback record and override marker with those of decided,
-// the card as the launch decision left it. A runtime edited away and back keeps
-// its name but changes these.
+// the card as the launch decision left it. That also catches some edits made
+// directly with the bdd CLI, which write no runtime-edit: label.
 func (d *Dispatcher) decisionUnchanged(ctx context.Context, decided bdd.Card) (*bdd.Card, bool) {
-	fresh, ok := d.runtimeUnchanged(ctx, decided.ID, runtimeOf(decided))
+	fresh, ok := d.runtimeUnchanged(ctx, decided)
 	if !ok {
 		return fresh, false
 	}
@@ -467,8 +476,9 @@ func (d *Dispatcher) abandonClaim(ctx context.Context, c *bdd.Card, fellBack boo
 
 // consumeRuntimeOverride clears the override marker once its launch happened.
 // A newer runtime edit keeps the marker for the launch after.
-func (d *Dispatcher) consumeRuntimeOverride(ctx context.Context, id, launched string) {
-	fresh, ok := d.runtimeUnchanged(ctx, id, launched)
+func (d *Dispatcher) consumeRuntimeOverride(ctx context.Context, decided bdd.Card) {
+	id := decided.ID
+	fresh, ok := d.runtimeUnchanged(ctx, decided)
 	if !ok {
 		return
 	}

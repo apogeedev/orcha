@@ -390,6 +390,34 @@ func TestIssueRuntimeHandler_FallbackAgentLabel(t *testing.T) {
 	}
 }
 
+func TestIssueRuntimeHandler_NewEditIdentity(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	store, lister := newRuntimeTestStore(t)
+	card := mustCreateWebAPITestCard(t, store, "impl card")
+	patch := func(to string) string {
+		req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"`+to+`"}`))
+		rr := httptest.NewRecorder()
+		newRuntimeTestMux(reg, lister).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rr.Code, rr.Body)
+		}
+		ids := labelsWithPrefix(getCardLabels(t, store, card.ID), dispatch.RuntimeEditLabelPrefix)
+		if len(ids) != 1 {
+			t.Fatalf("edit labels = %v, want one", ids)
+		}
+		return ids[0]
+	}
+	first := patch("claude")
+	if same := patch("claude"); same != first {
+		t.Errorf("no-op PATCH changed the identity: %s -> %s", first, same)
+	}
+	second := patch("codex-director")
+	if third := patch("claude"); third == first || third == second {
+		t.Errorf("identity reused: %s, %s, %s", first, second, third)
+	}
+}
+
 // A card launched before launched-agent: existed gets its identity recorded
 // before the first override replaces runtime:, and keeps it after later ones.
 func TestIssueRuntimeHandler_RecordsUnrecordedLaunch(t *testing.T) {

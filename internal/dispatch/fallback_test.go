@@ -3,7 +3,9 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,11 +290,18 @@ func (u *hookUsage) Usage(ctx context.Context, family agentcfg.Family) (int, boo
 	return u.fakeUsage.Usage(ctx, family)
 }
 
+var editSeq atomic.Int64
+
 func (h *harness) overrideRuntime(id, from, to string) {
 	h.t.Helper()
 	in := bdd.UpdateCard{
-		AddLabels:    []string{"runtime:" + to, RuntimeOverrideLabel},
+		AddLabels:    []string{"runtime:" + to, RuntimeOverrideLabel, fmt.Sprintf("%s%d", RuntimeEditLabelPrefix, editSeq.Add(1))},
 		RemoveLabels: []string{"runtime:" + from, "fallback-agent:codex-test"},
+	}
+	for _, l := range h.card(id).Labels {
+		if strings.HasPrefix(l, RuntimeEditLabelPrefix) {
+			in.RemoveLabels = append(in.RemoveLabels, l)
+		}
 	}
 	if _, err := h.store.UpdateCard(h.ctx, id, in); err != nil {
 		h.t.Fatal(err)
@@ -549,5 +558,73 @@ func TestRuntimeRoundTripDuringWorktreeSetup(t *testing.T) {
 				t.Fatalf("resume agent = %s, want sticky %s", got, want)
 			}
 		})
+	}
+}
+
+// With an override already pending, a round trip leaves runtime:, the marker
+// and (for a regular launch) the fallback record as they were. The launch must
+// still be redone with current usage.
+func TestRuntimeRoundTripWithPendingOverride(t *testing.T) {
+	t.Parallel()
+	for _, during := range []string{"usage lookup", "worktree setup"} {
+		for _, resume := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s resume=%v", during, resume), func(t *testing.T) {
+				usage := &hookUsage{fakeUsage: claudeAt(10)}
+				h := newHarness(t, func(cfg *Config) {
+					cfg.Registry = fallbackRegistry(t, nil)
+					cfg.Usage = usage
+					cfg.FallbackThreshold = 90
+				})
+				trees := &hookWorktrees{WorktreeManager: h.d.worktrees}
+				h.d.worktrees = trees
+				impl := h.newImpl("Work", "role:programmer", "runtime:claude-director")
+				if resume {
+					h.pass()
+					h.resubmitForNextRound(impl.ID)
+					h.pass()
+				}
+				h.overrideRuntime(impl.ID, "claude-director", "claude")
+
+				fired := false
+				roundTrip := func() {
+					fired = true
+					h.overrideRuntime(impl.ID, "claude", "claude-director")
+					h.overrideRuntime(impl.ID, "claude-director", "claude")
+					usage.set(agentcfg.FamilyClaude, 95)
+				}
+				if during == "usage lookup" {
+					// The lookup in progress still reports the old usage.
+					usage.hook = func() {
+						usage.hook = nil
+						roundTrip()
+						usage.set(agentcfg.FamilyClaude, 10)
+						trees.hook = func() { t.Error("stale decision reached worktree setup") }
+					}
+				} else {
+					trees.hook = roundTrip
+				}
+				if resume {
+					h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+				} else {
+					h.pass()
+				}
+				if !fired {
+					t.Fatal("round trip never ran")
+				}
+				if w := h.d.getWorker(impl.ID); w != nil {
+					t.Fatalf("stale decision launched %s", w.agent.Name)
+				}
+				if c := h.card(impl.ID); !hasLabel(c.Labels, RuntimeOverrideLabel) {
+					t.Fatalf("override consumed by a voided launch: %v", c.Labels)
+				}
+				trees.hook = nil
+				usage.set(agentcfg.FamilyClaude, 95)
+				h.pass()
+				if got := h.workerAgent(impl.ID); got != "codex-test" {
+					t.Fatalf("worker agent = %s, want codex-test", got)
+				}
+				wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test")
+			})
+		}
 	}
 }

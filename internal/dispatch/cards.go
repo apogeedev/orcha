@@ -20,6 +20,11 @@ const LaunchedAgentLabelPrefix = "launched-agent:"
 // that has not been launched since: its next launch re-evaluates fallback.
 const RuntimeOverrideLabel = "runtime-override"
 
+// RuntimeEditLabelPrefix identifies the latest dashboard runtime edit. Every
+// actual edit writes a new value, so a launch can tell that one happened even
+// when all other labels ended up as they were.
+const RuntimeEditLabelPrefix = "runtime-edit:"
+
 // Complete label vocabulary the 2.0 dispatcher attaches meaning to. Role and
 // runtime selection read only these labels; nothing is parsed from titles.
 const (
@@ -64,6 +69,9 @@ func labelValue(labels []string, prefix string) string {
 
 func roleOf(c bdd.Card) string    { return labelValue(c.Labels, roleLabelPrefix) }
 func runtimeOf(c bdd.Card) string { return labelValue(c.Labels, runtimeLabelPrefix) }
+func runtimeEditOf(c bdd.Card) string {
+	return labelValue(c.Labels, RuntimeEditLabelPrefix)
+}
 func fallbackAgentOf(c bdd.Card) string {
 	return labelValue(c.Labels, fallbackAgentLabelPrefix)
 }
