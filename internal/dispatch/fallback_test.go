@@ -1,0 +1,271 @@
+package dispatch
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"orcha/internal/agentcfg"
+	"orcha/internal/agentruntime"
+)
+
+type fakeUsage struct {
+	mu  sync.Mutex
+	pct map[agentcfg.Family]int // absent family → ok=false (fetch error)
+}
+
+func (f *fakeUsage) Usage(_ context.Context, family agentcfg.Family) (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.pct[family]
+	return p, ok
+}
+
+func (f *fakeUsage) set(family agentcfg.Family, pct int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pct[family] = pct
+}
+
+// fallbackRegistry is the built-ins plus claude → codex-test, whose reviewer
+// is codex-rev (which itself falls back to claude-director).
+func fallbackRegistry(t *testing.T, mutate func(byName map[string]*agentcfg.Agent), extra ...agentcfg.Agent) *agentcfg.Registry {
+	t.Helper()
+	agents := append(agentcfg.MergeWithDefaults(nil),
+		agentcfg.Agent{
+			Name: "codex-test", Family: agentcfg.FamilyCodex, Model: "test-model", Effort: "low",
+			CodexPermMode: agentruntime.CodexPermissionYolo, ReviewerName: "codex-rev",
+			Envs: map[string]string{"FALLBACK_ENV": "1"},
+		},
+		agentcfg.Agent{Name: "codex-rev", Family: agentcfg.FamilyCodex, Model: "rev-model", ReviewerName: "claude"},
+	)
+	agents = append(agents, extra...)
+	byName := map[string]*agentcfg.Agent{}
+	for i := range agents {
+		byName[agents[i].Name] = &agents[i]
+	}
+	byName["claude"].FallbackName = "codex-test"
+	if mutate != nil {
+		mutate(byName)
+	}
+	reg, err := agentcfg.NewRegistry(agents, "claude")
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	return reg
+}
+
+func fallbackHarness(t *testing.T, reg *agentcfg.Registry, usage *fakeUsage) *harness {
+	t.Helper()
+	return newHarness(t, func(cfg *Config) {
+		cfg.Registry = reg
+		cfg.Usage = usage
+		cfg.FallbackThreshold = 90
+	})
+}
+
+func claudeAt(pct int) *fakeUsage {
+	return &fakeUsage{pct: map[agentcfg.Family]int{agentcfg.FamilyClaude: pct, agentcfg.FamilyCodex: 0}}
+}
+
+func (h *harness) workerAgent(cardID string) string {
+	h.t.Helper()
+	w := h.d.getWorker(cardID)
+	if w == nil {
+		h.t.Fatalf("no worker for %s", cardID)
+	}
+	return w.agent.Name
+}
+
+func wantLabels(t *testing.T, h *harness, cardID string, want ...string) {
+	t.Helper()
+	labels := h.card(cardID).Labels
+	for _, l := range want {
+		if !hasLabel(labels, l) {
+			t.Errorf("labels = %v, missing %s", labels, l)
+		}
+	}
+	for _, p := range []string{runtimeLabelPrefix, modelLabelPrefix, effortLabelPrefix, fallbackAgentLabelPrefix} {
+		if n := countLabels(labels, p); n > 1 {
+			t.Errorf("labels = %v, %d %s labels", labels, n, p)
+		}
+	}
+}
+
+func TestFallbackNewImplementation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		usage *fakeUsage
+		want  string
+	}{
+		{"under threshold", claudeAt(89), "claude"},
+		{"at threshold", claudeAt(90), "codex-test"},
+		{"fetch error", &fakeUsage{pct: map[agentcfg.Family]int{}}, "claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := fallbackHarness(t, fallbackRegistry(t, nil), tc.usage)
+			impl := h.newImpl("Work")
+			h.pass()
+			if got := h.workerAgent(impl.ID); got != tc.want {
+				t.Fatalf("worker agent = %s, want %s", got, tc.want)
+			}
+			c := h.card(impl.ID)
+			if tc.want == "claude" {
+				wantLabels(t, h, impl.ID, "runtime:claude", "model:sonnet", "effort:medium")
+				if fallbackAgentOf(*c) != "" {
+					t.Fatalf("unexpected fallback label: %v", c.Labels)
+				}
+				return
+			}
+			wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
+			opts := h.d.launchOptions(h.d.getWorker(impl.ID).agent)
+			if opts.Model != "test-model" || opts.Effort != "low" || opts.Env["FALLBACK_ENV"] != "1" {
+				t.Fatalf("launch options = %+v, want codex-test's", opts)
+			}
+		})
+	}
+}
+
+func TestEffectiveAgentChains(t *testing.T) {
+	t.Parallel()
+	reg := fallbackRegistry(t, func(m map[string]*agentcfg.Agent) {
+		m["codex-test"].FallbackName = "codex-rev"
+		m["codex"].FallbackName = "claude-director"
+	},
+		agentcfg.Agent{Name: "opencode-x", Family: agentcfg.FamilyOpencode, Model: "m", ReviewerName: "claude", FallbackName: "codex"},
+	)
+	usage := &fakeUsage{pct: map[agentcfg.Family]int{agentcfg.FamilyClaude: 95, agentcfg.FamilyCodex: 95, agentcfg.FamilyOpencode: 100}}
+	h := fallbackHarness(t, reg, usage)
+	resolve := func(name string) string {
+		a, _ := reg.Get(name)
+		return h.d.effectiveAgent(h.ctx, "card", a).Name
+	}
+
+	// codex-rev has no fallback: it is used even though it is over.
+	if got := resolve("claude"); got != "codex-rev" {
+		t.Errorf("all over: got %s, want codex-rev", got)
+	}
+	usage.set(agentcfg.FamilyCodex, 10)
+	if got := resolve("claude"); got != "codex-test" {
+		t.Errorf("first not-over: got %s, want codex-test", got)
+	}
+	if got := resolve("opencode-x"); got != "opencode-x" {
+		t.Errorf("opencode fell back on usage: %s", got)
+	}
+	// No fallback configured: the threshold has no effect.
+	if got := resolve("claude-director"); got != "claude-director" {
+		t.Errorf("no fallback: got %s", got)
+	}
+	h.d.cfg.Usage = nil
+	if got := resolve("claude"); got != "claude" {
+		t.Errorf("nil usage source: got %s", got)
+	}
+}
+
+func TestFallbackOnRateLimitBackoff(t *testing.T) {
+	t.Parallel()
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(0))
+	h.d.setBackoff(agentruntime.Claude, h.d.now().Add(time.Hour))
+	impl := h.newImpl("Work")
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-test" {
+		t.Fatalf("worker agent = %s, want codex-test", got)
+	}
+}
+
+func TestFallbackStickyResumeAndReviewer(t *testing.T) {
+	t.Parallel()
+	usage := claudeAt(95)
+	h := fallbackHarness(t, fallbackRegistry(t, nil), usage)
+	impl := h.newImpl("Work")
+	h.pass()
+	usage.set(agentcfg.FamilyClaude, 10)
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+
+	reviews := h.reviewCardsFor(impl.ID)
+	if len(reviews) != 1 {
+		t.Fatalf("review cards = %d", len(reviews))
+	}
+	// The reviewer comes from codex-test, not from claude.
+	if got := h.workerAgent(reviews[0].ID); got != "codex-rev" {
+		t.Fatalf("reviewer = %s, want codex-rev", got)
+	}
+
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-test" {
+		t.Fatalf("resume agent = %s, want codex-test", got)
+	}
+	wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test", "model:test-model")
+
+	// Daemon restart: adoption uses the fallback agent.
+	h.d.removeWorker(impl.ID)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-test" {
+		t.Fatalf("adopted agent = %s, want codex-test", got)
+	}
+}
+
+func TestRegularLaunchStaysOnResume(t *testing.T) {
+	t.Parallel()
+	usage := claudeAt(10)
+	h := fallbackHarness(t, fallbackRegistry(t, nil), usage)
+	impl := h.newImpl("Work")
+	h.pass()
+	h.resubmitForNextRound(impl.ID)
+	usage.set(agentcfg.FamilyClaude, 95)
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude" {
+		t.Fatalf("resume agent = %s, want claude", got)
+	}
+}
+
+func TestReviewRoundFallsBackAndRecovers(t *testing.T) {
+	t.Parallel()
+	usage := claudeAt(10)
+	reg := fallbackRegistry(t, func(m map[string]*agentcfg.Agent) {
+		m["claude"].FallbackName = ""
+		m["codex"].FallbackName = "codex-rev"
+	})
+	usage.set(agentcfg.FamilyCodex, 95)
+	h := fallbackHarness(t, reg, usage)
+	impl := h.submitImpl(h.newImpl("Work")) // claude's reviewer is codex
+	h.pass()
+	h.pass()
+	review := h.reviewCardsFor(impl.ID)[0]
+	if got := h.workerAgent(review.ID); got != "codex-rev" {
+		t.Fatalf("reviewer = %s, want codex-rev", got)
+	}
+	wantLabels(t, h, review.ID, "runtime:codex", "fallback-agent:codex-rev", "model:rev-model")
+
+	usage.set(agentcfg.FamilyCodex, 10)
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	if got := h.workerAgent(review.ID); got != "codex" {
+		t.Fatalf("round 2 reviewer = %s, want codex", got)
+	}
+	if c := h.card(review.ID); fallbackAgentOf(*c) != "" {
+		t.Fatalf("stale fallback label: %v", c.Labels)
+	}
+	wantLabels(t, h, review.ID, "model:gpt-6-luna")
+}
+
+func TestFreshLaunchRemovesStaleFallbackLabel(t *testing.T) {
+	t.Parallel()
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(10))
+	impl := h.newImpl("Work", "role:programmer", "runtime:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude" {
+		t.Fatalf("worker agent = %s, want claude", got)
+	}
+	wantLabels(t, h, impl.ID, "model:sonnet", "effort:medium")
+	if c := h.card(impl.ID); fallbackAgentOf(*c) != "" {
+		t.Fatalf("stale fallback label: %v", c.Labels)
+	}
+}

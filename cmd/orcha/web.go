@@ -48,10 +48,7 @@ func bindWebListener(addr string) (net.Listener, error) {
 // buffered error channel that receives a non-nil error if the server crashes
 // (closed when the goroutine exits). The actual listen address is logged —
 // useful when the listener was bound with port 0.
-func startWebServer(listener net.Listener, store *conversation.Store, trackerStore *trackerstore.Store, issueLabels []string, maxActive int, projectDir string, registry *agentcfg.Registry, dirSess *directorsess.Store, dirRuntime webapi.DirectorRuntime, tmuxSession string, mon webapi.WorkingMonitor, daemon webapi.PauseStateAccessor, llmClient *llm.Client, logger *slog.Logger) (*http.Server, <-chan error, error) {
-	usageFetcher := webapi.NewUsageFetcher("", 0)
-	codexUsageFetcher := webapi.NewCodexUsageFetcher("", 0)
-
+func startWebServer(listener net.Listener, store *conversation.Store, trackerStore *trackerstore.Store, issueLabels []string, maxActive int, projectDir string, registry *agentcfg.Registry, dirSess *directorsess.Store, dirRuntime webapi.DirectorRuntime, tmuxSession string, mon webapi.WorkingMonitor, daemon webapi.PauseStateAccessor, llmClient *llm.Client, usageFetcher *webapi.UsageFetcher, codexUsageFetcher *webapi.CodexUsageFetcher, logger *slog.Logger) (*http.Server, <-chan error, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/status", buildStatusHandler(trackerStore, issueLabels, maxActive, daemon, logger))
 	mux.Handle("POST /api/push", buildPushHandler(projectDir, logger))

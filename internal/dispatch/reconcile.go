@@ -124,7 +124,7 @@ func (d *Dispatcher) releaseAbandoned(ctx context.Context, c bdd.Card, lease *gi
 // card untouched: respawning without it could later attach a stopped worker's
 // obsolete session to the respawn.
 func (d *Dispatcher) supersedePendingOpencodeContinue(ctx context.Context, c bdd.Card) bool {
-	agent := d.agentForRuntime(runtimeOf(c))
+	agent := d.launchedAgentOf(c)
 	if agent == nil || agent.Family != agentcfg.FamilyOpencode || d.cfg.TurnFinishEvents == nil {
 		return true
 	}
@@ -310,7 +310,7 @@ func (d *Dispatcher) reconcileLinkedReview(ctx context.Context, impl bdd.Card, r
 // for the implementation's role and are written as labels on the review card.
 func (d *Dispatcher) createReviewCard(ctx context.Context, impl bdd.Card) (bdd.Card, bool) {
 	reviewerRole := d.reviewerRoleFor(roleOf(impl))
-	implAgent := d.agentForRuntime(runtimeOf(impl))
+	implAgent := d.launchedAgentOf(impl)
 	reviewerRuntime := strings.TrimSpace(implAgent.ReviewerName)
 	if reviewerRuntime == "" {
 		reviewerRuntime = d.cfg.Registry.Default().Name
@@ -366,7 +366,8 @@ func mirrorableFilterLabels(filter, existing []string) []string {
 		lower := strings.ToLower(l)
 		if strings.HasPrefix(lower, roleLabelPrefix) ||
 			strings.HasPrefix(lower, runtimeLabelPrefix) ||
-			strings.HasPrefix(lower, reviewOfLabelPrefix) {
+			strings.HasPrefix(lower, reviewOfLabelPrefix) ||
+			strings.HasPrefix(lower, fallbackAgentLabelPrefix) {
 			continue
 		}
 		switch lower {
@@ -445,7 +446,7 @@ func (d *Dispatcher) sweepClosedWorktree(ctx context.Context, c bdd.Card) {
 // and retries the continuation once its cooldown allows, from the
 // still-untouched old capture.
 func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window string) {
-	agent := d.agentForRuntime(runtimeOf(c))
+	agent := d.launchedAgentOf(c)
 	if agent == nil || agent.Family != agentcfg.FamilyOpencode || d.cfg.TurnFinishEvents == nil || d.cfg.OpencodeSessions == nil {
 		d.adoptWindow(ctx, c, window, workerImplementer)
 		return
@@ -517,7 +518,7 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 // here would leave nothing for a later pass to find, and it would fall
 // through to release exactly as if the card had genuinely stopped for good.
 func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resumeItem, opencodeContinueOutcome) {
-	agent := d.agentForRuntime(runtimeOf(c))
+	agent := d.launchedAgentOf(c)
 	if agent == nil || agent.Family != agentcfg.FamilyOpencode {
 		return resumeItem{}, opencodeContinueSkip
 	}

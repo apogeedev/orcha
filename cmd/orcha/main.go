@@ -27,6 +27,7 @@ import (
 	"orcha/internal/testversion"
 	"orcha/internal/tmux"
 	"orcha/internal/trackerstore"
+	"orcha/internal/webapi"
 
 	"github.com/viq111/bdd"
 )
@@ -377,6 +378,11 @@ func executeDaemon(ctx context.Context, logger *slog.Logger, counter *countingHa
 		return fmt.Errorf("daemon: reconcile worker captures: %w", err)
 	}
 
+	// One fetcher per provider, shared by /api/usage and the dispatcher so
+	// both read the same cache.
+	usageFetcher := webapi.NewUsageFetcher("", 0)
+	codexUsageFetcher := webapi.NewCodexUsageFetcher("", 0)
+
 	dispatcher, err := dispatch.New(
 		dispatch.Config{
 			Session:             cfg.Project.Name,
@@ -388,6 +394,8 @@ func executeDaemon(ctx context.Context, logger *slog.Logger, counter *countingHa
 			ReadyPollInterval:   cfg.Dispatch.ReadyPollInterval,
 			IssueLabels:         cfg.Dispatch.IssueLabels,
 			Registry:            cfg.Registry,
+			Usage:               usageSource{claude: usageFetcher, codex: codexUsageFetcher, logger: logger},
+			FallbackThreshold:   cfg.FallbackThreshold,
 			ConversationStore:   conversationStore,
 			SendVerifiedPrompts: true,
 		},
@@ -447,7 +455,7 @@ func executeDaemon(ctx context.Context, logger *slog.Logger, counter *countingHa
 
 	titleClient := llm.New(cfg.LLM.BaseURL, cfg.LLM.Model)
 	mon := newWorkMonitor(daemonCtx, tmuxClient, cfg.Project.Name, dirSessStore, store, logger)
-	webSrv, webErrCh, err := startWebServer(webListener, conversationStore, store, cfg.Dispatch.IssueLabels, cfg.Dispatch.MaxActive, projectDir, cfg.Registry, dirSessStore, dirRuntime, cfg.Project.Name, mon, dispatcher, titleClient, logger)
+	webSrv, webErrCh, err := startWebServer(webListener, conversationStore, store, cfg.Dispatch.IssueLabels, cfg.Dispatch.MaxActive, projectDir, cfg.Registry, dirSessStore, dirRuntime, cfg.Project.Name, mon, dispatcher, titleClient, usageFetcher, codexUsageFetcher, logger)
 	if err != nil {
 		return fmt.Errorf("daemon: start web server: %w", err)
 	}

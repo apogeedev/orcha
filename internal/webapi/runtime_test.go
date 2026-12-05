@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -350,3 +351,37 @@ func TestIssueDetailHandler_RuntimeAgentRawValue(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestIssueRuntimeHandler_FallbackAgentLabel(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	for _, tc := range []struct {
+		runtime string
+		kept    bool
+	}{
+		{"claude", true}, // unchanged runtime keeps the record
+		{"codex-director", false},
+	} {
+		store, lister := newRuntimeTestStore(t)
+		ctx := context.Background()
+		card := mustCreateWebAPITestCard(t, store, "impl card")
+		for _, l := range []string{"runtime:claude", "fallback-agent:opencode-worker"} {
+			if _, err := store.AddLabel(ctx, card.ID, l); err != nil {
+				t.Fatalf("AddLabel: %v", err)
+			}
+		}
+		req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"`+tc.runtime+`"}`))
+		rr := httptest.NewRecorder()
+		newRuntimeTestMux(reg, lister).ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rr.Code, rr.Body)
+		}
+		got, err := store.GetCard(ctx, card.ID)
+		if err != nil {
+			t.Fatalf("GetCard: %v", err)
+		}
+		if has := slices.Contains(got.Labels, "fallback-agent:opencode-worker"); has != tc.kept {
+			t.Errorf("runtime %s: labels = %v, fallback kept = %v, want %v", tc.runtime, got.Labels, has, tc.kept)
+		}
+	}
+}

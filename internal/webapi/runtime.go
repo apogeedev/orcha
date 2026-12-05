@@ -80,7 +80,7 @@ type IssueRuntimeStore interface {
 
 // IssueRuntimeHandler returns an http.Handler for PATCH /api/issue/{id} with
 // body {"runtime": "<agent-name>"}: it replaces the card's runtime: label
-// and nothing else. Changing the runtime affects only the NEXT run of the
+// (dropping any fallback-agent: label when it changes) and nothing else. Changing the runtime affects only the NEXT run of the
 // card — nothing here kills, restarts, or signals any agent — and it never
 // touches model:/effort: (the daemon rewrites those at the next spawn) or
 // any other card field.
@@ -143,6 +143,15 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 		// label at all.
 		if !canonical {
 			in.AddLabels = []string{"runtime:" + agent.Name}
+		}
+		// A human-chosen runtime starts fresh: drop the fallback record so the
+		// next launch uses the new choice and re-evaluates fallback.
+		if len(stale) > 0 || !canonical {
+			for _, l := range card.Labels {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), dispatch.FallbackAgentLabelPrefix) {
+					in.RemoveLabels = append(in.RemoveLabels, l)
+				}
+			}
 		}
 		if _, err := store.UpdateCard(r.Context(), id, in); err != nil {
 			logger.Warn("api.issue.runtime.update_error", "id", id, "err", err)

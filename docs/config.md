@@ -312,10 +312,15 @@ optionally, `fallback_threshold` at the root.
   acts as an alias of its fallback for **newly launched workers only**. Running
   sessions are untouched.
 - **Usage.** An agent's usage is the higher of its 5-hour and 7-day window
-  percentages. opencode agents are treated as 0%.
+  percentages. opencode usage is not tracked, and unknown usage (including a
+  failed fetch) never triggers a fallback, even with a threshold of 0.
+- **Rate limits.** An agent in a reactive rate-limit backoff counts as over the
+  threshold.
 - **Chains.** If the fallback is also at or above the threshold and has its own
   `fallback`, the chain is followed. It stops at the first agent that is below
   the threshold or has no `fallback`.
+- **Continuations.** Resumed or adopted work keeps the agent it was launched
+  with; see [`WORKFLOW.md`](WORKFLOW.md) §11.
 - **Recovery.** Once an agent's usage drops below the threshold, new workers use
   the regular agent again.
 - **No default.** No agent has a fallback unless you set one, built-ins

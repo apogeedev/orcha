@@ -46,7 +46,7 @@ func TestStartWebServer_BindsAndServes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bindWebListener: %v", err)
 	}
-	srv, errCh, err := startWebServer(listener, nil, newTestTrackerStore(t), nil, 0, t.TempDir(), nil, nil, nil, "", nil, nil, nil, logger)
+	srv, errCh, err := startWebServer(listener, nil, newTestTrackerStore(t), nil, 0, t.TempDir(), nil, nil, nil, "", nil, nil, nil, nil, nil, logger)
 	if err != nil {
 		t.Fatalf("startWebServer: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bindWebListener: %v", err)
 	}
-	srv, errCh, err := startWebServer(listener, nil, store, nil, 0, t.TempDir(), reg, nil, nil, "", nil, nil, nil, logger)
+	srv, errCh, err := startWebServer(listener, nil, store, nil, 0, t.TempDir(), reg, nil, nil, "", nil, nil, nil, nil, nil, logger)
 	if err != nil {
 		t.Fatalf("startWebServer: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestBugReportPromptCarriesVersionHandlerValues(t *testing.T) {
 	}
 	// projectDir is empty so the PreToolUse hook check is skipped; no tmux
 	// session, monitor, or LLM client is needed for this path.
-	srv, errCh, err := startWebServer(listener, nil, newTestTrackerStore(t), nil, 0, "", reg, dirSess, rt, "", nil, nil, nil, logger)
+	srv, errCh, err := startWebServer(listener, nil, newTestTrackerStore(t), nil, 0, "", reg, dirSess, rt, "", nil, nil, nil, nil, nil, logger)
 	if err != nil {
 		t.Fatalf("startWebServer: %v", err)
 	}

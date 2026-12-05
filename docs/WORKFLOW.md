@@ -437,6 +437,34 @@ supplied via `BDD_ACTOR` (or `--actor`).
   configuration for the implementation's role, written as labels on the review
   card at creation time.
 
+### Fallback agents
+
+An agent may name a `fallback` agent and the config a `fallback_threshold`
+(see [`config.md`](config.md#fallback-agents)).
+
+- **Fresh launches only.** The daemon evaluates fallback when it starts a new
+  implementation and at the start of every review round. Running sessions are
+  never touched.
+- **Over the threshold.** An agent with a `fallback` is skipped when its usage
+  (the higher of the 5-hour and 7-day percentages) is at or above the
+  threshold, or while it is in a reactive rate-limit backoff. Unknown usage (a
+  fetch error, or an opencode agent) never counts as over on its own. The chain
+  is followed to the first agent that is not over, else to its last agent; the
+  spawn then waits only if that agent is itself in backoff.
+- **Labels.** `runtime:` always keeps the requested agent. A fallback launch
+  adds `fallback-agent:<name>`, meaning "this card was launched with `<name>`",
+  and rewrites `model:`/`effort:` to that agent's values. A later regular fresh
+  launch removes the label and restores them. Changing a card's runtime from
+  the dashboard also removes it.
+- **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
+  OpenCode continuation, and window adoption after a daemon restart) do not
+  re-evaluate usage: they use the `fallback-agent:` agent when present,
+  otherwise the `runtime:` agent.
+- **Reviewer.** The reviewer comes from the effective implementation agent, so
+  a fallback is a full alias including its `reviewer`. That reviewer can itself
+  fall back; the review card carries the same labels.
+- **Directors.** Director sessions never fall back.
+
 ## 12. Removed 1.x mechanisms
 
 The 2.0 implementer deletes these outright — none are ported, shimmed, or kept

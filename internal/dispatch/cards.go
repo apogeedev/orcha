@@ -9,6 +9,10 @@ import (
 	"github.com/viq111/bdd"
 )
 
+// FallbackAgentLabelPrefix marks a card whose latest fresh launch used a
+// fallback agent instead of the one named by runtime:.
+const FallbackAgentLabelPrefix = "fallback-agent:"
+
 // Complete label vocabulary the 2.0 dispatcher attaches meaning to. Role and
 // runtime selection read only these labels; nothing is parsed from titles.
 const (
@@ -17,6 +21,7 @@ const (
 	modelLabelPrefix             = "model:"
 	effortLabelPrefix            = "effort:"
 	reviewOfLabelPrefix          = "review-of:"
+	fallbackAgentLabelPrefix     = FallbackAgentLabelPrefix
 	overrideMaxRoundsLabelPrefix = "override-max-rounds:"
 
 	verdictApprovedLabel      = "review-approved"
@@ -51,8 +56,11 @@ func labelValue(labels []string, prefix string) string {
 
 func roleOf(c bdd.Card) string    { return labelValue(c.Labels, roleLabelPrefix) }
 func runtimeOf(c bdd.Card) string { return labelValue(c.Labels, runtimeLabelPrefix) }
-func modelOf(c bdd.Card) string   { return labelValue(c.Labels, modelLabelPrefix) }
-func effortOf(c bdd.Card) string  { return labelValue(c.Labels, effortLabelPrefix) }
+func fallbackAgentOf(c bdd.Card) string {
+	return labelValue(c.Labels, fallbackAgentLabelPrefix)
+}
+func modelOf(c bdd.Card) string  { return labelValue(c.Labels, modelLabelPrefix) }
+func effortOf(c bdd.Card) string { return labelValue(c.Labels, effortLabelPrefix) }
 
 // maxRoundsOverrideOf returns the per-card review-round cap from an
 // override-max-rounds:<N> label. ok is false when the label is absent or

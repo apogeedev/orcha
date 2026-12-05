@@ -86,7 +86,8 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	if role == "" {
 		role = "programmer"
 	}
-	agent := d.agentForRuntime(runtimeOf(c))
+	// A continuation sticks to the agent the card was launched with.
+	agent := d.launchedAgentOf(c)
 	if d.agentBackoffActive(agent) {
 		return false
 	}
@@ -172,12 +173,17 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 // race is silently skipped), persists its worktree, and spawns the
 // implementer. The claim happens strictly before the agent window exists.
 func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
-	role, agent, err := d.resolveRoleRuntime(ctx, &c)
+	role, requested, err := d.resolveRoleRuntime(ctx, &c)
 	if err != nil {
 		d.opFailed(ctx, c.ID, "classify", err)
 		return false
 	}
+	agent := d.effectiveAgent(ctx, c.ID, requested)
 	if d.agentBackoffActive(agent) {
+		return false
+	}
+	if err := d.applyFallbackLabels(ctx, &c, requested, agent); err != nil {
+		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
 
@@ -260,7 +266,8 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 	// rewrite here covers them all without a second code path in the reopen
 	// branch.
 	want := d.reviewerRuntimeFor(*impl)
-	agent := d.agentForRuntime(want)
+	requested := d.agentForRuntime(want)
+	agent := d.effectiveAgent(ctx, c.ID, requested)
 	if d.agentBackoffActive(agent) {
 		return false
 	}
@@ -276,6 +283,10 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 	// change.
 	if err := d.setLabelValue(ctx, &c, runtimeLabelPrefix, want); err != nil {
 		d.opFailed(ctx, c.ID, "review-runtime", err)
+		return false
+	}
+	if err := d.applyFallbackLabels(ctx, &c, requested, agent); err != nil {
+		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
 
@@ -354,13 +365,14 @@ func (d *Dispatcher) resolveRoleRuntime(ctx context.Context, c *bdd.Card) (strin
 }
 
 // reviewerRuntimeFor derives the reviewer runtime for an implementation card
-// from its CURRENT runtime label: the configured reviewer of that agent, or
+// from the agent it was launched with (fallback-agent:, else its CURRENT
+// runtime: label): the configured reviewer of that agent, or
 // the registry default when the agent names no reviewer. It mirrors
 // createReviewCard's first-round derivation so a re-derived value recomputes
 // exactly what the card was created with, unless the implementation's runtime
 // changed in between.
 func (d *Dispatcher) reviewerRuntimeFor(impl bdd.Card) string {
-	want := strings.ToLower(strings.TrimSpace(d.agentForRuntime(runtimeOf(impl)).ReviewerName))
+	want := strings.ToLower(strings.TrimSpace(d.launchedAgentOf(impl).ReviewerName))
 	if want == "" {
 		want = strings.ToLower(d.cfg.Registry.Default().Name)
 	}
@@ -834,7 +846,7 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 			cardID: c.ID,
 			window: window,
 			role:   roleOf(c),
-			agent:  d.agentForRuntime(runtimeOf(c)),
+			agent:  d.launchedAgentOf(c),
 			kind:   kind,
 		}
 		d.workers[c.ID] = w

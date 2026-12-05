@@ -139,7 +139,12 @@ type Config struct {
 	// IssueLabels AND-filter the ready queue (bdd label filters).
 	IssueLabels []string
 
-	Registry          *agentcfg.Registry
+	Registry *agentcfg.Registry
+	// Usage drives fallback agents for fresh launches; nil disables fallback.
+	Usage UsageSource
+	// FallbackThreshold is the usage percentage at or above which an agent
+	// with a fallback is replaced by it.
+	FallbackThreshold int
 	ConversationStore *conversation.Store
 
 	// RuntimeErrors supplies the structured runtime-error events used for
@@ -827,7 +832,7 @@ func (d *Dispatcher) recordWorkerExit(ctx context.Context, c bdd.Card) bool {
 	}
 	reason := fmt.Sprintf("orcha: %d consecutive workers (runtime %s) disappeared without recoverable progress. "+
 		"Check that the runtime launches and stays running (daemon log: bootstrap.not_ready, bootstrap.kickoff_failed), "+
-		"then remove the %s label to retry.", count, d.agentForRuntime(runtimeOf(c)).Name, humanLabel)
+		"then remove the %s label to retry.", count, d.launchedAgentOf(c).Name, humanLabel)
 	if !d.escalate(ctx, c.ID, reason) {
 		return false
 	}
