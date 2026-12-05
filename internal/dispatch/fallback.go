@@ -70,8 +70,15 @@ func (d *Dispatcher) effectiveAgent(ctx context.Context, cardID string, requeste
 
 // launchedAgentOf returns the agent the card was last launched with: the one
 // named by fallback-agent: when present (and still configured), otherwise the
-// runtime: agent.
+// runtime: agent. While a runtime override is pending, runtime: names the NEXT
+// agent, so the recorded launched-agent: wins: it owns the submitted work (and
+// so its reviewer) and any OpenCode session.
 func (d *Dispatcher) launchedAgentOf(c bdd.Card) *agentcfg.Agent {
+	if hasLabel(c.Labels, RuntimeOverrideLabel) {
+		if a, ok := d.cfg.Registry.Get(labelValue(c.Labels, launchedAgentLabelPrefix)); ok {
+			return a
+		}
+	}
 	if a, ok := d.cfg.Registry.Get(fallbackAgentOf(c)); ok {
 		return a
 	}

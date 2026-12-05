@@ -469,6 +469,9 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
 - **Live windows.** Every launch records `launched-agent:<name>`. Adoption
   after a daemon restart supervises the window as that agent, even if the
   runtime was changed since; without the label it follows the rule above.
+  While a runtime override is pending, `runtime:` names only the next launch:
+  the review of already submitted work and any OpenCode session continuation
+  also use the `launched-agent:` agent.
 - **Reviewer.** The reviewer comes from the effective implementation agent, so
   a fallback is a full alias including its `reviewer`. That reviewer can itself
   fall back; the review card carries the same labels.

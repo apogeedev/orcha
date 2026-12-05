@@ -1203,3 +1203,57 @@ func (h *harness) notesFor(cardID string) []string {
 	}
 	return out
 }
+
+// overrideLiveOpencode mimics a dashboard runtime change on a card whose
+// window was launched as opencode-router.
+func overrideLiveOpencode(t *testing.T, h *harness, id string) {
+	t.Helper()
+	in := bdd.UpdateCard{
+		AddLabels:    []string{"launched-agent:opencode-router", "runtime:claude", RuntimeOverrideLabel},
+		RemoveLabels: []string{"runtime:opencode-router"},
+	}
+	if _, err := h.store.UpdateCard(h.ctx, id, in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpencodeContinueSurvivesRuntimeOverride(t *testing.T) {
+	t.Parallel()
+	h, turns, _, impl := continueHarness(t)
+	overrideLiveOpencode(t, h, impl.ID)
+	turns.add(impl.ID, "oc:part:step1:", "stop")
+
+	h.pass()
+
+	c := h.card(impl.ID)
+	if c.Status != bdd.StatusInProgress || strings.TrimSpace(c.Worktree) == "" {
+		t.Fatalf("status %s worktree %q, want the session kept", c.Status, c.Worktree)
+	}
+	win, ok := h.tmux.windowNamed(impl.ID)
+	if !ok {
+		t.Fatal("no continuation window spawned")
+	}
+	if got := h.tmux.cmds[win.ID]; got != agentruntime.Opencode {
+		t.Fatalf("spawned runtime = %q, want opencode", got)
+	}
+	if !hasLabel(c.Labels, RuntimeOverrideLabel) || !hasLabel(c.Labels, "runtime:claude") {
+		t.Fatalf("labels = %v, want the override still pending", c.Labels)
+	}
+}
+
+func TestOpencodeSupersedeAfterRuntimeOverride(t *testing.T) {
+	t.Parallel()
+	h, turns, _, impl := continueHarness(t)
+	overrideLiveOpencode(t, h, impl.ID)
+	turns.add(impl.ID, "oc:part:step1:", "stop")
+	if _, err := turns.ClaimHandledEvent(h.ctx, impl.ID, "oc:part:step1:", h.d.now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if !h.d.supersedePendingOpencodeContinue(h.ctx, *h.card(impl.ID)) {
+		t.Fatal("supersede failed")
+	}
+	if done, _ := turns.OpencodeContinueLaunched(h.ctx, impl.ID, "oc:part:step1:"); !done {
+		t.Fatal("owed stop event was not consumed")
+	}
+}

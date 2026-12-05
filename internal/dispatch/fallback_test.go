@@ -458,3 +458,35 @@ func TestAdoptKeepsLaunchedAgentAfterRuntimeChange(t *testing.T) {
 		t.Fatalf("next launch = %s, want claude-director", got)
 	}
 }
+
+func TestFirstReviewAfterLiveOverrideUsesLaunchedAgent(t *testing.T) {
+	t.Parallel()
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(95))
+	impl := h.newImpl("Work")
+	h.pass()
+	h.overrideRuntime(impl.ID, "claude", "claude-director") // implementer still live
+
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	reviews := h.reviewCardsFor(impl.ID)
+	if len(reviews) != 1 {
+		t.Fatalf("review cards = %d", len(reviews))
+	}
+	review := reviews[0].ID
+	if got := h.workerAgent(review); got != "codex-rev" {
+		t.Fatalf("reviewer = %s, want codex-rev (codex-test did the work)", got)
+	}
+	wantLabels(t, h, review, "runtime:codex-rev")
+
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude-director" {
+		t.Fatalf("resume agent = %s, want claude-director", got)
+	}
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	want := h.d.agentForRuntime("claude-director").ReviewerName
+	if got := h.workerAgent(review); got != want {
+		t.Fatalf("next reviewer = %s, want the replacement's %s", got, want)
+	}
+}
