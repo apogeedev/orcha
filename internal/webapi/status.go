@@ -401,15 +401,18 @@ func agentRuntime(lister any, name string) string {
 }
 
 // liveWindowRuntime returns the runtime family of a card's live window: that of
-// the launched-agent: record, else of the worker agent named by the card, else
-// of the default agent, as the dispatcher launches it. Without a registry the
-// family is read from the worker name's prefix.
+// the launched-agent: record, or without one that of the worker agent named by
+// the card. A name that is not configured, a stale record included, gets the
+// default agent's family. Without a registry the family is read from the worker
+// name's prefix.
 func liveWindowRuntime(lister any, labels []string, worker string) string {
 	if reg, ok := lister.(agentFamilyLookup); ok {
-		for _, name := range []string{labelValue(labels, dispatch.LaunchedAgentLabelPrefix), worker} {
-			if family, ok := reg.AgentFamily(name); ok {
-				return family
-			}
+		name := labelValue(labels, dispatch.LaunchedAgentLabelPrefix)
+		if name == "" {
+			name = worker
+		}
+		if family, ok := reg.AgentFamily(name); ok {
+			return family
 		}
 		if family, ok := reg.DefaultAgentFamily(); ok {
 			return family
