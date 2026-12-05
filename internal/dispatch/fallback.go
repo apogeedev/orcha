@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"orcha/internal/agentcfg"
 
@@ -75,6 +76,37 @@ func (d *Dispatcher) launchedAgentOf(c bdd.Card) *agentcfg.Agent {
 		return a
 	}
 	return d.agentForRuntime(runtimeOf(c))
+}
+
+// windowAgentOf returns the agent running in the card's live window. Unlike
+// launchedAgentOf it ignores runtime edits, which only affect the next launch.
+func (d *Dispatcher) windowAgentOf(c bdd.Card) *agentcfg.Agent {
+	if a, ok := d.cfg.Registry.Get(labelValue(c.Labels, launchedAgentLabelPrefix)); ok {
+		return a
+	}
+	return d.launchedAgentOf(c)
+}
+
+// recordLaunchedAgent persists the identity windowAgentOf reads. Best effort:
+// the window already exists.
+func (d *Dispatcher) recordLaunchedAgent(ctx context.Context, cardID string, agent *agentcfg.Agent) {
+	c, err := d.store.GetCard(ctx, cardID)
+	if err == nil {
+		err = d.setLabelValue(ctx, c, launchedAgentLabelPrefix, agent.Name)
+	}
+	if err != nil {
+		d.logger.Warn("launch.agent_record_failed", slog.String("card", cardID), slog.Any("err", err))
+	}
+}
+
+// runtimeMu orders runtime edits against window launches in this process.
+var runtimeMu sync.Mutex
+
+// LockRuntime blocks worker launches and other runtime edits until unlock is
+// called. The dashboard holds it while changing a card's runtime:.
+func LockRuntime() (unlock func()) {
+	runtimeMu.Lock()
+	return runtimeMu.Unlock
 }
 
 // applyFallbackLabels records the outcome of a launch decision on the card. A

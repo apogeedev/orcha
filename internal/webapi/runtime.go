@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/viq111/bdd"
 
@@ -114,6 +115,11 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 			return
 		}
 
+		// Held from this read to the write, so a launch sees either all of
+		// the edit or none of it.
+		unlock := sync.OnceFunc(dispatch.LockRuntime())
+		defer unlock()
+
 		card, err := store.Show(r.Context(), id)
 		if err != nil {
 			if errors.Is(err, bdd.ErrNotFound) {
@@ -169,6 +175,8 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
 		}
+
+		unlock()
 
 		refreshed, err := store.Show(r.Context(), id)
 		if err != nil {

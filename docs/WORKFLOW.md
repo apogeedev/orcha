@@ -460,11 +460,15 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   `fallback-agent:` and adds `runtime-override`. The next launch, including a
   resume, evaluates fallback once for the new runtime and clears the marker
   (an OpenCode session continuation leaves it for a later launch). A runtime
-  edit that lands while a launch is being decided voids that decision.
+  edit that completes before the window is created, including during worktree
+  setup, voids that launch decision.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
-  OpenCode continuation, and window adoption after a daemon restart) do not
-  re-evaluate usage (except after a runtime override): they use the
-  `fallback-agent:` agent when present, otherwise the `runtime:` agent.
+  and OpenCode continuation) do not re-evaluate usage (except after a runtime
+  override): they use the `fallback-agent:` agent when present, otherwise the
+  `runtime:` agent.
+- **Live windows.** Every launch records `launched-agent:<name>`. Adoption
+  after a daemon restart supervises the window as that agent, even if the
+  runtime was changed since; without the label it follows the rule above.
 - **Reviewer.** The reviewer comes from the effective implementation agent, so
   a fallback is a full alias including its `reviewer`. That reviewer can itself
   fall back; the review card carries the same labels.

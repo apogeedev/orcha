@@ -832,7 +832,7 @@ func (d *Dispatcher) recordWorkerExit(ctx context.Context, c bdd.Card) bool {
 	}
 	reason := fmt.Sprintf("orcha: %d consecutive workers (runtime %s) disappeared without recoverable progress. "+
 		"Check that the runtime launches and stays running (daemon log: bootstrap.not_ready, bootstrap.kickoff_failed), "+
-		"then remove the %s label to retry.", count, d.launchedAgentOf(c).Name, humanLabel)
+		"then remove the %s label to retry.", count, d.windowAgentOf(c).Name, humanLabel)
 	if !d.escalate(ctx, c.ID, reason) {
 		return false
 	}

@@ -367,7 +367,8 @@ func mirrorableFilterLabels(filter, existing []string) []string {
 		if strings.HasPrefix(lower, roleLabelPrefix) ||
 			strings.HasPrefix(lower, runtimeLabelPrefix) ||
 			strings.HasPrefix(lower, reviewOfLabelPrefix) ||
-			strings.HasPrefix(lower, fallbackAgentLabelPrefix) {
+			strings.HasPrefix(lower, fallbackAgentLabelPrefix) ||
+			strings.HasPrefix(lower, launchedAgentLabelPrefix) {
 			continue
 		}
 		switch lower {
@@ -446,7 +447,7 @@ func (d *Dispatcher) sweepClosedWorktree(ctx context.Context, c bdd.Card) {
 // and retries the continuation once its cooldown allows, from the
 // still-untouched old capture.
 func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window string) {
-	agent := d.launchedAgentOf(c)
+	agent := d.windowAgentOf(c)
 	if agent == nil || agent.Family != agentcfg.FamilyOpencode || d.cfg.TurnFinishEvents == nil || d.cfg.OpencodeSessions == nil {
 		d.adoptWindow(ctx, c, window, workerImplementer)
 		return

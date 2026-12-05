@@ -26,6 +26,7 @@ const (
 	effortLabelPrefix            = "effort:"
 	reviewOfLabelPrefix          = "review-of:"
 	fallbackAgentLabelPrefix     = FallbackAgentLabelPrefix
+	launchedAgentLabelPrefix     = "launched-agent:"
 	overrideMaxRoundsLabelPrefix = "override-max-rounds:"
 
 	verdictApprovedLabel      = "review-approved"

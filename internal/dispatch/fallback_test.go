@@ -2,12 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"orcha/internal/agentcfg"
 	"orcha/internal/agentruntime"
+	"orcha/internal/gitworktree"
 
 	"github.com/viq111/bdd"
 )
@@ -376,4 +378,83 @@ func TestAgentSwitchClearsUnsetLabels(t *testing.T) {
 			t.Fatalf("override marker not consumed: %v", c.Labels)
 		}
 	})
+}
+
+type hookWorktrees struct {
+	WorktreeManager
+	hook func()
+}
+
+func (w *hookWorktrees) Acquire(ctx context.Context, spec gitworktree.Spec) (gitworktree.Lease, error) {
+	if w.hook != nil {
+		hook := w.hook
+		w.hook = nil
+		hook()
+	}
+	return w.WorktreeManager.Acquire(ctx, spec)
+}
+
+func TestRuntimeChangeDuringWorktreeSetup(t *testing.T) {
+	t.Parallel()
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
+			usage := claudeAt(95)
+			h := fallbackHarness(t, fallbackRegistry(t, nil), usage)
+			trees := &hookWorktrees{WorktreeManager: h.d.worktrees}
+			h.d.worktrees = trees
+			impl := h.newImpl("Work")
+			if resume {
+				h.pass()
+				h.resubmitForNextRound(impl.ID)
+				h.pass()
+			}
+			fired := false
+			trees.hook = func() {
+				fired = true
+				h.overrideRuntime(impl.ID, "claude", "claude-director")
+			}
+			if resume {
+				h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+			} else {
+				h.pass()
+			}
+			if !fired {
+				t.Fatal("worktree setup never ran")
+			}
+			if w := h.d.getWorker(impl.ID); w != nil {
+				t.Fatalf("stale decision launched %s", w.agent.Name)
+			}
+			h.pass()
+			if got := h.workerAgent(impl.ID); got != "claude-director" {
+				t.Fatalf("worker agent = %s, want claude-director", got)
+			}
+			c := h.card(impl.ID)
+			if c.Assignee != "claude-director" && !resume {
+				t.Fatalf("assignee = %q", c.Assignee)
+			}
+			wantLabels(t, h, impl.ID, "runtime:claude-director", "model:"+h.d.agentForRuntime("claude-director").Model)
+		})
+	}
+}
+
+func TestAdoptKeepsLaunchedAgentAfterRuntimeChange(t *testing.T) {
+	t.Parallel()
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(95))
+	impl := h.newImpl("Work")
+	h.pass()
+	h.overrideRuntime(impl.ID, "claude", "claude-director")
+
+	h.d.removeWorker(impl.ID) // daemon restart with the window still alive
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-test" {
+		t.Fatalf("adopted agent = %s, want codex-test", got)
+	}
+
+	h.resubmitForNextRound(impl.ID)
+	h.pass()
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude-director" {
+		t.Fatalf("next launch = %s, want claude-director", got)
+	}
 }

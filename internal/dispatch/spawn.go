@@ -149,6 +149,17 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 		return false
 	}
 
+	// Worktree setup can be slow too. From this check until the window exists
+	// the runtime is locked, so an edit completed before now wins.
+	unlock := LockRuntime()
+	defer unlock()
+	if _, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+		if override {
+			d.dropFallbackLabel(ctx, &c)
+		}
+		return false
+	}
+
 	if item.kind != resumeRespawn && item.kind != resumeContinue {
 		// resumeRespawn and resumeContinue find the card already in_progress;
 		// resumeContinue in particular keeps the card exactly as it is —
@@ -183,9 +194,14 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 			slog.Int("attempt", count),
 			slog.Time("next_allowed", nextAt),
 		)
-	} else if err := d.spawnWorker(ctx, c, role, agent, lease.Path, prompt, workerImplementer); err != nil {
-		d.opFailed(ctx, c.ID, "spawn", err)
-		return false
+	} else {
+		adopted, err := d.spawnWorker(ctx, c, role, agent, lease.Path, prompt, workerImplementer)
+		if err != nil {
+			d.opFailed(ctx, c.ID, "spawn", err)
+			return false
+		}
+		// An adopted window predates this decision: the override is still owed.
+		override = override && !adopted
 	}
 	d.opSucceeded(c.ID, "spawn")
 	if override {
@@ -230,8 +246,9 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		d.opFailed(ctx, c.ID, "claim", err)
 		return false
 	}
+	fellBack := agent.Name != requested.Name
 	if runtimeOf(*claimed) != expected {
-		d.abandonClaim(ctx, claimed)
+		d.abandonClaim(ctx, claimed, fellBack)
 		return false
 	}
 
@@ -252,12 +269,21 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 		d.logger.Error("kickoff.prompt_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return false
 	}
-	if err := d.spawnWorker(ctx, c, role, agent, lease.Path, prompt, workerImplementer); err != nil {
+	unlock := LockRuntime()
+	defer unlock()
+	if fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+		if fresh != nil {
+			d.abandonClaim(ctx, fresh, fellBack)
+		}
+		return false
+	}
+	adopted, err := d.spawnWorker(ctx, c, role, agent, lease.Path, prompt, workerImplementer)
+	if err != nil {
 		d.opFailed(ctx, c.ID, "spawn", err)
 		return false
 	}
 	d.opSucceeded(c.ID, "spawn")
-	if override {
+	if override && !adopted {
 		d.consumeRuntimeOverride(ctx, c.ID, expected)
 	}
 	d.logger.Info("impl.dispatched",
@@ -357,7 +383,19 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		d.logger.Error("review.prompt_failed", slog.String("review", c.ID), slog.Any("err", err))
 		return false
 	}
-	if err := d.spawnWorker(ctx, c, role, agent, cwd, prompt, workerReviewer); err != nil {
+	unlock := LockRuntime()
+	defer unlock()
+	impl, err = d.store.GetCard(ctx, implID)
+	if err != nil || d.reviewerRuntimeFor(*impl) != want {
+		if err != nil {
+			d.opFailed(ctx, c.ID, "review-target", err)
+		}
+		if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: runtime changed during launch; released for a new decision"); err != nil {
+			d.opFailed(ctx, c.ID, "release", err)
+		}
+		return false
+	}
+	if _, err := d.spawnWorker(ctx, c, role, agent, cwd, prompt, workerReviewer); err != nil {
 		d.opFailed(ctx, c.ID, "spawn", err)
 		return false
 	}
@@ -371,7 +409,7 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 }
 
 // runtimeUnchanged re-reads the card and reports whether its runtime: label
-// still names expected.
+// still names expected. The card is nil only when the read failed.
 func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) (*bdd.Card, bool) {
 	fresh, err := d.store.GetCard(ctx, id)
 	if err != nil {
@@ -380,7 +418,7 @@ func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) 
 	}
 	if runtimeOf(*fresh) != expected {
 		d.logger.Info("launch.runtime_changed", slog.String("card", id))
-		return nil, false
+		return fresh, false
 	}
 	return fresh, true
 }
@@ -393,8 +431,17 @@ func (d *Dispatcher) dropFallbackLabel(ctx context.Context, c *bdd.Card) {
 	}
 }
 
-// abandonClaim undoes a claim whose launch decision is stale.
-func (d *Dispatcher) abandonClaim(ctx context.Context, c *bdd.Card) {
+// abandonClaim undoes a claim whose launch decision is stale. fellBack means
+// model:/effort: show the fallback agent; they are cleared so the next launch
+// cannot keep them.
+func (d *Dispatcher) abandonClaim(ctx context.Context, c *bdd.Card, fellBack bool) {
+	if fellBack {
+		for _, p := range []string{modelLabelPrefix, effortLabelPrefix} {
+			if err := d.removeLabelsWithPrefix(ctx, c, p); err != nil {
+				d.opFailed(ctx, c.ID, "labels", err)
+			}
+		}
+	}
 	d.dropFallbackLabel(ctx, c)
 	if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: runtime changed during launch; released for a new decision"); err != nil {
 		d.opFailed(ctx, c.ID, "release", err)
@@ -607,8 +654,9 @@ func (d *Dispatcher) syncAgentLabels(ctx context.Context, c *bdd.Card, agent *ag
 }
 
 // spawnWorker creates the agent window and starts its bootstrap. The card is
-// already claimed; the window is the disposable part.
-func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, agent *agentcfg.Agent, cwd, prompt string, kind workerKind) error {
+// already claimed; the window is the disposable part. adopted reports that a
+// window already existed, so agent was not launched. Callers hold LockRuntime.
+func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, agent *agentcfg.Agent, cwd, prompt string, kind workerKind) (adopted bool, err error) {
 	runtimeName := familyRuntime(agent.Family)
 	correlationID := ""
 	if runtimeName == agentruntime.Opencode {
@@ -638,17 +686,18 @@ func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, a
 			// A window for this card already exists (daemon restart mid-work).
 			// Adopt it instead of spawning a duplicate; the watchdog recycles
 			// it if it turns out to be dead.
-			d.trackWorker(&worker{cardID: c.ID, window: window, role: role, agent: agent, kind: kind})
-			return nil
+			d.trackWorker(&worker{cardID: c.ID, window: window, role: role, agent: d.windowAgentOf(c), kind: kind})
+			return true, nil
 		}
-		return fmt.Errorf("spawn agent window: %w", err)
+		return false, fmt.Errorf("spawn agent window: %w", err)
 	}
+	d.recordLaunchedAgent(ctx, c.ID, agent)
 
 	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: kind, spawning: true}
 	d.trackWorker(w)
 	d.spawns.Add(1)
 	go d.bootstrap(ctx, w, cwd, prompt, correlationID)
-	return nil
+	return false, nil
 }
 
 // spawnOpencodeContinuation creates the new implementer window for a
@@ -710,6 +759,7 @@ func (d *Dispatcher) spawnOpencodeContinuation(ctx context.Context, c bdd.Card, 
 	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: workerImplementer, spawning: !adopted}
 	d.trackWorker(w)
 	if !adopted {
+		d.recordLaunchedAgent(ctx, c.ID, agent)
 		d.spawns.Add(1)
 		go d.bootstrap(ctx, w, cwd, prompt, item.opencodeCorrelationID)
 	}
@@ -981,7 +1031,7 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 			cardID: c.ID,
 			window: window,
 			role:   roleOf(c),
-			agent:  d.launchedAgentOf(c),
+			agent:  d.windowAgentOf(c),
 			kind:   kind,
 		}
 		d.workers[c.ID] = w
