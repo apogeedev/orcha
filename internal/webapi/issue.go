@@ -40,6 +40,7 @@ type IssueDetail struct {
 	EffectiveAgent   string            `json:"effectiveAgent,omitempty"`
 	Fallback         bool              `json:"fallback"`
 	RequestedAgent   string            `json:"requestedAgent,omitempty"`
+	FallbackFor      string            `json:"fallbackFor,omitempty"`
 	Title            string            `json:"title"`
 	Status           string            `json:"status"`
 	Description      string            `json:"description"`
@@ -115,6 +116,7 @@ func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logge
 	detail := IssueDetail{
 		Fallback:       worker.fallback,
 		RequestedAgent: worker.requested,
+		FallbackFor:    worker.fallbackFor,
 
 		ID:           rec.ID,
 		Title:        rec.Title,

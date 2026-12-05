@@ -227,7 +227,7 @@ function KanbanCard({ issue, col, onCardClick }) {
         <RuntimeChip runtime={issue.runtime} />
         <ModelChip model={issue.model} />
         <EffortChip effort={issue.effort} />
-        <FallbackPill fallback={issue.fallback} requestedAgent={issue.requestedAgent} />
+        <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
       </div>
     </div>
   );
@@ -1089,7 +1089,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
       <RuntimeChip runtime={data.runtime} />
       <ModelChip model={data.model} />
       <EffortChip effort={data.effort} />
-      <FallbackPill fallback={data.fallback} requestedAgent={data.requestedAgent} />
+      <FallbackPill fallback={data.fallback} fallbackFor={data.fallbackFor} />
     </div>
   );
 
@@ -3414,7 +3414,7 @@ function AgentView({ agent }) {
     model: agent.model,
     effort: agent.effort,
     fallback: agent.fallback,
-    requestedAgent: agent.requestedAgent,
+    fallbackFor: agent.fallbackFor,
   };
 
   return (
@@ -3426,7 +3426,7 @@ function AgentView({ agent }) {
         <RuntimeChip runtime={agent.runtime} />
         <ModelChip model={agent.model} />
         <EffortChip effort={agent.effort} />
-        <FallbackPill fallback={agent.fallback} requestedAgent={agent.requestedAgent} />
+        <FallbackPill fallback={agent.fallback} fallbackFor={agent.fallbackFor} />
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
           color: statusColors[agent.status],

@@ -89,9 +89,10 @@ type Agent struct {
 	Runtime string `json:"runtime"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
-	// Fallback and RequestedAgent mirror the same fields on Issue.
+	// Fallback, RequestedAgent and FallbackFor mirror the fields on Issue.
 	Fallback       bool                      `json:"fallback"`
 	RequestedAgent string                    `json:"requestedAgent,omitempty"`
+	FallbackFor    string                    `json:"fallbackFor,omitempty"`
 	Status         string                    `json:"status"`
 	Window         string                    `json:"window"`
 	PendingPrompt  *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
@@ -545,6 +546,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		effort := ""
 		fallback := false
 		requested := ""
+		fallbackFor := ""
 		status := "attention"
 		if record, ok := recordByIssue[issueID]; ok {
 			role = resolveRole(record.Labels)
@@ -554,6 +556,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			effort = resolveEffort(record.Labels)
 			fallback = worker.fallback
 			requested = worker.requested
+			fallbackFor = worker.fallbackFor
 			status = agentStatus(record, win.Path)
 		}
 		var pendingPrompt *tuipending.PendingPrompt
@@ -579,6 +582,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		agents = append(agents, Agent{
 			Fallback:       fallback,
 			RequestedAgent: requested,
+			FallbackFor:    fallbackFor,
 			ID:             firstNonEmpty(issueID, displayWindow),
 			IssueID:        issueID,
 			CardID:         issueID,

@@ -65,10 +65,13 @@ type Issue struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	// Fallback reports that the card was launched on a fallback agent;
-	// Runtime/Model/Effort then describe that agent, and RequestedAgent is
-	// the runtime: label value. RequestedAgent is set only on a fallback.
+	// Runtime/Model/Effort then describe that agent. RequestedAgent is the
+	// current runtime: label value. FallbackFor is the agent the launch
+	// replaced, which differs after a runtime edit on a live worker. Both are
+	// set only on a fallback.
 	Fallback       bool   `json:"fallback"`
 	RequestedAgent string `json:"requestedAgent,omitempty"`
+	FallbackFor    string `json:"fallbackFor,omitempty"`
 	Round          int    `json:"round,omitempty"`
 	Window         string `json:"window,omitempty"`
 	Human          bool   `json:"human,omitempty"`
@@ -283,6 +286,7 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 
 			Fallback:       worker.fallback,
 			RequestedAgent: worker.requested,
+			FallbackFor:    worker.fallbackFor,
 		}
 		switch mode {
 		case roundAlways:
@@ -343,8 +347,10 @@ func requestedAgent(labels []string) string {
 type workerAgent struct {
 	name     string // agent name
 	fallback bool
-	// requested is the agent the fallback replaced; set only on a fallback.
-	requested string
+	// requested is the current runtime: agent and fallbackFor the agent the
+	// launch replaced; both are set only on a fallback.
+	requested   string
+	fallbackFor string
 }
 
 // workerAgentOf reads the card's worker agent from its launch records; usage
@@ -356,11 +362,15 @@ func workerAgentOf(status string, labels []string) workerAgent {
 	if status != string(bdd.StatusOpen) && hasRuntimeOverride(labels) {
 		if launched := labelValue(labels, dispatch.LaunchedAgentLabelPrefix); launched != "" {
 			from := labelValue(labels, dispatch.FallbackFromLabelPrefix)
-			return workerAgent{name: launched, fallback: from != "", requested: from}
+			if from == "" {
+				return workerAgent{name: launched}
+			}
+			return workerAgent{name: launched, fallback: true, requested: requestedAgent(labels), fallbackFor: from}
 		}
 	}
 	if v := labelValue(labels, dispatch.FallbackAgentLabelPrefix); v != "" {
-		return workerAgent{name: v, fallback: true, requested: requestedAgent(labels)}
+		requested := requestedAgent(labels)
+		return workerAgent{name: v, fallback: true, requested: requested, fallbackFor: requested}
 	}
 	return workerAgent{name: requestedAgent(labels)}
 }

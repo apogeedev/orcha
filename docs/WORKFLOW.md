@@ -470,7 +470,9 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   `runtime:` agent. While a runtime override is pending on a card that is not
   open, they show the `launched-agent:` agent instead. So that its fallback
   pill survives, the edit that drops `fallback-agent:` records the replaced
-  agent as `launched-fallback-for:<name>`.
+  agent as `launched-fallback-for:<name>`. In the API, `requestedAgent` is
+  always the current `runtime:` value and `fallbackFor` (the pill's tooltip)
+  is the agent the launch replaced.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
   and OpenCode continuation) do not re-evaluate usage (except after a runtime
   override): they use the `fallback-agent:` agent when present, otherwise the

@@ -86,13 +86,13 @@ function EffortChip({ effort }) {
 }
 
 // FallbackPill marks a worker launched on a fallback agent.
-function FallbackPill({ fallback, requestedAgent }) {
+function FallbackPill({ fallback, fallbackFor }) {
   if (!fallback) return null;
   const s = STATUS_STYLES.queued;
   return (
     <span
       data-testid="fallback-pill"
-      title={`fallback for ${requestedAgent || 'default agent'}`}
+      title={`fallback for ${fallbackFor || 'default agent'}`}
       style={{
         display: 'inline-flex', alignItems: 'center',
         padding: '2px 7px', borderRadius: 9999,

@@ -39,10 +39,10 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := Record{ID: "orcha-a", Status: "in_progress", Assignee: "claude", Worktree: "/tmp/wt", Labels: tc.labels}
 			lister := &fakeLister{inFlight: []Record{rec}, shown: map[string]Record{rec.ID: rec}}
-			check := func(endpoint, runtime, model, effort, requested string, fallback bool) {
+			check := func(endpoint, runtime, model, effort, requested, fallbackFor string, fallback bool) {
 				t.Helper()
-				if runtime != tc.runtime || model != tc.model || effort != tc.effort || requested != tc.requested || fallback != tc.fallback {
-					t.Errorf("%s = %q/%q/%q requested=%q fallback=%v", endpoint, runtime, model, effort, requested, fallback)
+				if runtime != tc.runtime || model != tc.model || effort != tc.effort || requested != tc.requested || fallbackFor != tc.requested || fallback != tc.fallback {
+					t.Errorf("%s = %q/%q/%q requested=%q fallbackFor=%q fallback=%v", endpoint, runtime, model, effort, requested, fallbackFor, fallback)
 				}
 			}
 
@@ -51,7 +51,7 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 				t.Fatalf("buildStatus = %+v, %v", status, err)
 			}
 			i := status.Issues.InProgress[0]
-			check("status", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.Fallback)
+			check("status", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.FallbackFor, i.Fallback)
 
 			windows := &fakeTmuxClient{windows: []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-a", Path: "/tmp/wt"}}}
 			agents, err := buildAgents(context.Background(), windows, "orcha", lister)
@@ -59,7 +59,7 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 				t.Fatalf("buildAgents = %+v, %v", agents, err)
 			}
 			a := agents[0]
-			check("agents", a.Runtime, a.Model, a.Effort, a.RequestedAgent, a.Fallback)
+			check("agents", a.Runtime, a.Model, a.Effort, a.RequestedAgent, a.FallbackFor, a.Fallback)
 
 			w := httptest.NewRecorder()
 			IssueDetailHandler(lister, nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/issue/orcha-a", nil))
@@ -67,7 +67,7 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
 				t.Fatal(err)
 			}
-			check("issue", d.Runtime, d.Model, d.Effort, d.RequestedAgent, d.Fallback)
+			check("issue", d.Runtime, d.Model, d.Effort, d.RequestedAgent, d.FallbackFor, d.Fallback)
 			if d.RuntimeAgent != "claude" || d.EffectiveAgent != tc.effectiveName {
 				t.Errorf("runtimeAgent=%q effectiveAgent=%q", d.RuntimeAgent, d.EffectiveAgent)
 			}
@@ -83,7 +83,7 @@ func TestRuntimeEditKeepsLiveWorkerAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		labels    []string
-		requested string // requestedAgent while the first session runs
+		requested string // runtime: label while the first session runs
 		fallback  bool
 	}{
 		{
@@ -128,7 +128,7 @@ func TestRuntimeEditKeepsLiveWorkerAgent(t *testing.T) {
 					t.Fatalf("%s: %v: %s", path, err, w.Body)
 				}
 			}
-			check := func(runtimeAgent, requested string, fallback bool) {
+			check := func(runtimeAgent, fallbackFor string, fallback bool) {
 				t.Helper()
 				var d IssueDetail
 				var st StatusResponse
@@ -140,11 +140,15 @@ func TestRuntimeEditKeepsLiveWorkerAgent(t *testing.T) {
 					t.Fatalf("status = %+v, agents = %+v", st.Issues, agents)
 				}
 				i, a := st.Issues.InProgress[0], agents[0]
-				want := fmt.Sprintf("claude test-model low %q %v", requested, fallback)
+				requested := ""
+				if fallback {
+					requested = runtimeAgent
+				}
+				want := fmt.Sprintf("claude test-model low %q %q %v", requested, fallbackFor, fallback)
 				for endpoint, got := range map[string]string{
-					"issue":  fmt.Sprintf("%s %s %s %q %v", d.Runtime, d.Model, d.Effort, d.RequestedAgent, d.Fallback),
-					"status": fmt.Sprintf("%s %s %s %q %v", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.Fallback),
-					"agents": fmt.Sprintf("%s %s %s %q %v", a.Runtime, a.Model, a.Effort, a.RequestedAgent, a.Fallback),
+					"issue":  fmt.Sprintf("%s %s %s %q %q %v", d.Runtime, d.Model, d.Effort, d.RequestedAgent, d.FallbackFor, d.Fallback),
+					"status": fmt.Sprintf("%s %s %s %q %q %v", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.FallbackFor, i.Fallback),
+					"agents": fmt.Sprintf("%s %s %s %q %q %v", a.Runtime, a.Model, a.Effort, a.RequestedAgent, a.FallbackFor, a.Fallback),
 				} {
 					if got != want {
 						t.Errorf("%s = %s, want %s", endpoint, got, want)
