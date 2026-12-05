@@ -167,7 +167,7 @@ func TestDirectorPreToolUseE2E(t *testing.T) {
 		}
 	})
 
-	// NonDirectorConvKeyNoOp verifies that the hook is a no-op when the
+	// NonDirectorConvKeyNoOp verifies that plan events are a no-op when the
 	// transcript belongs to a non-director conversation (no "director:" prefix).
 	t.Run("NonDirectorConvKeyNoOp", func(t *testing.T) {
 		ctx := context.Background()
@@ -182,8 +182,8 @@ func TestDirectorPreToolUseE2E(t *testing.T) {
 		}
 
 		hookBody := fmt.Sprintf(
-			`{"session_id":"x","transcript_path":%q,"cwd":"/tmp","tool_name":"AskUserQuestion","tool_input":%s}`,
-			transcriptPath, e2eQuestions,
+			`{"session_id":"x","transcript_path":%q,"cwd":"/tmp","tool_name":"ExitPlanMode","tool_input":{"plan":"p"}}`,
+			transcriptPath,
 		)
 		e2ePostJSON(t, srv.URL+"/api/director/hook/pretooluse", hookBody, http.StatusOK)
 

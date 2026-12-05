@@ -3,10 +3,12 @@ package webapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"orcha/internal/conversation"
 	"orcha/internal/directorsess"
@@ -46,6 +48,7 @@ func TestAgentAnswerQuestion(t *testing.T) {
 		{"happy path", "orcha:1", "toolu_new", agentAUQPane, http.StatusNoContent},
 		{"stale request id", "orcha:1", "toolu_old", agentAUQPane, http.StatusConflict},
 		{"no form on screen", "orcha:1", "toolu_new", "idle", http.StatusConflict},
+		{"synthetic request id", "orcha:1", "orcha-synth-1", agentAUQPane, http.StatusNoContent},
 		{"unknown window", "orcha:9", "toolu_new", agentAUQPane, http.StatusNotFound},
 	}
 	for _, tc := range tests {
@@ -63,14 +66,18 @@ func TestAgentAnswerQuestion(t *testing.T) {
 			if _, err := cs.GetOrCreateConversation(ctx, "orcha-c1", "card", ""); err != nil {
 				t.Fatal(err)
 			}
-			add("tool_call", "toolu_new", `{}`)
+			pending := "toolu_new"
+			if strings.HasPrefix(tc.requestID, "orcha-synth-") {
+				pending = tc.requestID
+			}
+			add("tool_call", pending, `{}`)
 
 			tm := &fakeTmuxClient{
 				windows:  []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}},
 				captured: map[string]string{"@7": tc.pane},
 			}
 			driver := &fakeQuestionDriver{onDrive: func() {
-				add("tool_result", "toolu_new", `{"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_new","content":"ok"}]},"toolUseResult":{"answers":{"":"A"}}}`)
+				add("tool_result", pending, `{"message":{"content":[{"type":"tool_result","tool_use_id":"`+pending+`","content":"ok"}]},"toolUseResult":{"answers":{"":"A"}}}`)
 			}}
 			mux := http.NewServeMux()
 			mux.Handle("POST /api/agents/{window}/answer-question",
@@ -112,5 +119,48 @@ func TestAgentsAskUserQuestionHasNoPendingPrompt(t *testing.T) {
 	}
 	if agents[0].Status != "input" {
 		t.Errorf("Status = %q, want input", agents[0].Status)
+	}
+}
+
+func TestCardPreToolUseHookQuestion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cs := openTestConvStore(t)
+	if _, err := cs.GetOrCreateConversation(ctx, "orcha-c1", "card", ""); err != nil {
+		t.Fatal(err)
+	}
+	// A question an earlier, killed session never answered.
+	if err := cs.AppendSyntheticMessages(ctx, "orcha-c1", []conversation.MessageEvent{{
+		Role: "tool_call", ToolName: "AskUserQuestion", ToolCallID: "orcha-synth-old",
+		PayloadJSON: `{}`, Ts: time.Now().Add(-time.Hour).UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	hook := directorPreToolUseHookHandler(nil, cs, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	post := func(tool string) {
+		body := `{"transcript_path":"/transcript.jsonl","tool_name":"` + tool + `","tool_input":{"questions":[]}}`
+		rr := httptest.NewRecorder()
+		hook.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/director/hook/pretooluse", strings.NewReader(body)))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d", tool, rr.Code)
+		}
+	}
+	post("AskUserQuestion")
+	post("AskUserQuestion") // a duplicate delivery adds nothing
+	post("ExitPlanMode")    // plans stay Director-only
+
+	msgs, _, err := cs.ListMessages(ctx, "orcha-c1", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("messages = %d, want the old question plus one new one", len(msgs))
+	}
+	pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
+	if err != nil || !found || pending == "orcha-synth-old" {
+		t.Errorf("pending = %q, %v, %v; want the new synthetic id", pending, found, err)
 	}
 }

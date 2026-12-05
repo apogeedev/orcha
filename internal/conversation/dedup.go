@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 )
 
 // dedupSyntheticAskUserQuestion checks whether an unresolved synthetic
@@ -72,20 +73,22 @@ func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID strin
 // updates its payload to the latest content. When it is real (toolu_*), skips
 // the payload update — the authoritative JSONL payload must not be overwritten.
 // Returns true in either case to prevent inserting a duplicate synth row.
-// Mirrors syntheticExitPlanModeAlreadyPending.
+// A row older than ev.PendingSince belongs to an earlier session and does not
+// count. Mirrors syntheticExitPlanModeAlreadyPending.
 func syntheticAUQAlreadyPending(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent) bool {
 	var rowID int64
 	var rowCallID string
+	var rowTs time.Time
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.id, m.tool_call_id FROM messages m
+		SELECT m.id, m.tool_call_id, m.ts FROM messages m
 		WHERE m.card_id = ? AND m.role = 'tool_call' AND m.tool_name = 'AskUserQuestion'
 		      AND NOT EXISTS (
 		          SELECT 1 FROM messages r
 		          WHERE r.card_id = m.card_id AND r.role = 'tool_result'
 		                AND r.tool_call_id = m.tool_call_id
 		      )
-		ORDER BY m.seq DESC LIMIT 1`, cardID).Scan(&rowID, &rowCallID)
-	if err != nil {
+		ORDER BY m.seq DESC LIMIT 1`, cardID).Scan(&rowID, &rowCallID, &rowTs)
+	if err != nil || rowTs.Before(ev.PendingSince) {
 		return false
 	}
 	// Only update payload when the existing row is itself synthetic; the real

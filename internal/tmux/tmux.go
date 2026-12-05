@@ -56,6 +56,9 @@ type Client struct {
 	captureRootDir string
 	captureStore   *conversation.Store
 	captureLogger  *slog.Logger
+	// Set by EnableQuestionHook.
+	questionHookBinary string
+	questionHookAddr   string
 }
 
 // Option customizes a Client.
@@ -77,6 +80,14 @@ func WithConversationCapture(rootDir string, store *conversation.Store, logger *
 		c.captureStore = store
 		c.captureLogger = logger
 	}
+}
+
+// EnableQuestionHook makes every Claude window SpawnAgent opens from now on
+// report its AskUserQuestion calls to the daemon at webAddr, through the
+// "hook pretooluse" subcommand of the executable at binaryPath. Call it before
+// any spawn: it is not safe to call concurrently with SpawnAgent.
+func (c *Client) EnableQuestionHook(binaryPath, webAddr string) {
+	c.questionHookBinary, c.questionHookAddr = binaryPath, webAddr
 }
 
 // New constructs a Client. Without options it shells out to the `tmux` binary

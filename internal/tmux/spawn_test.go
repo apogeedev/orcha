@@ -994,3 +994,27 @@ func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
 		t.Fatalf("baseline %v is not recent", baseline)
 	}
 }
+
+func TestSpawnAgentQuestionHook(t *testing.T) {
+	t.Parallel()
+
+	for _, runtimeName := range []agentruntime.Name{agentruntime.Claude, agentruntime.Codex} {
+		var command string
+		client := New(WithRunner(func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "new-window" {
+				command = strings.Join(args, " ")
+				return []byte("@42\n"), nil
+			}
+			return nil, nil
+		}))
+		client.EnableQuestionHook("/opt/bin/orcha", "127.0.0.1:9999")
+		if _, err := client.SpawnAgent(context.Background(), "sess", runtimeName, "", "programmer", "orcha-1", "", "", "x", "/tmp", agentruntime.ClaudePermissionYolo, agentruntime.CodexPermissionYolo); err != nil {
+			t.Fatalf("%s: SpawnAgent: %v", runtimeName, err)
+		}
+		for _, want := range []string{"--settings", "hook pretooluse", "AskUserQuestion", "ORCHA_WEB_ADDR=127.0.0.1:9999"} {
+			if got := strings.Contains(command, want); got != (runtimeName == agentruntime.Claude) {
+				t.Errorf("%s: command contains %q = %v; command: %s", runtimeName, want, got, command)
+			}
+		}
+	}
+}

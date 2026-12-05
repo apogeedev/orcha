@@ -93,3 +93,8 @@ orcha doctor --fix     # or: orcha init (safe to re-run; repairs the hook in pla
 ```
 
 Then start a new director session.
+
+Claude card workers do not depend on that file: the daemon passes the
+`AskUserQuestion` hook to each one with `claude --settings` when it spawns the
+window. A worker window opened before the daemon had this behavior shows no
+question form on its agent page; answer it in tmux, or recycle the window.

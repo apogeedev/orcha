@@ -1878,6 +1878,15 @@ func directorPreToolUseHookHandler(store *directorsess.Store, convStore *convers
 		}
 
 		if !strings.HasPrefix(capture.CardID, "director:") {
+			// Card workers only get the question widget; plans are Director-only.
+			if body.ToolName == "AskUserQuestion" {
+				if err := appendCardQuestion(r.Context(), convStore, capture, body.ToolInput); err != nil {
+					logger.Warn("api.director.hook.pretooluse.append_error",
+						"conv_key", capture.CardID, "tool_name", body.ToolName, "err", err)
+					writeJSONError(w, http.StatusInternalServerError, err)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -1975,6 +1984,26 @@ func directorPreToolUseHookHandler(store *directorsess.Store, convStore *convers
 			"conv_key", capture.CardID, "synth_id", synthID, "tool_name", body.ToolName)
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+// appendCardQuestion synthesizes the pending AskUserQuestion row for a card
+// worker. A card's conversation spans sessions, so a question left unanswered
+// before this capture started must not absorb the new one.
+func appendCardQuestion(ctx context.Context, convStore *conversation.Store, capture conversation.Capture, input json.RawMessage) error {
+	synthID := "orcha-synth-" + randHex(8)
+	payload, err := buildSyntheticToolCallPayload(synthID, "AskUserQuestion", input)
+	if err != nil {
+		return err
+	}
+	return convStore.AppendSyntheticMessages(ctx, capture.CardID, []conversation.MessageEvent{{
+		Role:         "tool_call",
+		ToolName:     "AskUserQuestion",
+		ToolCallID:   synthID,
+		PayloadJSON:  payload,
+		RenderedText: "AskUserQuestion",
+		Ts:           time.Now().UTC(),
+		PendingSince: capture.StartedAt,
+	}})
 }
 
 // buildSyntheticToolCallPayload builds the payload_json for a synthetic

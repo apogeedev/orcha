@@ -446,6 +446,11 @@ func executeDaemon(ctx context.Context, logger *slog.Logger, counter *countingHa
 		return fmt.Errorf("daemon: start web server: %w", err)
 	}
 	resolvedWebAddr := webListener.Addr().String()
+	if exe, err := os.Executable(); err != nil {
+		logger.Warn("daemon.question_hook_disabled", slog.Any("err", err))
+	} else {
+		tmuxClient.EnableQuestionHook(exe, resolvedWebAddr)
+	}
 
 	dirRuntime := directorsess.NewRuntime(dirSessStore, tmuxClient, cfg.Registry, cfg.Project.Name, projectDir, resolvedWebAddr, conversationStore)
 

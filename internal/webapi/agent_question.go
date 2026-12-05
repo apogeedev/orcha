@@ -110,7 +110,15 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			return
 		}
 
-		ok, err := pollForToolResult(r.Context(), convStore, cardID, body.RequestID, answerResultTimeout)
+		// A hook-synthesized ID is rewritten to the real one once the transcript
+		// records the call, which happens only after the answer.
+		resolvedID := body.RequestID
+		var ok bool
+		if strings.HasPrefix(body.RequestID, "orcha-synth-") {
+			ok, resolvedID, err = pollForSynthAwareToolResult(r.Context(), convStore, cardID, answerResultTimeout)
+		} else {
+			ok, err = pollForToolResult(r.Context(), convStore, cardID, body.RequestID, answerResultTimeout)
+		}
 		if err != nil {
 			logger.Warn("api.agents.answer_question.result_poll_error", "card", cardID, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -121,7 +129,7 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			writeJSONError(w, http.StatusGatewayTimeout, errors.New("answer sent but Claude did not record it; retry"))
 			return
 		}
-		rejected, mismatches := checkAUQResult(r.Context(), convStore, cardID, body.RequestID, body.Questions, body.Answers,
+		rejected, mismatches := checkAUQResult(r.Context(), convStore, cardID, resolvedID, body.Questions, body.Answers,
 			logger.With("card", cardID, "request_id", body.RequestID), "api.agents.answer_question")
 		if rejected {
 			writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by Claude; check the session for clarification"))

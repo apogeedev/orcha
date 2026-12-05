@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
+	"orcha/internal/projecthook"
 )
 
 // The OpenCode supervisor owns the pane and its native TUI subprocess.
@@ -82,11 +84,22 @@ func (c *Client) SpawnAgent(ctx context.Context, session string, runtimeName age
 	if len(launchOpts) > 0 {
 		launchOpt = launchOpts[0]
 	}
-	envFlags, err := buildEnvFlags(launchOpt.Env)
+	env := launchOpt.Env
+	args := runtimeName.LaunchArgs(kickoffPrompt, launchOpt)
+	if runtimeName == agentruntime.Claude && c.questionHookBinary != "" {
+		// Workers run in worktrees, which the project's .claude/settings.json
+		// hooks do not reach, so the hook travels with the launch command.
+		args = append(args, "--settings", projecthook.QuestionHookSettings(shellQuote(c.questionHookBinary)))
+		env = maps.Clone(env)
+		if env == nil {
+			env = map[string]string{}
+		}
+		env["ORCHA_WEB_ADDR"] = c.questionHookAddr
+	}
+	envFlags, err := buildEnvFlags(env)
 	if err != nil {
 		return "", err
 	}
-	args := runtimeName.LaunchArgs(kickoffPrompt, launchOpt)
 	if runtimeName == agentruntime.Opencode {
 		executable, err := os.Executable()
 		if err != nil {

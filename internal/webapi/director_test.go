@@ -2190,7 +2190,7 @@ func TestDirectorPreToolUseHook_NonDirectorConvKey(t *testing.T) {
 		t.Fatalf("RegisterCapture: %v", err)
 	}
 
-	hookBody := `{"session_id":"x","transcript_path":"` + transcriptPath + `","cwd":"/tmp","tool_name":"AskUserQuestion","tool_input":{"questions":[]}}`
+	hookBody := `{"session_id":"x","transcript_path":"` + transcriptPath + `","cwd":"/tmp","tool_name":"ExitPlanMode","tool_input":{"plan":"p"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/director/hook/pretooluse",
 		strings.NewReader(hookBody))
 	req.Header.Set("Content-Type", "application/json")

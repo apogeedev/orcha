@@ -20,6 +20,16 @@ const (
 
 var sessionHookEvents = []string{"SessionStart", "PreCompact"}
 
+// QuestionHookSettings returns inline Claude settings JSON (for --settings)
+// that installs only the AskUserQuestion PreToolUse hook. binaryPath must
+// already be quoted for the shell.
+func QuestionHookSettings(binaryPath string) string {
+	out, _ := json.Marshal(map[string]any{"hooks": map[string]any{
+		"PreToolUse": []any{hookEntryFor(askUserQuestionMatcher, absHookCommand(binaryPath))},
+	}}) // strings, slices and maps only: cannot fail
+	return string(out)
+}
+
 func absHookCommand(binaryPath string) string {
 	return binaryPath + " hook pretooluse"
 }
