@@ -696,7 +696,11 @@ func TestLoadFileFallbackThreshold(t *testing.T) {
 	}{
 		{name: "empty file", data: "", want: 90},
 		{name: "absent", data: "default_agent: claude\n", want: 90},
-		{name: "null", data: "fallback_threshold:\n", want: 90},
+		{name: "empty value", data: "fallback_threshold:\n", wantErr: true},
+		{name: "explicit null", data: "fallback_threshold: null\n", wantErr: true},
+		{name: "leading zero is YAML octal", data: "fallback_threshold: 0100\n", want: 64},
+		{name: "hex", data: "fallback_threshold: 0x4b\n", want: 75},
+		{name: "hex too high", data: "fallback_threshold: 0x65\n", wantErr: true},
 		{name: "int", data: "fallback_threshold: 75\n", want: 75},
 		{name: "quoted percent", data: "fallback_threshold: \"75%\"\n", want: 75},
 		{name: "plain percent", data: "fallback_threshold: 75%\n", want: 75},

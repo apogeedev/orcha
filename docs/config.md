@@ -40,7 +40,7 @@ agents:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `default_agent` | string | `claude` | Name of the default agent. Must be a defined agent. |
-| `fallback_threshold` | int or percent string | `90` | Usage percentage at or above which an agent with a `fallback` is replaced by it. Accepts `0`-`100` as a bare integer (`90`) or percent string (`"90%"`); anything else is a config error. `0` means always fall back when a fallback exists. `fallback-threshold` is also accepted. See [Fallback agents](#fallback-agents). |
+| `fallback_threshold` | int or percent string | `90` | Usage percentage at or above which an agent with a `fallback` is replaced by it. Accepts `0`-`100` as a bare integer (`90`) or percent string (`"90%"`); anything else, including an empty or `null` value, is a config error. Bare integers follow YAML notation, so a leading zero means octal (`0100` is 64). `0` means always fall back when a fallback exists. `fallback-threshold` is also accepted. See [Fallback agents](#fallback-agents). |
 
 ## Field Reference
 

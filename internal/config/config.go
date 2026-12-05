@@ -282,9 +282,6 @@ func parseDoc(raw []byte) (docResult, error) {
 			result.agents = agents
 		case "fallback-threshold":
 			// Handled here because validation needs the YAML node type.
-			if valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!null" {
-				continue
-			}
 			threshold, err := parseFallbackThreshold(valueNode)
 			if err != nil {
 				return docResult{}, err
@@ -314,19 +311,21 @@ func parseFallbackThreshold(node *yaml.Node) (int, error) {
 	if node.Kind != yaml.ScalarNode {
 		return 0, invalid
 	}
-	value := node.Value
+	var n int
+	var err error
 	switch node.Tag {
 	case "!!int":
+		// Decode so YAML notations such as 0x4b or 0100 keep their YAML value.
+		err = node.Decode(&n)
 	case "!!str":
-		trimmed, ok := strings.CutSuffix(strings.TrimSpace(value), "%")
+		trimmed, ok := strings.CutSuffix(strings.TrimSpace(node.Value), "%")
 		if !ok {
 			return 0, invalid
 		}
-		value = trimmed
+		n, err = strconv.Atoi(trimmed)
 	default:
 		return 0, invalid
 	}
-	n, err := strconv.Atoi(value)
 	if err != nil || n < 0 || n > 100 {
 		return 0, invalid
 	}
