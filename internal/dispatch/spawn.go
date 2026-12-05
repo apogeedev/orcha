@@ -1073,6 +1073,25 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 // stuck-pane staleness (the watchdog). Recycling only kills the window; the
 // card's durable state drives what happens next.
 func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker) {
+	// The visible pane is sampled before any branch that can recycle the
+	// window. A worker waiting on a human is never recycled, whatever the
+	// scrollback or structured events say; those are acted on once the prompt
+	// clears. A failed capture is unknown, so recycling waits for a good sample.
+	pending, err := d.awaitingInput(ctx, w)
+	if err != nil {
+		d.logger.Warn("worker.capture_failed", slog.String("card", c.ID), slog.String("window", w.window), slog.Any("err", err))
+		return
+	}
+	if pending {
+		// Count it as activity. Forgetting the sampled pane makes the idle
+		// clock start again at the first sample after the prompt clears.
+		d.mu.Lock()
+		w.lastPane = ""
+		w.lastPaneChange = d.now()
+		d.mu.Unlock()
+		return
+	}
+
 	// Structured OpenCode provider errors are stronger evidence than anything
 	// the pane can show, and they are checked first: a rate-limited or
 	// misconfigured window often keeps a perfectly fresh-looking pane.
@@ -1101,16 +1120,6 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 
-	// A worker waiting on a human is never stuck: count it as activity, so the
-	// idle clock starts fresh once the prompt clears.
-	if d.awaitingInput(ctx, w) {
-		d.mu.Lock()
-		w.lastPane = state.Pane
-		w.lastPaneChange = now
-		d.mu.Unlock()
-		return
-	}
-
 	if state.Pane != w.lastPane || w.lastPaneChange.IsZero() {
 		d.mu.Lock()
 		w.lastPane = state.Pane
@@ -1134,16 +1143,18 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 
 // awaitingInput reports whether the worker's visible pane shows a dialog
 // waiting on a human. It captures the pane the way the dashboard does (visible
-// screen only, styled for OpenCode) so both reach the same answer. A failed
-// capture reports false.
-func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) bool {
+// screen only, styled for OpenCode) so both reach the same answer.
+func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) (bool, error) {
 	runtimeName := familyRuntime(w.agent.Family)
 	capture := d.tmux.CapturePane
 	if runtimeName == agentruntime.Opencode {
 		capture = d.tmux.CapturePaneStyled
 	}
 	pane, err := capture(ctx, d.cfg.Session, w.window, 0)
-	return err == nil && tuipending.AwaitingInput(runtimeName, pane)
+	if err != nil {
+		return false, err
+	}
+	return tuipending.AwaitingInput(runtimeName, pane), nil
 }
 
 func (d *Dispatcher) noteBestEffort(ctx context.Context, cardID, body string) {

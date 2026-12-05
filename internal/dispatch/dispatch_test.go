@@ -36,6 +36,8 @@ type stubTmux struct {
 	windows  map[string]tmux.Window      // by window ID
 	cmds     map[string]agentruntimeName // window ID → runtime spawned, for InspectWindow readiness
 	panes    map[string]string           // window ID → pane content override
+	visible  map[string]string           // window ID → CapturePane override, when it differs from InspectWindow
+	capErrs  map[string]error            // window ID → CapturePane failure
 	prompts  map[string][]string         // window ID → prompts delivered
 	kickoffs map[string]string           // card ID → kickoff prompt passed to SpawnAgent
 	cwds     map[string]string           // card ID → spawn cwd
@@ -48,6 +50,8 @@ func newStubTmux() *stubTmux {
 		windows:  make(map[string]tmux.Window),
 		cmds:     make(map[string]agentruntimeName),
 		panes:    make(map[string]string),
+		visible:  make(map[string]string),
+		capErrs:  make(map[string]error),
 		prompts:  make(map[string][]string),
 		kickoffs: make(map[string]string),
 		cwds:     make(map[string]string),
@@ -107,6 +111,14 @@ func (s *stubTmux) InspectWindow(_ context.Context, _ string, window string, _ i
 
 func (s *stubTmux) CapturePane(ctx context.Context, session, window string, lastN int) (string, error) {
 	state, err := s.InspectWindow(ctx, session, window, lastN)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.capErrs[window]; e != nil {
+		return "", e
+	}
+	if p, ok := s.visible[window]; ok {
+		return p, err
+	}
 	return state.Pane, err
 }
 

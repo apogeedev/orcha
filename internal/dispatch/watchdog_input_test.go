@@ -1,10 +1,13 @@
 package dispatch
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"orcha/internal/agentruntime"
 )
 
 func TestWatchdogSparesWorkerAwaitingInput(t *testing.T) {
@@ -66,5 +69,107 @@ func TestWatchdogSparesWorkerAwaitingInput(t *testing.T) {
 	h.pass()
 	if killed() != 1 || watchdogNotes() != 1 {
 		t.Fatalf("idle pane: killed = %d, notes = %d, want 1 each", killed(), watchdogNotes())
+	}
+}
+
+// inputWatch is a supervised worker driven directly through superviseWorker.
+func inputWatch(t *testing.T, h *harness, runtimeLabel string) (*worker, func()) {
+	t.Helper()
+	c := h.newImpl("waits on a question", "role:programmer", "runtime:"+runtimeLabel)
+	w := &worker{
+		cardID: c.ID,
+		window: h.tmux.addWindow("[programmer] " + c.ID),
+		agent:  h.d.agentForRuntime(runtimeLabel),
+		kind:   workerImplementer,
+	}
+	h.d.trackWorker(w)
+	return w, func() { h.d.superviseWorker(h.ctx, *c, w) }
+}
+
+func askUserQuestionPane(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../tuipending/testdata/askuserquestion_v2.1.220_pane.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A rate-limit banner left in scrollback must not recycle a window whose
+// visible screen still shows a question; it is acted on once that clears.
+func TestPendingInputOutranksScrollbackRateLimit(t *testing.T) {
+	h := newHarness(t, nil)
+	w, supervise := inputWatch(t, h, "claude")
+	auq := askUserQuestionPane(t)
+	h.tmux.panes[w.window] = "You've hit your limit\n" + auq
+	h.tmux.visible[w.window] = auq
+
+	supervise()
+	if len(h.tmux.killed) != 0 || h.d.backoffActive(agentruntime.Claude) {
+		t.Fatalf("pending dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
+	}
+
+	h.tmux.visible[w.window] = "idle\n"
+	supervise()
+	if len(h.tmux.killed) != 1 || !h.d.backoffActive(agentruntime.Claude) {
+		t.Fatalf("cleared dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
+	}
+}
+
+func TestWatchdogDefersOnCaptureFailure(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.StuckThreshold = 10 * time.Minute })
+	w, supervise := inputWatch(t, h, "claude")
+	h.tmux.panes[w.window] = "unchanged\n"
+	h.tmux.visible[w.window] = askUserQuestionPane(t)
+	supervise()
+
+	h.advance(11 * time.Minute)
+	h.tmux.capErrs[w.window] = errors.New("transient capture failure")
+	supervise()
+	if len(h.tmux.killed) != 0 || strings.Contains(h.lastNote(w.cardID), "orcha-watchdog") {
+		t.Fatalf("failed capture: killed = %v, note = %q", h.tmux.killed, h.lastNote(w.cardID))
+	}
+
+	delete(h.tmux.capErrs, w.window)
+	h.tmux.visible[w.window] = "idle\n"
+	supervise()
+	h.advance(9 * time.Minute)
+	supervise()
+	if len(h.tmux.killed) != 0 {
+		t.Fatal("recycled before StuckThreshold after the dialog cleared")
+	}
+	h.advance(2 * time.Minute)
+	supervise()
+	if len(h.tmux.killed) != 1 || !strings.Contains(h.lastNote(w.cardID), "orcha-watchdog") {
+		t.Fatalf("idle pane: killed = %v, note = %q", h.tmux.killed, h.lastNote(w.cardID))
+	}
+}
+
+// Structured OpenCode errors stay unclaimed while a prompt is pending, so
+// their recovery still runs after it clears.
+func TestPendingInputOutranksOpencodeRuntimeError(t *testing.T) {
+	prompt, err := os.ReadFile("../tuipending/testdata/opencode_v1.18.23_once_pane.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := newFakeRuntimeErrors()
+	reg := opencodeRegistry(t)
+	h := newHarness(t, func(cfg *Config) {
+		cfg.Registry = reg
+		cfg.RuntimeErrors = errs
+	})
+	w, supervise := inputWatch(t, h, "opencode-router")
+	errs.add(w.cardID, "oc:msgerr:1", rateLimitPayload("60"))
+	h.tmux.visible[w.window] = string(prompt)
+
+	supervise()
+	if len(h.tmux.killed) != 0 {
+		t.Fatalf("pending dialog: killed = %v", h.tmux.killed)
+	}
+
+	h.tmux.visible[w.window] = "idle\n"
+	supervise()
+	if len(h.tmux.killed) != 1 {
+		t.Fatalf("cleared dialog: killed = %v", h.tmux.killed)
 	}
 }
