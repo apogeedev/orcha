@@ -98,13 +98,23 @@ for a in json.load(sys.stdin):
         print(a.get(sys.argv[2], "")); break' "$CARD" "$1"
 }
 agent_status_is() { [[ "$(agent_field status)" == "$1" ]]; }
-watchdog_notes() { sbdd show "$CARD" --json | grep -o 'orcha-watchdog' | wc -l | tr -d ' '; }
+agent_listed() { [[ -n "$(agent_field window)" ]]; }
+# watchdog_notes — echo how many card notes mention orcha-watchdog. Fails, and
+# echoes nothing, when the card cannot be read or parsed.
+watchdog_notes() {
+  sbdd show "$CARD" --json | python3 -c '
+import json, sys
+card = json.load(sys.stdin)
+if card["id"] != sys.argv[1]: sys.exit("unexpected card: %s" % card["id"])
+print(sum("orcha-watchdog" in n["body"] for n in card.get("notes") or []))' "$CARD"
+}
 window_alive() { tmux list-windows -t "$TARGET_SESSION" -F '#{window_id}' | grep -qxF "$WINDOW_ID"; }
 messages() { curl -fsS -m 5 "${API_BASE}/api/conversation/${CARD}/messages?limit=500"; }
 
 # question <mode> — "body" prints the answer-question request for the pending
-# AskUserQuestion (choosing the second option); "result" exits 0 once its
-# tool_result carries that option; "reply" exits 0 once the agent echoes it.
+# AskUserQuestion (choosing the second option); "result" exits 0 once the
+# non-error tool_result for REQUEST_ID records the answer sent in BODY; "reply"
+# exits 0 once the agent echoes it.
 question() {
   messages | python3 -c '
 import json, sys
@@ -122,9 +132,33 @@ def find(node, key):
 if mode == "reply":
     sys.exit(0 if any(r["role"] == "assistant" and "CHOSEN=Banana" in r.get("rendered_text", r.get("renderedText", "")) + json.dumps(r.get("payload")) for r in rows) else 1)
 calls = [r for r in rows if r["role"] == "tool_call" and (r.get("tool_name") or r.get("toolName")) == "AskUserQuestion"]
-results = [r for r in rows if r["role"] == "tool_result" and rid and rid in json.dumps(r)]
 if mode == "result":
-    sys.exit(0 if any("Banana" in json.dumps(r) for r in results) else 1)
+    sent = json.loads(sys.argv[3])
+    asked = sent["questions"][0]["question"]
+    want = sent["answers"][0]["selectedOptions"][0]
+    found = []  # (payload, tool_result block) pairs answering exactly this call
+    for r in rows:
+        p = r.get("payload")
+        if r["role"] != "tool_result" or not isinstance(p, dict): continue
+        content = (p.get("message") or {}).get("content")
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == rid:
+                found.append((p, b))
+    if not found: sys.exit("no tool_result for %s" % rid)
+    p, block = found[-1]
+    if block.get("is_error"): sys.exit("tool_result is an error: %s" % json.dumps(block))
+    # The structured answers map is authoritative. Without it, only the
+    # "question"="answer" pair of the prose counts: the prose may also list options.
+    extra = p.get("toolUseResult")
+    answers = extra.get("answers") if isinstance(extra, dict) else None
+    if answers is not None:
+        ok = answers.get(asked) == want
+    else:
+        text = block.get("content")
+        if isinstance(text, list):
+            text = "".join(c.get("text", "") for c in text if isinstance(c, dict))
+        ok = "\"%s\"=\"%s\"" % (asked, want) in str(text)
+    sys.exit(0 if ok else "recorded answer is not %s: %s" % (want, json.dumps(answers if answers is not None else block)))
 if not calls: sys.exit(1)
 p = calls[-1]["payload"]
 qs = find(p, "questions")
@@ -147,7 +181,7 @@ if len(qs) != 1 or q.get("multiSelect") or labels != ["Apple", "Banana", "Cherry
 print(json.dumps({"request_id": cid,
   "questions": [{"multiSelect": False, "options": labels, "header": q.get("header", ""), "question": q["question"]}],
   "answers": [{"selectedOptions": ["Banana"], "customText": ""}]}))
-' "$1" "${REQUEST_ID:-}"
+' "$1" "${REQUEST_ID:-}" "${BODY:-}"
 }
 
 # ---------------------------------------------------------------------------
@@ -198,9 +232,10 @@ WINDOW_ID=$(tmux list-windows -t "$TARGET_SESSION" -F '#{window_id} #{window_nam
 # ---------------------------------------------------------------------------
 step "a) runtime and b) awaiting-input status"
 # ---------------------------------------------------------------------------
-try 120 agent_status_is input || abort "b) status never became \"input\" (last: $(agent_field status))"
+try 30 agent_listed || abort "a) card never appeared in /api/agents"
 RUNTIME=$(agent_field runtime)
 if [[ "$RUNTIME" == claude ]]; then pass "a) runtime=claude"; else bad "a) runtime=$RUNTIME, want claude"; fi
+try 120 agent_status_is input || abort "b) status never became \"input\" (last: $(agent_field status))"
 pass "b) status=input while the question is pending"
 PENDING_SINCE=$(date +%s)
 WINDOW=$(agent_field window)
@@ -214,7 +249,8 @@ step "c) hold the question for ${HOLD_S}s (StuckThreshold ${THRESHOLD_S}s)"
 # ---------------------------------------------------------------------------
 sleep "$HOLD_S"
 HELD=$(( $(date +%s) - PENDING_SINCE ))
-if window_alive && [[ "$(watchdog_notes)" == 0 ]] && agent_status_is input; then
+NOTES=$(watchdog_notes) || abort "c) could not read the card's notes"
+if window_alive && [[ "$NOTES" == 0 ]] && agent_status_is input; then
   pass "c) after ${HELD}s: window $WINDOW_ID alive, status=input, no orcha-watchdog note"
 else
   abort "c) after ${HELD}s: window gone, watchdog note present, or no longer waiting"
@@ -230,6 +266,7 @@ CODE=$(curl -sS -m 60 -o "${LOG_DIR}/answer.json" -w '%{http_code}' -X POST \
 if try 30 question result; then
   pass "d) answer-question 204 and tool_result for $REQUEST_ID records Banana"
 else
+  question result || true  # print why
   bad "d) 204 but no tool_result recording Banana"; diagnose
 fi
 
@@ -245,7 +282,7 @@ fi
 # ---------------------------------------------------------------------------
 step "control: the idle worker is recycled once no dialog is pending"
 # ---------------------------------------------------------------------------
-noted() { (( $(watchdog_notes) > 0 )); }
+noted() { local n; n=$(watchdog_notes) && (( n > 0 )); }
 if try $(( THRESHOLD_S * 4 )) noted; then
   pass "control) watchdog recycled the idle worker: $(grep -m1 'msg=worker.stuck_recycled' "$DAEMON_LOG" | grep -oE 'stale_for=[^ ]+')"
 else
