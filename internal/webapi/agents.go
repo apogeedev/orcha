@@ -560,9 +560,11 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			status = agentStatus(record, win.Path)
 		}
 		var pendingPrompt *tuipending.PendingPrompt
+		awaitingInput := false
 		switch runtimeName {
 		case string(agentruntime.Claude):
 			if pane, pErr := tmuxClient.CapturePane(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
+				awaitingInput = tuipending.AwaitingInput(agentruntime.Claude, pane)
 				// An unnumbered arrow-select startup chooser takes precedence
 				// over the numbered path, matching AgentAnswerPromptHandler's
 				// detection order — role agents hit the identical startup
@@ -574,10 +576,19 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 					pendingPrompt = tuipending.DetectClaude(pane)
 				}
 			}
+		case string(agentruntime.Codex):
+			if pane, pErr := tmuxClient.CapturePane(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
+				awaitingInput = tuipending.AwaitingInput(agentruntime.Codex, pane)
+			}
 		case string(agentruntime.Opencode):
 			if pane, pErr := tmuxClient.CapturePaneStyled(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
+				awaitingInput = tuipending.AwaitingInput(agentruntime.Opencode, pane)
 				pendingPrompt = tuipending.DetectOpencode(pane)
 			}
+		}
+		// UI-only marker derived from the live pane; review and attention win.
+		if awaitingInput && status == "running" {
+			status = "input"
 		}
 		agents = append(agents, Agent{
 			Fallback:       fallback,

@@ -1,5 +1,6 @@
 const SEARCH_STATUS_COLORS = {
   running:   'var(--ok)',
+  input:     'var(--warn)',
   attention: 'var(--bad)',
   review:    'var(--review)',
   done:      'var(--fg-faint)',
@@ -8,6 +9,7 @@ const SEARCH_STATUS_COLORS = {
 
 const SEARCH_STATUS_LABELS = {
   running:   'running',
+  input:     'awaiting input',
   attention: 'attention',
   review:    'review',
   done:      'done',

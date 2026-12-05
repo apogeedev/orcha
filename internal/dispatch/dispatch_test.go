@@ -105,6 +105,15 @@ func (s *stubTmux) InspectWindow(_ context.Context, _ string, window string, _ i
 	return tmux.WindowState{CurrentCommand: cmd, Pane: pane}, nil
 }
 
+func (s *stubTmux) CapturePane(ctx context.Context, session, window string, lastN int) (string, error) {
+	state, err := s.InspectWindow(ctx, session, window, lastN)
+	return state.Pane, err
+}
+
+func (s *stubTmux) CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error) {
+	return s.CapturePane(ctx, session, window, lastN)
+}
+
 func (s *stubTmux) SendPrompt(_ context.Context, _ string, window, prompt string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

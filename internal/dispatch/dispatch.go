@@ -98,6 +98,8 @@ type TmuxClient interface {
 	SpawnAgent(ctx context.Context, session string, runtimeName agentruntime.Name, kickoffPrompt, role, cardID, bdTitle, bdDescription, shortDesc, cwd string, claudePermMode agentruntime.ClaudePermissionMode, codexPermMode agentruntime.CodexPermissionMode, launchOpts ...agentruntime.LaunchOptions) (string, error)
 	ListWindows(ctx context.Context, session string) ([]tmux.Window, error)
 	InspectWindow(ctx context.Context, session, window string, lastN int) (tmux.WindowState, error)
+	CapturePane(ctx context.Context, session, window string, lastN int) (string, error)
+	CapturePaneStyled(ctx context.Context, session, window string, lastN int) (string, error)
 	SendPrompt(ctx context.Context, session, window, prompt string) error
 	SendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error
 	KillWindow(ctx context.Context, session, window string) error

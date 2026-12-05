@@ -3391,6 +3391,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
 
 const AGENT_STATUS_LABEL = {
   running:   'running',
+  input:     'awaiting input',
   attention: 'needs attention',
   review:    'in review',
   idle:      'idle',
@@ -3402,10 +3403,12 @@ function AgentView({ agent }) {
 
   const statusColors = {
     running:   'var(--ok)',
+    input:     'var(--warn)',
     attention: 'var(--bad)',
     review:    'var(--review)',
     idle:      'var(--fg-faint)',
   };
+  const statusTint = { attention: 'bad', input: 'warn' }[agent.status];
 
   const paneIssue = {
     id: agent.id,
@@ -3430,11 +3433,15 @@ function AgentView({ agent }) {
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
           color: statusColors[agent.status],
-          background: agent.status === 'attention' ? 'var(--bad-bg)' : 'transparent',
-          padding: agent.status === 'attention' ? '2px 8px' : '0',
+          background: statusTint ? `var(--${statusTint}-bg)` : 'transparent',
+          padding: statusTint ? '2px 8px' : '0',
           borderRadius: 9999,
-          border: agent.status === 'attention' ? '1px solid var(--bad-bd)' : 'none',
-        }}>{AGENT_STATUS_LABEL[agent.status]}</span>
+          border: statusTint ? `1px solid var(--${statusTint}-bd)` : 'none',
+          display: 'inline-flex', alignItems: 'center', gap: 4,
+        }}>
+          {agent.status === 'input' && <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--warn)', flexShrink: 0 }} />}
+          {AGENT_STATUS_LABEL[agent.status]}
+        </span>
       </div>
 
       {/* Generic per-tool permission prompt banner */}

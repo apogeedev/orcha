@@ -16,6 +16,7 @@ import (
 	"orcha/internal/conversation"
 	"orcha/internal/roles"
 	"orcha/internal/tmux"
+	"orcha/internal/tuipending"
 
 	"github.com/viq111/bdd"
 )
@@ -1100,6 +1101,16 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 
+	// A worker waiting on a human is never stuck: count it as activity, so the
+	// idle clock starts fresh once the prompt clears.
+	if d.awaitingInput(ctx, w) {
+		d.mu.Lock()
+		w.lastPane = state.Pane
+		w.lastPaneChange = now
+		d.mu.Unlock()
+		return
+	}
+
 	if state.Pane != w.lastPane || w.lastPaneChange.IsZero() {
 		d.mu.Lock()
 		w.lastPane = state.Pane
@@ -1119,6 +1130,20 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 	d.noteBestEffort(ctx, c.ID, fmt.Sprintf("orcha-watchdog: no pane activity for %s; window recycled", now.Sub(w.lastPaneChange).Round(time.Minute)))
 	d.killWindow(ctx, w.window)
 	d.removeWorker(c.ID)
+}
+
+// awaitingInput reports whether the worker's visible pane shows a dialog
+// waiting on a human. It captures the pane the way the dashboard does (visible
+// screen only, styled for OpenCode) so both reach the same answer. A failed
+// capture reports false.
+func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) bool {
+	runtimeName := familyRuntime(w.agent.Family)
+	capture := d.tmux.CapturePane
+	if runtimeName == agentruntime.Opencode {
+		capture = d.tmux.CapturePaneStyled
+	}
+	pane, err := capture(ctx, d.cfg.Session, w.window, 0)
+	return err == nil && tuipending.AwaitingInput(runtimeName, pane)
 }
 
 func (d *Dispatcher) noteBestEffort(ctx context.Context, cardID, body string) {

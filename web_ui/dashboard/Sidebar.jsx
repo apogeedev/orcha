@@ -8,6 +8,7 @@ const PINNED_ITEMS = [
 
 const WINDOW_STATUS_COLORS = {
   running:   'var(--ok)',
+  input:     'var(--warn)',
   attention: 'var(--bad)',
   review:    'var(--review)',
   idle:      'var(--fg-faint)',
@@ -300,6 +301,7 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
           {(agents || []).map(agent => {
             const isActive = active === `agent:${agent.id}`;
             const dotColor = WINDOW_STATUS_COLORS[agent.status] || 'var(--fg-faint)';
+            const isInput = agent.status === 'input';
             return (
               <div
                 key={agent.id}
@@ -311,7 +313,8 @@ function Sidebar({ active, onNav, project, daemonRunning, agents, error, archive
                   fontSize: 12,
                   fontFamily: 'JetBrains Mono, monospace',
                   color: isActive ? 'var(--fg)' : agent.status === 'attention' ? 'var(--bad)' : 'var(--fg-soft)',
-                  background: isActive ? 'var(--bg-panel-2)' : agent.status === 'running' ? 'var(--ok-bg)' : 'transparent',
+                  background: isInput ? 'var(--warn-bg)' : isActive ? 'var(--bg-panel-2)' : agent.status === 'running' ? 'var(--ok-bg)' : 'transparent',
+                  border: isInput ? `${isActive ? 2 : 1}px solid var(--warn-bd)` : '1px solid transparent',
                   cursor: 'pointer',
                   transition: 'background 0.1s',
                   display: 'flex', alignItems: 'center', gap: 6,
@@ -451,8 +454,9 @@ function MobileDrawer({ active, onNav, project, daemonRunning, agents, error, ar
   const agentRow = (agent, archived) => {
     const attention = agent.status === 'attention';
     const running = agent.status === 'running';
+    const input = !archived && agent.status === 'input';
     const target = archived ? `archived:${agent.id}` : `agent:${agent.id}`;
-    return <div key={target} data-testid={`mobile-agent-${agent.id}`} onClick={() => navigate(target)} style={{ ...rowBase, marginBottom: 2, background: running ? 'var(--ok-bg)' : active === target ? 'var(--bg-panel-2)' : 'transparent', border: active === target ? '1px solid var(--rule-strong)' : '1px solid transparent' }}>
+    return <div key={target} data-testid={`mobile-agent-${agent.id}`} onClick={() => navigate(target)} style={{ ...rowBase, marginBottom: 2, background: input ? 'var(--warn-bg)' : running ? 'var(--ok-bg)' : active === target ? 'var(--bg-panel-2)' : 'transparent', border: input ? `${active === target ? 2 : 1}px solid var(--warn-bd)` : active === target ? '1px solid var(--rule-strong)' : '1px solid transparent' }}>
       {dot(archived ? 'var(--fg-faint)' : (WINDOW_STATUS_COLORS[agent.status] || 'var(--fg-faint)'), attention)}
       <span style={{ ...mono, color: attention ? 'var(--bad)' : archived ? 'var(--fg-faint)' : 'var(--fg-soft)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{agent.id}</span>
       {agent.round ? <span style={{ marginLeft: 'auto', fontFamily: 'JetBrains Mono, monospace', fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)', border: '1px solid var(--review-bd)', borderRadius: 9999, padding: '1px 6px' }}>round {agent.round}</span> : archived ? <span style={{ marginLeft: 'auto', fontSize: 9, color: 'var(--fg-faint)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>archived</span> : null}

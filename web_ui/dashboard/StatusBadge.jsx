@@ -8,6 +8,7 @@ const HUMAN_STYLE = { bg: 'var(--bad-bg)', color: 'var(--bad)', border: 'var(--b
 
 const STATUS_STYLES = {
   running:    { bg: 'var(--ok-bg)', color: 'var(--ok)', border: 'var(--ok-bd)' },
+  input:      { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
   queued:     { bg: 'var(--warn-bg)', color: 'var(--warn)', border: 'var(--warn-bd)' },
   failed:     { bg: 'var(--bad-bg)', color: 'var(--bad)', border: 'var(--bad-bd)' },
   review:     { bg: 'var(--review-bg)', color: 'var(--review)', border: 'var(--review-bd)' },
