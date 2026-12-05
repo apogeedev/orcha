@@ -87,11 +87,19 @@ func (d *Dispatcher) launchedAgentOf(c bdd.Card) *agentcfg.Agent {
 
 // windowAgentOf returns the agent running in the card's live window. Unlike
 // launchedAgentOf it ignores runtime edits, which only affect the next launch.
+// The window is named by the launched-agent: record, or without one by
+// fallback-agent:, else runtime:. A name that is not configured, a stale record
+// included, means the default agent: the dashboard resolves the family the same
+// way, and the two must agree on what the pane is.
 func (d *Dispatcher) windowAgentOf(c bdd.Card) *agentcfg.Agent {
-	if a, ok := d.cfg.Registry.Get(labelValue(c.Labels, launchedAgentLabelPrefix)); ok {
-		return a
+	name := labelValue(c.Labels, launchedAgentLabelPrefix)
+	if name == "" {
+		name = fallbackAgentOf(c)
 	}
-	return d.launchedAgentOf(c)
+	if name == "" {
+		name = runtimeOf(c)
+	}
+	return d.agentForRuntime(name)
 }
 
 // recordLaunchedAgent persists the identity windowAgentOf reads. Best effort:

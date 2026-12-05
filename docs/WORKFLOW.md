@@ -480,6 +480,8 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
 - **Live windows.** Every launch records `launched-agent:<name>`. Adoption
   after a daemon restart supervises the window as that agent, even if the
   runtime was changed since; without the label it follows the rule above.
+  If the name so chosen is no longer configured, the window is read as the
+  default agent, by both the daemon and the dashboard.
   While a runtime override is pending, `runtime:` names only the next launch:
   the review of already submitted work and any OpenCode session continuation
   also use the `launched-agent:` agent.

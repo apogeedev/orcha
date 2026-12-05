@@ -173,3 +173,32 @@ func TestPendingInputOutranksOpencodeRuntimeError(t *testing.T) {
 		t.Fatalf("cleared dialog: killed = %v", h.tmux.killed)
 	}
 }
+
+// An adopted window whose launch record names an agent that is no longer
+// configured is read with the default family, as the dashboard reads it, not
+// with the family of the runtime: agent.
+func TestAdoptStaleLaunchRecordSparesPendingInput(t *testing.T) {
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(0))
+	impl := h.newImpl("waits on a question", "role:programmer", "runtime:codex-test")
+	h.pass()
+	if err := h.d.setLabelValue(h.ctx, h.card(impl.ID), launchedAgentLabelPrefix, "claude-removed"); err != nil {
+		t.Fatal(err)
+	}
+	h.d.removeWorker(impl.ID) // daemon restart with the window still alive
+	h.tmux.mu.Lock()
+	h.tmux.panes["@1"] = askUserQuestionPane(t)
+	h.tmux.mu.Unlock()
+
+	h.pass()
+	h.advance(h.d.cfg.StuckThreshold + time.Minute)
+	h.pass()
+
+	if got := h.workerAgent(impl.ID); got != "claude" {
+		t.Fatalf("adopted agent = %s, want the default claude", got)
+	}
+	h.tmux.mu.Lock()
+	defer h.tmux.mu.Unlock()
+	if len(h.tmux.killed) != 0 || strings.Contains(h.lastNote(impl.ID), "orcha-watchdog") {
+		t.Fatalf("pending dialog: killed = %v, note = %q", h.tmux.killed, h.lastNote(impl.ID))
+	}
+}
