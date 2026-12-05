@@ -424,19 +424,6 @@ func (s *Store) AppendMessages(ctx context.Context, cardID, windowID, rendered s
 		}
 	}
 
-	// A card's conversation spans workers, so a card worker's transcript may only
-	// reconcile questions recorded since its capture started. Director captures
-	// are re-registered on daemon restart and keep the zero (unbounded) value.
-	var askedSince time.Time
-	if cardID != DirectorCardID && !strings.HasPrefix(cardID, directorCardPrefix) {
-		err := tx.QueryRowContext(ctx,
-			`SELECT started_at FROM capture_state WHERE window_id = ? AND card_id = ?`,
-			windowID, cardID).Scan(&askedSince)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("conversation: AppendMessages capture lookup: %w", err)
-		}
-	}
-
 	// Rendered history must describe only the events actually inserted. When
 	// source-identity dedup suppresses a replayed event, the caller-supplied
 	// rendered text (built from the whole batch) would otherwise append a
@@ -473,11 +460,22 @@ func (s *Store) AppendMessages(ctx context.Context, cardID, windowID, rendered s
 				continue
 			}
 		}
+		// A card worker's hook records the question under its real call ID, so
+		// the transcript's copy of the same call is already stored.
+		if ev.Role == "tool_call" && ev.ToolName == "AskUserQuestion" {
+			exists, err := askUserQuestionExists(ctx, tx, cardID, ev.ToolCallID)
+			if err != nil {
+				return err
+			}
+			if exists {
+				continue
+			}
+		}
 		// Dedup: when ingesting a real tool_call that may have a synthetic
 		// placeholder row (orcha-synth-* prefix) from the PreToolUse hook,
 		// rewrite the placeholder and skip the normal INSERT.
 		if ev.Role == "tool_call" && ev.ToolName == "AskUserQuestion" {
-			if dedupSyntheticAskUserQuestion(ctx, tx, cardID, ev, askedSince) {
+			if dedupSyntheticAskUserQuestion(ctx, tx, cardID, ev) {
 				continue
 			}
 		}
@@ -597,8 +595,19 @@ func (s *Store) appendSyntheticMessagesTx(ctx context.Context, cardID string, ev
 		// Idempotency guard: skip if an unresolved synthetic placeholder row with
 		// the same input already exists. Prevents duplicate widgets when the
 		// PreToolUse hook fires twice for the same tool call.
+		// A row with a real call ID is one question invocation: only a repeat
+		// of that ID is a duplicate. A synthetic ID identifies nothing, so any
+		// pending question absorbs it.
 		if ev.Role == "tool_call" && ev.ToolName == "AskUserQuestion" {
-			if syntheticAUQAlreadyPending(ctx, tx, cardID, ev) {
+			if !strings.HasPrefix(ev.ToolCallID, "orcha-synth-") {
+				exists, err := askUserQuestionExists(ctx, tx, cardID, ev.ToolCallID)
+				if err != nil {
+					return err
+				}
+				if exists {
+					continue
+				}
+			} else if syntheticAUQAlreadyPending(ctx, tx, cardID, ev) {
 				continue
 			}
 		}
@@ -892,12 +901,11 @@ func (s *Store) FindPendingExitPlanModeID(ctx context.Context, cardID string) (s
 
 // PendingAskUserQuestionSince is FindPendingAskUserQuestionID limited to the
 // worker that started at since: it ignores a question recorded before then, which
-// an earlier session left behind. rowID identifies the question even after its
-// tool_call_id is rewritten from a synthetic to a real one.
-func (s *Store) PendingAskUserQuestionSince(ctx context.Context, cardID string, since time.Time) (rowID int64, callID string, found bool, err error) {
+// an earlier session left behind.
+func (s *Store) PendingAskUserQuestionSince(ctx context.Context, cardID string, since time.Time) (callID string, found bool, err error) {
 	var ts time.Time
 	err = s.db.QueryRowContext(ctx,
-		`SELECT id, tool_call_id, ts FROM messages
+		`SELECT tool_call_id, ts FROM messages
 		 WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
 		   AND tool_call_id IS NOT NULL AND tool_call_id != ''
 		   AND NOT EXISTS (
@@ -905,29 +913,30 @@ func (s *Store) PendingAskUserQuestionSince(ctx context.Context, cardID string, 
 		       WHERE r.card_id = messages.card_id
 		         AND r.role = 'tool_result' AND r.tool_call_id = messages.tool_call_id
 		   )
-		 ORDER BY seq DESC LIMIT 1`, cardID).Scan(&rowID, &callID, &ts)
+		 ORDER BY seq DESC LIMIT 1`, cardID).Scan(&callID, &ts)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && ts.Before(since)) {
-		return 0, "", false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return 0, "", false, fmt.Errorf("conversation: PendingAskUserQuestionSince: %w", err)
+		return "", false, fmt.Errorf("conversation: PendingAskUserQuestionSince: %w", err)
 	}
-	return rowID, callID, true, nil
+	return callID, true, nil
 }
 
-// ToolCallByRow returns the current tool_call_id of the tool_call row rowID and
-// whether a tool_result has been recorded for it.
-func (s *Store) ToolCallByRow(ctx context.Context, rowID int64) (callID string, resolved bool, err error) {
-	err = s.db.QueryRowContext(ctx,
-		`SELECT m.tool_call_id, EXISTS (
-		     SELECT 1 FROM messages r
-		     WHERE r.card_id = m.card_id AND r.role = 'tool_result' AND r.tool_call_id = m.tool_call_id
-		 )
-		 FROM messages m WHERE m.id = ?`, rowID).Scan(&callID, &resolved)
-	if err != nil {
-		return "", false, fmt.Errorf("conversation: ToolCallByRow: %w", err)
+// askUserQuestionExists reports whether cardID already has the AskUserQuestion
+// call callID.
+func askUserQuestionExists(ctx context.Context, tx *sql.Tx, cardID, callID string) (bool, error) {
+	if callID == "" {
+		return false, nil
 	}
-	return callID, resolved, nil
+	var n int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM messages
+		 WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion' AND tool_call_id = ?`,
+		cardID, callID).Scan(&n); err != nil {
+		return false, fmt.Errorf("conversation: AskUserQuestion dedup: %w", err)
+	}
+	return n > 0, nil
 }
 
 // HasToolResult reports whether a tool_result row exists for toolCallID in cardID.

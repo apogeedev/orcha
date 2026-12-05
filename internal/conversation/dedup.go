@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"strings"
-	"time"
 )
 
 // dedupSyntheticAskUserQuestion checks whether an unresolved synthetic
@@ -22,15 +21,18 @@ import (
 // logical row stays resolved across the id rewrite instead of leaving behind
 // a duplicate, unresolved real-id row that would make the question popup
 // reappear.
-//
-// Rows recorded before since belong to an earlier worker: they are neither
-// rewritten nor deleted.
-func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent, since time.Time) bool {
-	synths, err := syntheticAUQRowsSince(ctx, tx, cardID, since)
-	if err != nil || len(synths) == 0 {
+func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent) bool {
+	var synthRowID int64
+	var synthCallID string
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, tool_call_id
+		FROM messages
+		WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
+		      AND tool_call_id LIKE 'orcha-synth-%'
+		ORDER BY seq DESC LIMIT 1`, cardID).Scan(&synthRowID, &synthCallID)
+	if err != nil {
 		return false
 	}
-	synthRowID, synthCallID := synths[0].rowID, synths[0].callID
 
 	// If the synthetic row is already resolved (matched tool_result), re-point
 	// that tool_result to the real id along with the tool_call rewrite below,
@@ -51,48 +53,16 @@ func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID strin
 		ev.ToolCallID, ev.PayloadJSON, synthRowID)
 
 	// Delete all other unresolved synthetic AUQ rows (zombie cleanup).
-	for _, zombie := range synths[1:] {
-		_, _ = tx.ExecContext(ctx, `
-			DELETE FROM messages
-			WHERE id = ? AND NOT EXISTS (
-			    SELECT 1 FROM messages r
-			    WHERE r.card_id = messages.card_id AND r.role = 'tool_result'
-			          AND r.tool_call_id = messages.tool_call_id
-			)`, zombie.rowID)
-	}
-	return true
-}
-
-type syntheticRow struct {
-	rowID  int64
-	callID string
-}
-
-// syntheticAUQRowsSince returns cardID's synthetic AskUserQuestion rows recorded
-// at or after since, newest first.
-func syntheticAUQRowsSince(ctx context.Context, tx *sql.Tx, cardID string, since time.Time) ([]syntheticRow, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, tool_call_id, ts
-		FROM messages
+	_, _ = tx.ExecContext(ctx, `
+		DELETE FROM messages
 		WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
-		      AND tool_call_id LIKE 'orcha-synth-%'
-		ORDER BY seq DESC`, cardID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []syntheticRow
-	for rows.Next() {
-		var row syntheticRow
-		var ts time.Time
-		if err := rows.Scan(&row.rowID, &row.callID, &ts); err != nil {
-			return nil, err
-		}
-		if !ts.Before(since) {
-			out = append(out, row)
-		}
-	}
-	return out, rows.Err()
+		      AND tool_call_id LIKE 'orcha-synth-%' AND id != ?
+		      AND NOT EXISTS (
+		          SELECT 1 FROM messages r
+		          WHERE r.card_id = messages.card_id AND r.role = 'tool_result'
+		                AND r.tool_call_id = messages.tool_call_id
+		      )`, cardID, synthRowID)
+	return true
 }
 
 // syntheticAUQAlreadyPending reports true when any unresolved AskUserQuestion
@@ -102,22 +72,20 @@ func syntheticAUQRowsSince(ctx context.Context, tx *sql.Tx, cardID string, since
 // updates its payload to the latest content. When it is real (toolu_*), skips
 // the payload update — the authoritative JSONL payload must not be overwritten.
 // Returns true in either case to prevent inserting a duplicate synth row.
-// A row older than ev.PendingSince belongs to an earlier session and does not
-// count. Mirrors syntheticExitPlanModeAlreadyPending.
+// Mirrors syntheticExitPlanModeAlreadyPending.
 func syntheticAUQAlreadyPending(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent) bool {
 	var rowID int64
 	var rowCallID string
-	var rowTs time.Time
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.id, m.tool_call_id, m.ts FROM messages m
+		SELECT m.id, m.tool_call_id FROM messages m
 		WHERE m.card_id = ? AND m.role = 'tool_call' AND m.tool_name = 'AskUserQuestion'
 		      AND NOT EXISTS (
 		          SELECT 1 FROM messages r
 		          WHERE r.card_id = m.card_id AND r.role = 'tool_result'
 		                AND r.tool_call_id = m.tool_call_id
 		      )
-		ORDER BY m.seq DESC LIMIT 1`, cardID).Scan(&rowID, &rowCallID, &rowTs)
-	if err != nil || rowTs.Before(ev.PendingSince) {
+		ORDER BY m.seq DESC LIMIT 1`, cardID).Scan(&rowID, &rowCallID)
+	if err != nil {
 		return false
 	}
 	// Only update payload when the existing row is itself synthetic; the real

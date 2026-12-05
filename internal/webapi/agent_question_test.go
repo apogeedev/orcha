@@ -48,7 +48,6 @@ func TestAgentAnswerQuestion(t *testing.T) {
 		{"happy path", "orcha:1", "toolu_new", agentAUQPane, http.StatusNoContent},
 		{"stale request id", "orcha:1", "toolu_old", agentAUQPane, http.StatusConflict},
 		{"no form on screen", "orcha:1", "toolu_new", "idle", http.StatusConflict},
-		{"synthetic request id", "orcha:1", "orcha-synth-1", agentAUQPane, http.StatusNoContent},
 		{"unknown window", "orcha:9", "toolu_new", agentAUQPane, http.StatusNotFound},
 	}
 	for _, tc := range tests {
@@ -69,10 +68,7 @@ func TestAgentAnswerQuestion(t *testing.T) {
 			if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
 				t.Fatal(err)
 			}
-			pending := "toolu_new"
-			if strings.HasPrefix(tc.requestID, "orcha-synth-") {
-				pending = tc.requestID
-			}
+			const pending = "toolu_new"
 			add("tool_call", pending, `{}`)
 
 			tm := &fakeTmuxClient{
@@ -144,7 +140,7 @@ func TestCardPreToolUseHookQuestion(t *testing.T) {
 	}
 	hook := directorPreToolUseHookHandler(nil, cs, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
 	post := func(tool string) {
-		body := `{"transcript_path":"/transcript.jsonl","tool_name":"` + tool + `","tool_input":{"questions":[]}}`
+		body := `{"transcript_path":"/transcript.jsonl","tool_name":"` + tool + `","tool_use_id":"toolu_1","tool_input":{"questions":[]}}`
 		rr := httptest.NewRecorder()
 		hook.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/director/hook/pretooluse", strings.NewReader(body)))
 		if rr.Code != http.StatusOK {
@@ -163,13 +159,13 @@ func TestCardPreToolUseHookQuestion(t *testing.T) {
 		t.Fatalf("messages = %d, want the old question plus one new one", len(msgs))
 	}
 	pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
-	if err != nil || !found || pending == "orcha-synth-old" {
-		t.Errorf("pending = %q, %v, %v; want the new synthetic id", pending, found, err)
+	if err != nil || !found || pending != "toolu_1" {
+		t.Errorf("pending = %q, %v, %v; want toolu_1", pending, found, err)
 	}
 }
 
 // A replacement worker must not inherit the question an earlier one left open,
-// and reconciling its own question must not touch that one.
+// and ingesting its own question must not touch that one.
 func TestAgentAnswerQuestionAfterRestart(t *testing.T) {
 	t.Parallel()
 	for _, oldID := range []string{"toolu_old", "orcha-synth-old"} {
@@ -223,15 +219,8 @@ func TestAgentAnswerQuestionAfterRestart(t *testing.T) {
 				t.Fatalf("old id: status = %d, driven = %v; want 409 and no keys", code, driver.windows)
 			}
 
-			capture, err := cs.GetCapture(ctx, "@7")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := appendCardQuestion(ctx, cs, capture, json.RawMessage(input)); err != nil {
-				t.Fatal(err)
-			}
-			newID, _, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
-			if err != nil {
+			const newID = "toolu_new"
+			if err := appendCardQuestion(ctx, cs, "orcha-c1", newID, json.RawMessage(input)); err != nil {
 				t.Fatal(err)
 			}
 			if code := post(oldID); code != http.StatusConflict || len(driver.windows) != 0 {
@@ -241,10 +230,87 @@ func TestAgentAnswerQuestionAfterRestart(t *testing.T) {
 				t.Fatalf("new id: status = %d, want 204", code)
 			}
 
-			// The abandoned row survives reconciliation, still unanswered.
+			// The abandoned row survives ingest, still unanswered.
 			pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
 			if err != nil || !found || pending != oldID {
 				t.Errorf("pending = %q, %v, %v; want %q kept", pending, found, err, oldID)
+			}
+		})
+	}
+}
+
+// A worker can ask its next question before the transcript of the previous one
+// is ingested. Each invocation must keep its own pending row.
+func TestAgentAnswerQuestionConsecutive(t *testing.T) {
+	t.Parallel()
+	for name, second := range map[string]string{"different text": "Second?", "identical text": "First?"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			cs := openTestConvStore(t)
+			if _, err := cs.GetOrCreateConversation(ctx, "orcha-c1", "card", ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
+				t.Fatal(err)
+			}
+			hook := directorPreToolUseHookHandler(nil, cs, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+			ask := func(id, question string) {
+				body := `{"transcript_path":"/transcript.jsonl","tool_name":"AskUserQuestion","tool_use_id":"` + id +
+					`","tool_input":{"questions":[{"question":"` + question + `"}]}}`
+				rr := httptest.NewRecorder()
+				hook.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/director/hook/pretooluse", strings.NewReader(body)))
+				if rr.Code != http.StatusOK {
+					t.Errorf("hook %s: status = %d", id, rr.Code)
+				}
+			}
+			ingest := func(id string, offset int64) {
+				if err := cs.AppendMessages(ctx, "orcha-c1", "@7", "", []conversation.MessageEvent{
+					{Role: "tool_call", ToolName: "AskUserQuestion", ToolCallID: id, PayloadJSON: `{}`, Ts: time.Now().UTC()},
+					{Role: "tool_result", ToolCallID: id, PayloadJSON: `{}`, Ts: time.Now().UTC()},
+				}, offset); err != nil {
+					t.Errorf("ingest %s: %v", id, err)
+				}
+			}
+
+			tm := &fakeTmuxClient{
+				windows:  []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}},
+				captured: map[string]string{"@7": agentAUQPane},
+			}
+			driver := &fakeQuestionDriver{}
+			mux := http.NewServeMux()
+			mux.Handle("POST /api/agents/{window}/answer-question",
+				AgentAnswerQuestionHandler(tm, driver, cs, "orcha", &AgentWindowLocks{}, nil))
+			post := func(id string) int {
+				body := `{"request_id":"` + id + `","questions":[{"options":["A","B"]}],"answers":[{"selectedOptions":["A"]}]}`
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-question", strings.NewReader(body)))
+				return rr.Code
+			}
+
+			ask("toolu_a", "First?")
+			// Claude accepts A's answer and asks B before A reaches the store.
+			driver.onDrive = func() {
+				ask("toolu_b", second)
+				ask("toolu_b", second) // duplicate delivery
+				ingest("toolu_a", 1)
+			}
+			if code := post("toolu_a"); code != http.StatusNoContent {
+				t.Fatalf("A: status = %d, want 204", code)
+			}
+			if pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1"); err != nil || !found || pending != "toolu_b" {
+				t.Fatalf("pending = %q, %v, %v; want toolu_b", pending, found, err)
+			}
+			driver.onDrive = func() { ingest("toolu_b", 2) }
+			if code := post("toolu_b"); code != http.StatusNoContent {
+				t.Fatalf("B: status = %d, want 204", code)
+			}
+			if len(driver.windows) != 2 {
+				t.Errorf("driven windows = %v, want two", driver.windows)
+			}
+			msgs, _, err := cs.ListMessages(ctx, "orcha-c1", 0, 100)
+			if err != nil || len(msgs) != 4 {
+				t.Errorf("messages = %d, %v; want one call and one result per question", len(msgs), err)
 			}
 		})
 	}

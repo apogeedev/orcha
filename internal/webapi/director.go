@@ -1815,6 +1815,7 @@ type preToolUseHookBody struct {
 	CWD            string          `json:"cwd"`
 	ToolName       string          `json:"tool_name"`
 	ToolInput      json.RawMessage `json:"tool_input"`
+	ToolUseID      string          `json:"tool_use_id"`
 }
 
 // directorPreToolUseHookHandler handles POST /api/director/hook/pretooluse.
@@ -1880,7 +1881,7 @@ func directorPreToolUseHookHandler(store *directorsess.Store, convStore *convers
 		if !strings.HasPrefix(capture.CardID, "director:") {
 			// Card workers only get the question widget; plans are Director-only.
 			if body.ToolName == "AskUserQuestion" {
-				if err := appendCardQuestion(r.Context(), convStore, capture, body.ToolInput); err != nil {
+				if err := appendCardQuestion(r.Context(), convStore, capture.CardID, body.ToolUseID, body.ToolInput); err != nil {
 					logger.Warn("api.director.hook.pretooluse.append_error",
 						"conv_key", capture.CardID, "tool_name", body.ToolName, "err", err)
 					writeJSONError(w, http.StatusInternalServerError, err)
@@ -1986,23 +1987,24 @@ func directorPreToolUseHookHandler(store *directorsess.Store, convStore *convers
 	})
 }
 
-// appendCardQuestion synthesizes the pending AskUserQuestion row for a card
-// worker. A card's conversation spans sessions, so a question left unanswered
-// before this capture started must not absorb the new one.
-func appendCardQuestion(ctx context.Context, convStore *conversation.Store, capture conversation.Capture, input json.RawMessage) error {
-	synthID := "orcha-synth-" + randHex(8)
-	payload, err := buildSyntheticToolCallPayload(synthID, "AskUserQuestion", input)
+// appendCardQuestion records a card worker's pending AskUserQuestion under the
+// hook's tool_use_id, the ID the transcript will use. Each invocation keeps its
+// own row, even before an earlier one's result has been ingested.
+func appendCardQuestion(ctx context.Context, convStore *conversation.Store, cardID, toolUseID string, input json.RawMessage) error {
+	if toolUseID == "" {
+		return errors.New("hook payload has no tool_use_id")
+	}
+	payload, err := buildSyntheticToolCallPayload(toolUseID, "AskUserQuestion", input)
 	if err != nil {
 		return err
 	}
-	return convStore.AppendSyntheticMessages(ctx, capture.CardID, []conversation.MessageEvent{{
+	return convStore.AppendSyntheticMessages(ctx, cardID, []conversation.MessageEvent{{
 		Role:         "tool_call",
 		ToolName:     "AskUserQuestion",
-		ToolCallID:   synthID,
+		ToolCallID:   toolUseID,
 		PayloadJSON:  payload,
 		RenderedText: "AskUserQuestion",
 		Ts:           time.Now().UTC(),
-		PendingSince: capture.StartedAt,
 	}})
 }
 

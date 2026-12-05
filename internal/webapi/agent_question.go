@@ -85,11 +85,10 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
 		}
-		var rowID int64
 		var pendingID string
 		var found bool
 		if !startedAt.IsZero() {
-			rowID, pendingID, found, err = convStore.PendingAskUserQuestionSince(r.Context(), cardID, startedAt)
+			pendingID, found, err = convStore.PendingAskUserQuestionSince(r.Context(), cardID, startedAt)
 			if err != nil {
 				logger.Warn("api.agents.answer_question.find_pending_error", "card", cardID, "err", err)
 				writeJSONError(w, http.StatusInternalServerError, err)
@@ -116,7 +115,7 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			return
 		}
 
-		resolvedID, ok, err := pollForRowToolResult(r.Context(), convStore, rowID, answerResultTimeout)
+		ok, err := pollForToolResult(r.Context(), convStore, cardID, body.RequestID, answerResultTimeout)
 		if err != nil {
 			logger.Warn("api.agents.answer_question.result_poll_error", "card", cardID, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -127,7 +126,7 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			writeJSONError(w, http.StatusGatewayTimeout, errors.New("answer sent but Claude did not record it; retry"))
 			return
 		}
-		rejected, mismatches := checkAUQResult(r.Context(), convStore, cardID, resolvedID, body.Questions, body.Answers,
+		rejected, mismatches := checkAUQResult(r.Context(), convStore, cardID, body.RequestID, body.Questions, body.Answers,
 			logger.With("card", cardID, "request_id", body.RequestID), "api.agents.answer_question")
 		if rejected {
 			writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by Claude; check the session for clarification"))
@@ -201,24 +200,4 @@ func workerStartedAt(ctx context.Context, convStore *conversation.Store, windowI
 		return time.Time{}, err
 	}
 	return capture.StartedAt, nil
-}
-
-// pollForRowToolResult waits until the question in row rowID has a tool_result,
-// following the row's synthetic-to-real ID rewrite, and returns its final ID.
-func pollForRowToolResult(ctx context.Context, convStore *conversation.Store, rowID int64, timeout time.Duration) (string, bool, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		callID, resolved, err := convStore.ToolCallByRow(ctx, rowID)
-		if err != nil || resolved {
-			return callID, resolved, err
-		}
-		if time.Now().After(deadline) {
-			return callID, false, nil
-		}
-		select {
-		case <-ctx.Done():
-			return callID, false, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
 }

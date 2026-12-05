@@ -62,10 +62,6 @@ type MessageEvent struct {
 	// replayed source rows cannot create duplicate messages. Empty means "no
 	// stable identity" and disables the dedup.
 	SourceID string
-	// PendingSince, on a synthetic AskUserQuestion row, ignores unanswered
-	// questions recorded before this time when looking for a duplicate. It is
-	// not stored.
-	PendingSince time.Time
 }
 
 // Message is one row from the messages table.
