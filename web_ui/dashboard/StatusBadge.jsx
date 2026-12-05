@@ -85,6 +85,23 @@ function EffortChip({ effort }) {
   );
 }
 
+// FallbackPill marks a worker launched on a fallback agent.
+function FallbackPill({ fallback, requestedAgent }) {
+  if (!fallback) return null;
+  const s = STATUS_STYLES.queued;
+  return (
+    <span
+      data-testid="fallback-pill"
+      title={`fallback for ${requestedAgent || 'default agent'}`}
+      style={{
+        display: 'inline-flex', alignItems: 'center',
+        padding: '2px 7px', borderRadius: 9999,
+        fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
+        background: s.bg, color: s.color, border: `1px solid ${s.border}`,
+      }}>fallback</span>
+  );
+}
+
 function HumanChip({ human }) {
   if (!human) return null;
   const s = HUMAN_STYLE;
@@ -118,4 +135,4 @@ function IssueId({ id, active }) {
   );
 }
 
-Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, HumanChip, RoleTag, IssueId, STATUS_STYLES });
+Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, FallbackPill, HumanChip, RoleTag, IssueId, STATUS_STYLES });

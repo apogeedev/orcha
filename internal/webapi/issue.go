@@ -34,7 +34,12 @@ type IssueDetail struct {
 	// "claude-director"). Runtime is the family-collapsed form (e.g.
 	// "claude") kept for RuntimeChip rendering; the agent dropdown needs the
 	// exact agent name to preselect and to round-trip a PATCH.
-	RuntimeAgent     string            `json:"runtimeAgent,omitempty"`
+	RuntimeAgent string `json:"runtimeAgent,omitempty"`
+	// EffectiveAgent is the agent the worker runs on: the fallback-agent:
+	// value, set only on a fallback. Runtime is its family.
+	EffectiveAgent   string            `json:"effectiveAgent,omitempty"`
+	Fallback         bool              `json:"fallback"`
+	RequestedAgent   string            `json:"requestedAgent,omitempty"`
 	Title            string            `json:"title"`
 	Status           string            `json:"status"`
 	Description      string            `json:"description"`
@@ -107,6 +112,9 @@ func IssueDetailHandler(shower IssueShower, logger *slog.Logger) http.Handler {
 // refreshed-card response so both bodies stay identical in shape.
 func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logger *slog.Logger) IssueDetail {
 	detail := IssueDetail{
+		Fallback:       isFallback(rec.Labels),
+		RequestedAgent: fallbackRequestedAgent(rec.Labels),
+
 		ID:           rec.ID,
 		Title:        rec.Title,
 		Status:       rec.Status,
@@ -114,11 +122,14 @@ func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logge
 		Deps:         make([]IssueDep, 0, len(rec.Dependencies)),
 		Owner:        rec.Owner,
 		Role:         resolveRole(rec.Labels),
-		RuntimeAgent: labelValue(rec.Labels, "runtime:"),
+		RuntimeAgent: requestedAgent(rec.Labels),
 		Runtime:      resolveRuntime(rec.Labels),
 		Model:        resolveModel(rec.Labels),
 		Effort:       resolveEffort(rec.Labels),
 		Human:        isHumanLabeled(rec.Labels),
+	}
+	if detail.Fallback {
+		detail.EffectiveAgent = effectiveAgent(rec.Labels)
 	}
 	if detail.Human {
 		if nl, ok := shower.(issueNoteLister); ok {

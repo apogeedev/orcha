@@ -62,9 +62,14 @@ type Issue struct {
 	Runtime string `json:"runtime"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
-	Round   int    `json:"round,omitempty"`
-	Window  string `json:"window,omitempty"`
-	Human   bool   `json:"human,omitempty"`
+	// Fallback reports that the card was launched on a fallback agent;
+	// Runtime/Model/Effort then describe that agent, and RequestedAgent is
+	// the runtime: label value. RequestedAgent is set only on a fallback.
+	Fallback       bool   `json:"fallback"`
+	RequestedAgent string `json:"requestedAgent,omitempty"`
+	Round          int    `json:"round,omitempty"`
+	Window         string `json:"window,omitempty"`
+	Human          bool   `json:"human,omitempty"`
 }
 
 // Stats is the headline counts row.
@@ -272,6 +277,9 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 			Model:   resolveModel(r.Labels),
 			Effort:  resolveEffort(r.Labels),
 			Human:   isHumanLabeled(r.Labels),
+
+			Fallback:       isFallback(r.Labels),
+			RequestedAgent: fallbackRequestedAgent(r.Labels),
 		}
 		switch mode {
 		case roundAlways:
@@ -323,15 +331,44 @@ func labelValue(labels []string, prefix string) string {
 	return ""
 }
 
+// requestedAgent returns the agent named by the card's runtime: label.
+func requestedAgent(labels []string) string {
+	return labelValue(labels, "runtime:")
+}
+
+// isFallback reports whether the card carries a fallback-agent: label. The
+// label is the single source of truth: usage is never recomputed here.
+func isFallback(labels []string) bool {
+	return labelValue(labels, dispatch.FallbackAgentLabelPrefix) != ""
+}
+
+// fallbackRequestedAgent is the requestedAgent payload value: empty unless the
+// card is on a fallback, so other cards' payloads are unchanged.
+func fallbackRequestedAgent(labels []string) string {
+	if !isFallback(labels) {
+		return ""
+	}
+	return requestedAgent(labels)
+}
+
+// effectiveAgent returns the agent the card's worker runs on: the one named
+// by fallback-agent: when present, otherwise the runtime: agent.
+func effectiveAgent(labels []string) string {
+	if v := labelValue(labels, dispatch.FallbackAgentLabelPrefix); v != "" {
+		return v
+	}
+	return requestedAgent(labels)
+}
+
 // resolveRuntime returns the runtime family to display for a card, read
-// exclusively from its runtime:<v> label. The label value may be a bare
+// from its effective agent (fallback-agent:, else runtime:). The label value may be a bare
 // family (claude) or an agent name built on top of one (claude-director), so
 // a value equal to or prefixed by a known family resolves to that family.
 // Per docs/WORKFLOW.md §11 ("Nothing is ever parsed from titles or
 // descriptions"), there is no title-tag fallback: a card with no runtime
 // label, or an unrecognized value, displays no runtime.
 func resolveRuntime(labels []string) string {
-	v := labelValue(labels, "runtime:")
+	v := effectiveAgent(labels)
 	for _, family := range runtimeFamilies {
 		if v == family || strings.HasPrefix(v, family) {
 			return family

@@ -82,16 +82,19 @@ type AgentAssignment struct {
 
 // Agent is the per-window payload returned by GET /api/agents.
 type Agent struct {
-	ID            string                    `json:"id"`
-	IssueID       string                    `json:"issueId"`
-	CardID        string                    `json:"card_id"`
-	Role          string                    `json:"role"`
-	Runtime       string                    `json:"runtime"`
-	Model         string                    `json:"model,omitempty"`
-	Effort        string                    `json:"effort,omitempty"`
-	Status        string                    `json:"status"`
-	Window        string                    `json:"window"`
-	PendingPrompt *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
+	ID      string `json:"id"`
+	IssueID string `json:"issueId"`
+	CardID  string `json:"card_id"`
+	Role    string `json:"role"`
+	Runtime string `json:"runtime"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// Fallback and RequestedAgent mirror the same fields on Issue.
+	Fallback       bool                      `json:"fallback"`
+	RequestedAgent string                    `json:"requestedAgent,omitempty"`
+	Status         string                    `json:"status"`
+	Window         string                    `json:"window"`
+	PendingPrompt  *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 }
 
 // PaneOutput is the body returned by the agent and director output endpoints.
@@ -540,12 +543,16 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		runtimeName := ""
 		model := ""
 		effort := ""
+		fallback := false
+		requested := ""
 		status := "attention"
 		if record, ok := recordByIssue[issueID]; ok {
 			role = resolveRole(record.Labels)
 			runtimeName = resolveRuntime(record.Labels)
 			model = resolveModel(record.Labels)
 			effort = resolveEffort(record.Labels)
+			fallback = isFallback(record.Labels)
+			requested = fallbackRequestedAgent(record.Labels)
 			status = agentStatus(record, win.Path)
 		}
 		var pendingPrompt *tuipending.PendingPrompt
@@ -569,16 +576,18 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			}
 		}
 		agents = append(agents, Agent{
-			ID:            firstNonEmpty(issueID, displayWindow),
-			IssueID:       issueID,
-			CardID:        issueID,
-			Role:          role,
-			Runtime:       runtimeName,
-			Model:         model,
-			Effort:        effort,
-			Status:        status,
-			Window:        displayWindow,
-			PendingPrompt: pendingPrompt,
+			Fallback:       fallback,
+			RequestedAgent: requested,
+			ID:             firstNonEmpty(issueID, displayWindow),
+			IssueID:        issueID,
+			CardID:         issueID,
+			Role:           role,
+			Runtime:        runtimeName,
+			Model:          model,
+			Effort:         effort,
+			Status:         status,
+			Window:         displayWindow,
+			PendingPrompt:  pendingPrompt,
 		})
 	}
 	slices.SortFunc(agents, func(a, b Agent) int {
