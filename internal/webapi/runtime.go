@@ -159,6 +159,9 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 		// read above, so one the daemon wrote since that read goes as well.
 		if len(stale) > 0 || !canonical {
 			in.AddLabels = append(in.AddLabels, dispatch.RuntimeOverrideLabel)
+			if l := unrecordedLaunchLabel(registry, card); l != "" {
+				in.AddLabels = append(in.AddLabels, l)
+			}
 			for _, a := range registry.All() {
 				if l := dispatch.FallbackAgentLabelPrefix + a.Name; !slices.Contains(card.Labels, l) {
 					in.RemoveLabels = append(in.RemoveLabels, l)
@@ -188,6 +191,41 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(buildIssueDetail(r.Context(), store, refreshed, logger))
 	})
+}
+
+// unrecordedLaunchLabel returns the launched-agent: label to add before an edit
+// replaces runtime: on a card launched without one (it was running at upgrade),
+// or "". Such a card may still own a live session or work awaiting review, and
+// its current labels are the only record of which agent that is. With an
+// override already pending, runtime: no longer says, so nothing is recorded.
+func unrecordedLaunchLabel(registry *agentcfg.Registry, card Record) string {
+	if card.Status == string(bdd.StatusOpen) && strings.TrimSpace(card.Worktree) == "" {
+		return ""
+	}
+	var runtime, fallback string
+	for _, l := range card.Labels {
+		key, value, _ := strings.Cut(strings.ToLower(strings.TrimSpace(l)), ":")
+		value = strings.TrimSpace(value)
+		switch key + ":" {
+		case dispatch.LaunchedAgentLabelPrefix, dispatch.RuntimeOverrideLabel + ":":
+			return ""
+		case "runtime:":
+			if runtime == "" {
+				runtime = value
+			}
+		case dispatch.FallbackAgentLabelPrefix:
+			if fallback == "" {
+				fallback = value
+			}
+		}
+	}
+	agent, ok := registry.Get(fallback)
+	if !ok {
+		if agent, ok = registry.Get(runtime); !ok {
+			agent = registry.Default()
+		}
+	}
+	return dispatch.LaunchedAgentLabelPrefix + agent.Name
 }
 
 // normalizeRuntimeLabels computes the removals needed to leave the card with

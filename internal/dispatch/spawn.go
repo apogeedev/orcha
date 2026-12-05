@@ -153,7 +153,7 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	// the runtime is locked, so an edit completed before now wins.
 	unlock := LockRuntime()
 	defer unlock()
-	if _, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+	if _, ok := d.decisionUnchanged(ctx, c); !ok {
 		if override {
 			d.dropFallbackLabel(ctx, &c)
 		}
@@ -271,7 +271,7 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 	}
 	unlock := LockRuntime()
 	defer unlock()
-	if fresh, ok := d.runtimeUnchanged(ctx, c.ID, expected); !ok {
+	if fresh, ok := d.decisionUnchanged(ctx, c); !ok {
 		if fresh != nil {
 			d.abandonClaim(ctx, fresh, fellBack)
 		}
@@ -418,6 +418,23 @@ func (d *Dispatcher) runtimeUnchanged(ctx context.Context, id, expected string) 
 	}
 	if runtimeOf(*fresh) != expected {
 		d.logger.Info("launch.runtime_changed", slog.String("card", id))
+		return fresh, false
+	}
+	return fresh, true
+}
+
+// decisionUnchanged is runtimeUnchanged for the final check before a spawn: it
+// also compares the fallback record and override marker with those of decided,
+// the card as the launch decision left it. A runtime edited away and back keeps
+// its name but changes these.
+func (d *Dispatcher) decisionUnchanged(ctx context.Context, decided bdd.Card) (*bdd.Card, bool) {
+	fresh, ok := d.runtimeUnchanged(ctx, decided.ID, runtimeOf(decided))
+	if !ok {
+		return fresh, false
+	}
+	if fallbackAgentOf(*fresh) != fallbackAgentOf(decided) ||
+		hasLabel(fresh.Labels, RuntimeOverrideLabel) != hasLabel(decided.Labels, RuntimeOverrideLabel) {
+		d.logger.Info("launch.runtime_changed", slog.String("card", decided.ID))
 		return fresh, false
 	}
 	return fresh, true

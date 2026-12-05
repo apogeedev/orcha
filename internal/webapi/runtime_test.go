@@ -389,3 +389,54 @@ func TestIssueRuntimeHandler_FallbackAgentLabel(t *testing.T) {
 		}
 	}
 }
+
+// A card launched before launched-agent: existed gets its identity recorded
+// before the first override replaces runtime:, and keeps it after later ones.
+func TestIssueRuntimeHandler_RecordsUnrecordedLaunch(t *testing.T) {
+	t.Parallel()
+	reg := newRuntimeTestRegistry(t)
+	for _, tc := range []struct {
+		name   string
+		status bdd.Status
+		labels []string
+		want   string
+	}{
+		{"running", bdd.StatusInProgress, []string{"runtime:claude"}, "claude"},
+		{"running on fallback", bdd.StatusInProgress, []string{"runtime:claude", "fallback-agent:opencode-worker"}, "opencode-worker"},
+		{"awaiting review", bdd.Status("awaiting_review"), []string{"runtime:claude"}, "claude"},
+		{"never launched", bdd.StatusOpen, []string{"runtime:claude"}, ""},
+	} {
+		store, lister := newRuntimeTestStore(t)
+		ctx := context.Background()
+		card := mustCreateWebAPITestCard(t, store, "impl card")
+		for _, l := range tc.labels {
+			if _, err := store.AddLabel(ctx, card.ID, l); err != nil {
+				t.Fatalf("AddLabel: %v", err)
+			}
+		}
+		if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{Status: &tc.status}); err != nil {
+			t.Fatalf("%s: set status: %v", tc.name, err)
+		}
+		for _, to := range []string{"codex-director", "opencode-worker"} {
+			req := httptest.NewRequest(http.MethodPatch, "/api/issue/"+card.ID, strings.NewReader(`{"runtime":"`+to+`"}`))
+			rr := httptest.NewRecorder()
+			newRuntimeTestMux(reg, lister).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d: %s", tc.name, rr.Code, rr.Body)
+			}
+		}
+		got, err := store.GetCard(ctx, card.ID)
+		if err != nil {
+			t.Fatalf("GetCard: %v", err)
+		}
+		var launched []string
+		for _, l := range got.Labels {
+			if v, ok := strings.CutPrefix(l, dispatch.LaunchedAgentLabelPrefix); ok {
+				launched = append(launched, v)
+			}
+		}
+		if strings.Join(launched, ",") != tc.want {
+			t.Errorf("%s: labels = %v, want launched-agent %q", tc.name, got.Labels, tc.want)
+		}
+	}
+}

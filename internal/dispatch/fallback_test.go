@@ -490,3 +490,64 @@ func TestFirstReviewAfterLiveOverrideUsesLaunchedAgent(t *testing.T) {
 		t.Fatalf("next reviewer = %s, want the replacement's %s", got, want)
 	}
 }
+
+// A runtime edited away and back keeps its name; the launch it interrupts must
+// still be redone, so the labels describe what actually runs.
+func TestRuntimeRoundTripDuringWorktreeSetup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		usage  int
+		resume bool
+	}{{95, false}, {95, true}, {10, false}, {10, true}} {
+		t.Run(fmt.Sprintf("usage=%d resume=%v", tc.usage, tc.resume), func(t *testing.T) {
+			usage := claudeAt(tc.usage)
+			h := fallbackHarness(t, fallbackRegistry(t, nil), usage)
+			trees := &hookWorktrees{WorktreeManager: h.d.worktrees}
+			h.d.worktrees = trees
+			impl := h.newImpl("Work")
+			if tc.resume {
+				h.pass()
+				h.resubmitForNextRound(impl.ID)
+				h.pass()
+			}
+			fired := false
+			trees.hook = func() {
+				fired = true
+				h.overrideRuntime(impl.ID, "claude", "claude-director")
+				h.overrideRuntime(impl.ID, "claude-director", "claude")
+			}
+			if tc.resume {
+				h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+			} else {
+				h.pass()
+			}
+			if !fired {
+				t.Fatal("worktree setup never ran")
+			}
+			if w := h.d.getWorker(impl.ID); w != nil {
+				t.Fatalf("stale decision launched %s", w.agent.Name)
+			}
+			h.pass()
+			want, wantFallback := "claude", ""
+			if tc.usage >= 90 {
+				want, wantFallback = "codex-test", "codex-test"
+			}
+			if got := h.workerAgent(impl.ID); got != want {
+				t.Fatalf("worker agent = %s, want %s", got, want)
+			}
+			c := h.card(impl.ID)
+			if got := fallbackAgentOf(*c); got != wantFallback || hasLabel(c.Labels, RuntimeOverrideLabel) {
+				t.Fatalf("labels = %v, want fallback %q and no override", c.Labels, wantFallback)
+			}
+
+			usage.set(agentcfg.FamilyClaude, 100-tc.usage)
+			h.resubmitForNextRound(impl.ID)
+			h.pass()
+			h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+			h.pass()
+			if got := h.workerAgent(impl.ID); got != want {
+				t.Fatalf("resume agent = %s, want sticky %s", got, want)
+			}
+		})
+	}
+}

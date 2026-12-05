@@ -13,6 +13,9 @@ import (
 // fallback agent instead of the one named by runtime:.
 const FallbackAgentLabelPrefix = "fallback-agent:"
 
+// LaunchedAgentLabelPrefix records the agent of the card's latest window.
+const LaunchedAgentLabelPrefix = "launched-agent:"
+
 // RuntimeOverrideLabel marks a card whose runtime: label a human changed and
 // that has not been launched since: its next launch re-evaluates fallback.
 const RuntimeOverrideLabel = "runtime-override"
@@ -26,7 +29,7 @@ const (
 	effortLabelPrefix            = "effort:"
 	reviewOfLabelPrefix          = "review-of:"
 	fallbackAgentLabelPrefix     = FallbackAgentLabelPrefix
-	launchedAgentLabelPrefix     = "launched-agent:"
+	launchedAgentLabelPrefix     = LaunchedAgentLabelPrefix
 	overrideMaxRoundsLabelPrefix = "override-max-rounds:"
 
 	verdictApprovedLabel      = "review-approved"

@@ -461,7 +461,10 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   resume, evaluates fallback once for the new runtime and clears the marker
   (an OpenCode session continuation leaves it for a later launch). A runtime
   edit that completes before the window is created, including during worktree
-  setup, voids that launch decision.
+  setup, voids that launch decision, even if it restored the earlier runtime
+  name. A card that has no `launched-agent:` record (launched before the label
+  existed) gets one from its previous labels when its runtime is changed, unless
+  it is open with no worktree.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
   and OpenCode continuation) do not re-evaluate usage (except after a runtime
   override): they use the `fallback-agent:` agent when present, otherwise the
