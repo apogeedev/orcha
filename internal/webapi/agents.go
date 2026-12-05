@@ -551,7 +551,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		if record, ok := recordByIssue[issueID]; ok {
 			role = resolveRole(record.Labels)
 			worker := workerAgentOf(record.Status, record.Labels)
-			runtimeName = agentRuntime(lister, worker.name)
+			runtimeName = liveWindowRuntime(lister, record.Labels, worker.name)
 			model = resolveModel(record.Labels)
 			effort = resolveEffort(record.Labels)
 			fallback = worker.fallback

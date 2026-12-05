@@ -386,6 +386,7 @@ func hasRuntimeOverride(labels []string) bool {
 // from the name's prefix.
 type agentFamilyLookup interface {
 	AgentFamily(name string) (string, bool)
+	DefaultAgentFamily() (string, bool)
 }
 
 // agentRuntime returns the runtime family to display for an agent name, from
@@ -397,6 +398,24 @@ func agentRuntime(lister any, name string) string {
 		}
 	}
 	return resolveRuntime([]string{"runtime:" + name})
+}
+
+// liveWindowRuntime returns the runtime family of a card's live window: that of
+// the launched-agent: record, else of the worker agent named by the card, else
+// of the default agent, as the dispatcher launches it. Without a registry the
+// family is read from the worker name's prefix.
+func liveWindowRuntime(lister any, labels []string, worker string) string {
+	if reg, ok := lister.(agentFamilyLookup); ok {
+		for _, name := range []string{labelValue(labels, dispatch.LaunchedAgentLabelPrefix), worker} {
+			if family, ok := reg.AgentFamily(name); ok {
+				return family
+			}
+		}
+		if family, ok := reg.DefaultAgentFamily(); ok {
+			return family
+		}
+	}
+	return agentRuntime(lister, worker)
 }
 
 // resolveRuntime returns the runtime family named by a card's runtime:<v>
@@ -512,6 +531,14 @@ func (s *StoreLister) AgentFamily(name string) (string, bool) {
 		return "", false
 	}
 	return familyToString(a.Family), true
+}
+
+// DefaultAgentFamily implements agentFamilyLookup.
+func (s *StoreLister) DefaultAgentFamily() (string, bool) {
+	if s.Registry == nil || s.Registry.Default() == nil {
+		return "", false
+	}
+	return familyToString(s.Registry.Default().Family), true
 }
 
 // Ready returns dispatchable cards. bdd's ReadyCards predicate already
