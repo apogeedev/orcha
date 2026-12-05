@@ -28,6 +28,7 @@ type Agent struct {
 	CodexPermMode    agentruntime.CodexPermissionMode    // valid only when Family==FamilyCodex
 	OpencodePermMode agentruntime.OpencodePermissionMode // valid only when Family==FamilyOpencode
 	ReviewerName     string
+	FallbackName     string // empty means the agent never falls back; no default
 	Envs             map[string]string
 }
 
@@ -129,6 +130,7 @@ func MergeWithDefaults(user []Agent) []Agent {
 				Model:            u.Model,
 				Effort:           u.Effort,
 				ReviewerName:     strings.ToLower(strings.TrimSpace(u.ReviewerName)),
+				FallbackName:     strings.ToLower(strings.TrimSpace(u.FallbackName)),
 				OpencodePermMode: u.OpencodePermMode,
 				Envs:             u.Envs,
 			}
@@ -151,6 +153,8 @@ func MergeWithDefaults(user []Agent) []Agent {
 		merged.Name = lower
 		merged.Family = fam
 		merged.Envs = base.Envs
+		// fallback is never inherited from the base agent.
+		merged.FallbackName = strings.ToLower(strings.TrimSpace(u.FallbackName))
 
 		if u.Model != "" {
 			merged.Model = u.Model
@@ -226,6 +230,10 @@ func NewRegistry(agents []Agent, defaultName string) (*Registry, error) {
 		}
 	}
 
+	if err := validateFallbacks(byName); err != nil {
+		return nil, err
+	}
+
 	// resolve default
 	defName := strings.ToLower(strings.TrimSpace(defaultName))
 	if defName == "" {
@@ -247,6 +255,42 @@ func NewRegistry(agents []Agent, defaultName string) (*Registry, error) {
 		defaultAgent: defAgent,
 		ordered:      ordered,
 	}, nil
+}
+
+// validateFallbacks checks that every fallback names a defined agent and that
+// no fallback chain loops. Agents are visited in name order so errors are stable.
+func validateFallbacks(byName map[string]*Agent) error {
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		a := byName[name]
+		if a.FallbackName == "" {
+			continue
+		}
+		if _, ok := byName[strings.ToLower(a.FallbackName)]; !ok {
+			return fmt.Errorf("agent %q references undefined fallback %q", a.Name, a.FallbackName)
+		}
+	}
+
+	// Each agent has at most one fallback, so a chain is a linked list and any
+	// revisit is a cycle.
+	for _, start := range names {
+		visited := make(map[string]int) // name -> position in path
+		var path []string
+		for name := start; name != ""; name = strings.ToLower(byName[name].FallbackName) {
+			if i, seen := visited[name]; seen {
+				cycle := append(path[i:], name)
+				return fmt.Errorf("fallback cycle: %s", strings.Join(cycle, " -> "))
+			}
+			visited[name] = len(path)
+			path = append(path, name)
+		}
+	}
+	return nil
 }
 
 // Get performs a case-insensitive lookup by name.

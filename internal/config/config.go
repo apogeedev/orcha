@@ -26,6 +26,7 @@ const (
 	DefaultLLMCtxSize        = 131072
 	DefaultLLMMinRAMGB       = 10
 	DefaultLLMServerBinary   = "llama-server"
+	DefaultFallbackThreshold = 90
 )
 
 // Config is the root daemon configuration loaded from .orcha/config.yaml.
@@ -39,6 +40,9 @@ type Config struct {
 	Agents       []agentcfg.Agent   // raw user-listed agents, before merge
 	DefaultAgent string             // raw default_agent value
 	Registry     *agentcfg.Registry // built after parsing
+	// FallbackThreshold is the usage percentage (0-100) at or above which an
+	// agent with a fallback is replaced by it for newly launched workers.
+	FallbackThreshold int
 }
 
 type Project struct {
@@ -105,7 +109,8 @@ func LoadFile(path string) (Config, error) {
 	}
 
 	cfg := Config{
-		Path: absPath,
+		Path:              absPath,
+		FallbackThreshold: DefaultFallbackThreshold,
 		LLM: LLM{
 			BaseURL:        DefaultLLMBaseURL,
 			Model:          DefaultLLMModel,
@@ -129,6 +134,9 @@ func LoadFile(path string) (Config, error) {
 
 	cfg.Agents = doc.agents
 	cfg.DefaultAgent = doc.defaultAgent
+	if doc.fallbackThreshold != nil {
+		cfg.FallbackThreshold = *doc.fallbackThreshold
+	}
 
 	for _, e := range doc.entries {
 		key := canonicalKey(e.key)
@@ -232,9 +240,12 @@ type docResult struct {
 	entries      []entry
 	agents       []agentcfg.Agent
 	defaultAgent string
+
+	fallbackThreshold *int // nil when unset
 }
 
-// parseDoc parses raw YAML, intercepts top-level special keys (agents, default_agent),
+// parseDoc parses raw YAML, intercepts top-level special keys (agents, default_agent,
+// fallback_threshold),
 // rejects the old runtimes: key, and returns flat entries for all remaining keys.
 func parseDoc(raw []byte) (docResult, error) {
 	var doc yaml.Node
@@ -269,6 +280,16 @@ func parseDoc(raw []byte) (docResult, error) {
 				return docResult{}, err
 			}
 			result.agents = agents
+		case "fallback-threshold":
+			// Handled here because validation needs the YAML node type.
+			if valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!null" {
+				continue
+			}
+			threshold, err := parseFallbackThreshold(valueNode)
+			if err != nil {
+				return docResult{}, err
+			}
+			result.fallbackThreshold = &threshold
 		case "default-agent":
 			if valueNode.Kind != yaml.ScalarNode {
 				return docResult{}, fmt.Errorf("config: default_agent must be a scalar")
@@ -284,6 +305,32 @@ func parseDoc(raw []byte) (docResult, error) {
 		return docResult{}, err
 	}
 	return result, nil
+}
+
+// parseFallbackThreshold accepts a bare integer (90) or a percent string
+// ("90%") in the range 0-100.
+func parseFallbackThreshold(node *yaml.Node) (int, error) {
+	invalid := fmt.Errorf("config: line %d: fallback_threshold must be an integer from 0 to 100, optionally as a percent string such as \"90%%\"", node.Line)
+	if node.Kind != yaml.ScalarNode {
+		return 0, invalid
+	}
+	value := node.Value
+	switch node.Tag {
+	case "!!int":
+	case "!!str":
+		trimmed, ok := strings.CutSuffix(strings.TrimSpace(value), "%")
+		if !ok {
+			return 0, invalid
+		}
+		value = trimmed
+	default:
+		return 0, invalid
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 0 || n > 100 {
+		return 0, invalid
+	}
+	return n, nil
 }
 
 func parseAgentsList(node *yaml.Node) ([]agentcfg.Agent, error) {
@@ -351,6 +398,11 @@ func parseAgentMapping(node *yaml.Node) (agentcfg.Agent, error) {
 				return agentcfg.Agent{}, fmt.Errorf("config: agents.reviewer must be a scalar")
 			}
 			a.ReviewerName = strings.TrimSpace(valueNode.Value)
+		case "fallback":
+			if valueNode.Kind != yaml.ScalarNode {
+				return agentcfg.Agent{}, fmt.Errorf("config: agents.fallback must be a scalar")
+			}
+			a.FallbackName = strings.TrimSpace(valueNode.Value)
 		case "envs":
 			envs, err := parseEnvMap(valueNode)
 			if err != nil {

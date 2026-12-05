@@ -8,12 +8,14 @@ orcha configuration lives at `.orcha/config.yaml` in your repository root. The `
 
 ```yaml
 default_agent: codex            # optional. default: "claude"
+fallback_threshold: 90          # optional. 0-100 or "90%". default: 90
 agents:
   - name: claude                # built-in default (overridable)
     model: sonnet
     effort: medium
     permission_mode: yolo         # auto | yolo
     reviewer: codex
+    fallback: codex-test        # optional. no default
     envs:
       ANTHROPIC_API_KEY: XXX
       DISABLE_AUTO_COMPACT: "1"
@@ -21,6 +23,8 @@ agents:
     model: gpt-6-luna
     effort: high
     permission_mode: yolo       # auto | yolo
+    reviewer: claude
+  - name: codex-test            # user-defined fallback target
     reviewer: claude
   - name: opencode              # opencode-family; no built-in default — must be declared
     model: llamacoder/qwen3-coder-next
@@ -31,6 +35,13 @@ agents:
     reviewer: claude-pro        # self-review allowed
 ```
 
+## Root Keys
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `default_agent` | string | `claude` | Name of the default agent. Must be a defined agent. |
+| `fallback_threshold` | int or percent string | `90` | Usage percentage at or above which an agent with a `fallback` is replaced by it. Accepts `0`-`100` as a bare integer (`90`) or percent string (`"90%"`); anything else is a config error. `0` means always fall back when a fallback exists. `fallback-threshold` is also accepted. See [Fallback agents](#fallback-agents). |
+
 ## Field Reference
 
 | Field | Type | Allowed Values | Default | Validation |
@@ -40,6 +51,7 @@ agents:
 | `effort` | string | Family-specific effort or variant value | `medium` (claude) / `high` (codex) / unset (opencode) | Passed to the CLI as the effort/thinking level or opencode variant. |
 | `permission_mode` | string | claude-family: `auto`, `yolo`; codex-family: `auto`, `yolo`; opencode-family: `yolo` | `yolo` (claude) / `yolo` (codex/opencode) | Must match the agent's family (see below). Cross-family value is a config error. |
 | `reviewer` | string | Any defined agent name (built-in or user-listed) | `codex` (claude) / `claude` (codex) | Must reference an existing agent name. Cycles and self-review are allowed. |
+| `fallback` | string | Any defined agent name (built-in or user-listed) | none (not inherited) | Must reference an existing agent name. Cycles, including self-reference, are rejected. See [Fallback agents](#fallback-agents). |
 | `envs` | map[string]string | Any key-value pairs | `{}` | String values only. Passed to the spawned tmux window. |
 
 ## Built-in Defaults
@@ -289,6 +301,47 @@ The `reviewer` field names the agent that will review this agent's completed wor
 
 - **Cycles are allowed**: agent A reviews agent B, agent B reviews agent A (the default).
 - **Self-review is allowed**: an agent can review its own work (e.g., `reviewer: claude-pro` on the `claude-pro` agent).
+
+## Fallback agents
+
+When the account behind an agent is close to its usage limit, newly launched
+workers can start on another agent instead. Set `fallback` on the agent and,
+optionally, `fallback_threshold` at the root.
+
+- **Alias semantics.** While an agent's usage is at or above the threshold, it
+  acts as an alias of its fallback for **newly launched workers only**. Running
+  sessions are untouched.
+- **Usage.** An agent's usage is the higher of its 5-hour and 7-day window
+  percentages. opencode agents are treated as 0%.
+- **Chains.** If the fallback is also at or above the threshold and has its own
+  `fallback`, the chain is followed. It stops at the first agent that is below
+  the threshold or has no `fallback`.
+- **Recovery.** Once an agent's usage drops below the threshold, new workers use
+  the regular agent again.
+- **No default.** No agent has a fallback unless you set one, built-ins
+  included, and `fallback` is not inherited. For an agent without `fallback`,
+  the threshold does nothing.
+- **Validation.** `fallback` must name a defined agent; built-ins count even if
+  not listed. Cycles (`claude -> claude`, `a -> b -> a`) are rejected at
+  startup. Falling back across families, or to an opencode agent, is allowed.
+- **Directors.** Director sessions never fall back.
+
+Example: `claude` falls back to `codex-test` at 90% usage.
+
+```yaml
+fallback_threshold: 90
+agents:
+  - name: claude
+    fallback: codex-test
+  - name: codex-test
+    model: gpt-6-luna
+    reviewer: claude
+```
+
+With `claude` at 40% (5h) and 92% (7d), its usage is 92%, so a new
+`runtime:claude` worker starts as `codex-test`. `codex-test` has no `fallback`,
+so the chain ends there even if it is also near its limit. When `claude` drops
+below 90%, new workers start as `claude` again.
 
 ## Worked Example
 

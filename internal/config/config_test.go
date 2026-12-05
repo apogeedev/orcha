@@ -685,6 +685,122 @@ func TestLoadFileAgentsUserDefinedInheritance(t *testing.T) {
 	}
 }
 
+func TestLoadFileFallbackThreshold(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		data    string
+		want    int
+		wantErr bool
+	}{
+		{name: "empty file", data: "", want: 90},
+		{name: "absent", data: "default_agent: claude\n", want: 90},
+		{name: "null", data: "fallback_threshold:\n", want: 90},
+		{name: "int", data: "fallback_threshold: 75\n", want: 75},
+		{name: "quoted percent", data: "fallback_threshold: \"75%\"\n", want: 75},
+		{name: "plain percent", data: "fallback_threshold: 75%\n", want: 75},
+		{name: "dash spelling", data: "fallback-threshold: 75\n", want: 75},
+		{name: "zero", data: "fallback_threshold: 0\n", want: 0},
+		{name: "hundred", data: "fallback_threshold: 100\n", want: 100},
+		{name: "too high", data: "fallback_threshold: 101\n", wantErr: true},
+		{name: "negative", data: "fallback_threshold: -1\n", wantErr: true},
+		{name: "word", data: "fallback_threshold: \"abc\"\n", wantErr: true},
+		{name: "float", data: "fallback_threshold: 95.5\n", wantErr: true},
+		{name: "percent too high", data: "fallback_threshold: \"150%\"\n", wantErr: true},
+		{name: "string without percent", data: "fallback_threshold: \"75\"\n", wantErr: true},
+		{name: "bool", data: "fallback_threshold: true\n", wantErr: true},
+		{name: "list", data: "fallback_threshold: [75]\n", wantErr: true},
+		{name: "mapping", data: "fallback_threshold: {}\n", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.data), 0o644); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			cfg, err := LoadFile(path)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "fallback_threshold") {
+					t.Fatalf("LoadFile() error = %v, want error mentioning fallback_threshold", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadFile() error = %v", err)
+			}
+			if cfg.FallbackThreshold != tc.want {
+				t.Fatalf("FallbackThreshold = %d, want %d", cfg.FallbackThreshold, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadFileAgentFallback(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		data string
+		want map[string]string // agent -> FallbackName
+	}{
+		{
+			name: "user-defined target, case-insensitive",
+			data: "agents:\n  - name: claude\n    fallback: Codex-Test\n  - name: codex-test\n",
+			want: map[string]string{"claude": "codex-test", "codex-test": ""},
+		},
+		{
+			name: "unlisted built-in target",
+			data: "agents:\n  - name: claude\n    fallback: codex\n",
+			want: map[string]string{"claude": "codex", "codex": ""},
+		},
+		{
+			name: "opencode source and target",
+			data: "agents:\n  - name: claude\n    fallback: opencode\n  - name: opencode\n    model: p/m\n    reviewer: claude\n    fallback: codex\n",
+			want: map[string]string{"claude": "opencode", "opencode": "codex"},
+		},
+		{
+			name: "not inherited by same-family agents",
+			data: "agents:\n  - name: claude\n    fallback: codex\n  - name: claude-pro\n",
+			want: map[string]string{"claude-pro": ""},
+		},
+		{
+			name: "built-ins have none",
+			data: "",
+			want: map[string]string{"claude": "", "codex": "", "claude-director": "", "codex-director": ""},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.data), 0o644); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			cfg, err := LoadFile(path)
+			if err != nil {
+				t.Fatalf("LoadFile() error = %v", err)
+			}
+			for name, want := range tc.want {
+				a, ok := cfg.Registry.Get(name)
+				if !ok {
+					t.Fatalf("agent %q not found", name)
+				}
+				if a.FallbackName != want {
+					t.Errorf("%s FallbackName = %q, want %q", name, a.FallbackName, want)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadFileAgentsErrors(t *testing.T) {
 	t.Parallel()
 
@@ -737,6 +853,41 @@ func TestLoadFileAgentsErrors(t *testing.T) {
 			name:    "permission_mode mismatch bogus on codex",
 			data:    "agents:\n  - name: codex\n    permission_mode: bogus\n",
 			wantErr: "not valid for codex-family",
+		},
+		{
+			name:    "unknown agent key",
+			data:    "agents:\n  - name: claude\n    fallbacks: codex\n",
+			wantErr: "unknown key",
+		},
+		{
+			name:    "unknown fallback",
+			data:    "agents:\n  - name: claude\n    fallback: nope\n",
+			wantErr: `agent "claude" references undefined fallback "nope"`,
+		},
+		{
+			name:    "non-scalar fallback",
+			data:    "agents:\n  - name: claude\n    fallback: [codex]\n",
+			wantErr: "agents.fallback must be a scalar",
+		},
+		{
+			name:    "self fallback",
+			data:    "agents:\n  - name: claude\n    fallback: claude\n",
+			wantErr: "fallback cycle: claude -> claude",
+		},
+		{
+			name:    "two-agent fallback cycle",
+			data:    "agents:\n  - name: claude\n    fallback: codex-test\n  - name: codex-test\n    fallback: claude\n",
+			wantErr: "fallback cycle: claude -> codex-test -> claude",
+		},
+		{
+			name:    "three-agent fallback cycle",
+			data:    "agents:\n  - name: claude\n    fallback: codex\n  - name: codex\n    fallback: codex-test\n  - name: codex-test\n    fallback: claude\n",
+			wantErr: "fallback cycle: claude -> codex -> codex-test -> claude",
+		},
+		{
+			name:    "fallback cycle behind a tail",
+			data:    "agents:\n  - name: claude\n    fallback: codex\n  - name: codex\n    fallback: codex-test\n  - name: codex-test\n    fallback: codex\n",
+			wantErr: "fallback cycle: codex -> codex-test -> codex",
 		},
 	}
 
