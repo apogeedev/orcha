@@ -66,6 +66,7 @@ func startWebServer(listener net.Listener, store *conversation.Store, trackerSto
 	// Card workers have no director session: this runtime only drives keystrokes.
 	agentDriver := directorsess.NewRuntime(nil, tmux.New(), registry, tmuxSession, projectDir, "", nil)
 	mux.Handle("POST /api/agents/{window}/answer-question", webapi.AgentAnswerQuestionHandler(tmux.New(), agentDriver, store, tmuxSession, agentLocks, logger))
+	mux.Handle("GET /api/agents/{window}/answer-question", webapi.AgentQuestionStateHandler(tmux.New(), store, tmuxSession, logger))
 	mux.Handle("/api/agent/", buildAgentOutputHandler(projectDir, store, logger))
 	mux.Handle("/api/conversations", webapi.ConversationsHandler(store, logger))
 	mux.Handle("GET /api/conversation/{cardID}/messages", webapi.MessagesHandler(store, buildAgentWorkingStatusFn(projectDir, mon), logger))

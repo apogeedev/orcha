@@ -15,6 +15,30 @@ function readShowReasoning() {
   } catch { return false }
 }
 
+// When the worker behind answerUrl started: questions asked before then belong
+// to an earlier session. null while unknown.
+function useWorkerStartedAt(answerUrl) {
+  const [state, setState] = React.useState({ url: null, startedAt: null })
+  React.useEffect(() => {
+    if (!answerUrl) return
+    let cancelled = false
+    let timer = null
+    async function tick() {
+      let startedAt = null
+      try {
+        const resp = await fetch(answerUrl, { cache: 'no-store' })
+        if (resp.ok) startedAt = (await resp.json()).started_at
+      } catch {}
+      if (cancelled) return
+      setState({ url: answerUrl, startedAt })
+      timer = window.setTimeout(tick, 3000)
+    }
+    tick()
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [answerUrl])
+  return state.url === answerUrl ? state.startedAt : null
+}
+
 // Archived panes must never render an input — locked by tests in agent-search e2e (card 4).
 function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly = true, archived = false }) {
   const dark = terminalDark
@@ -32,6 +56,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
   const showViewer = !!cardId
   // Archived panes have no live window, so their questions are read-only.
   const answerUrl = !archived && win ? `/api/agents/${encodeURIComponent(win)}/answer-question` : null
+  const workerStartedAt = useWorkerStartedAt(answerUrl)
 
   return (
     <div className={`ansi-pane ${dark ? 'dark' : 'light'}`} data-readonly={String(readOnly)} style={{
@@ -97,6 +122,7 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
           <InlineConversationViewer
             cardId={cardId}
             answerUrl={answerUrl}
+            workerStartedAt={workerStartedAt}
             showReasoning={showReasoning}
             dark={dark}
           />

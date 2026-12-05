@@ -997,7 +997,9 @@ function AskUserQuestionAnsweredView({ questions, resolvedAnswers }) {
 
 /* ── AskUserQuestionWidget ───────────────────────────────────────── */
 
-function AskUserQuestionWidget({ view, answerUrl, abandoned, answeredMap }) {
+// workerStartedAt is undefined where the conversation has a single session (the
+// Director), null while a card worker's start time is unknown.
+function AskUserQuestionWidget({ view, answerUrl, superseded, workerStartedAt, answeredMap }) {
   const toolUseBlock = claudeToolUseBlock(view.toolCall.payload)
   const toolUseId = toolUseBlock ? (toolUseBlock.tool_use_id || toolUseBlock.id || '') : ''
   const input = view.argInput || {}
@@ -1046,7 +1048,9 @@ function AskUserQuestionWidget({ view, answerUrl, abandoned, answeredMap }) {
     return <AskUserQuestionAnsweredView questions={questions} resolvedAnswers={externalAnswers} />
   }
 
-  const answerable = !abandoned && !!answerUrl
+  const abandoned = superseded || (!!workerStartedAt && Date.parse(view.toolCall.ts) < Date.parse(workerStartedAt))
+  const unconfirmed = workerStartedAt === null
+  const answerable = !abandoned && !unconfirmed && !!answerUrl
   const locked = submitting || !answerable
 
   function toggleOption(qIdx, label, multiSelect) {
@@ -1143,7 +1147,7 @@ function AskUserQuestionWidget({ view, answerUrl, abandoned, answeredMap }) {
         <div className="cv-askq">
           <div className="cv-askq__header">
             <span className="cv-askq__title">Question</span>
-            <span className="cv-askq__status">{abandoned ? 'Abandoned (earlier session)' : answerUrl ? 'Awaiting answer' : 'Agent not running'}</span>
+            <span className="cv-askq__status">{abandoned ? 'Abandoned (earlier session)' : !answerUrl ? 'Agent not running' : unconfirmed ? 'Checking agent…' : 'Awaiting answer'}</span>
           </div>
           <div className="cv-askq__body">
             {questions.map((q, qIdx) => {
@@ -1511,7 +1515,7 @@ function stampAvatars(items) {
   })
 }
 
-function RenderedItem({ item, answerUrl, latestQuestionKey, answeredMap }) {
+function RenderedItem({ item, answerUrl, latestQuestionKey, workerStartedAt, answeredMap }) {
   switch (item.kind) {
     case 'user': return <UserMessage row={item.row} />
     case 'assistant': return <AssistantMessage row={item.row} lead={item.lead} />
@@ -1521,7 +1525,7 @@ function RenderedItem({ item, answerUrl, latestQuestionKey, answeredMap }) {
     case 'file_checkpoint': return <FileCheckpointBlock row={item.row} />
     case 'runtime_error': return <RuntimeErrorBlock row={item.row} />
     case 'compaction': return <CompactionBlock row={item.row} />
-    case 'askuserquestion': return <AskUserQuestionWidget view={item.view} answerUrl={answerUrl} abandoned={item.key !== latestQuestionKey} answeredMap={answeredMap} />
+    case 'askuserquestion': return <AskUserQuestionWidget view={item.view} answerUrl={answerUrl} superseded={item.key !== latestQuestionKey} workerStartedAt={workerStartedAt} answeredMap={answeredMap} />
     case 'tool': return <ToolCall view={item.view} />
     case 'apply_patch': return <ApplyPatchBlock view={item.view} />
     case 'tool_cluster': return <ToolCluster views={item.views} />
@@ -1529,7 +1533,7 @@ function RenderedItem({ item, answerUrl, latestQuestionKey, answeredMap }) {
   }
 }
 
-function MessageList({ messages, showReasoning, answerUrl, answeredMap }) {
+function MessageList({ messages, showReasoning, answerUrl, workerStartedAt, answeredMap }) {
   const items = React.useMemo(() => {
     // Find the highest seq among opencode_todo rows so earlier snapshots are
     // suppressed. Each state change appends a new snapshot row; only the last
@@ -1553,14 +1557,14 @@ function MessageList({ messages, showReasoning, answerUrl, answeredMap }) {
 
   return (
     <div className="cv-message-list">
-      {items.map(item => <RenderedItem key={item.key} item={item} answerUrl={answerUrl} latestQuestionKey={latestQuestionKey} answeredMap={answeredMap} />)}
+      {items.map(item => <RenderedItem key={item.key} item={item} answerUrl={answerUrl} latestQuestionKey={latestQuestionKey} workerStartedAt={workerStartedAt} answeredMap={answeredMap} />)}
     </div>
   )
 }
 
 /* ── InlineConversationViewer ────────────────────────────────────── */
 
-function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, extraMessages, onMessages, onWorking, onViewportScroll, sessionId, answerUrl, answeredMap, mobile, bottomClearance }) {
+function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, extraMessages, onMessages, onWorking, onViewportScroll, sessionId, answerUrl, workerStartedAt, answeredMap, mobile, bottomClearance }) {
   const { messages, loading, error, working, legacyFallback } = useMessages(cardId, messagesUrl)
 
   React.useEffect(() => {
@@ -1623,7 +1627,7 @@ function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, ex
       {loading && displayMessages.length === 0 && (
         <div className="cv-loading">loading conversation…</div>
       )}
-      <MessageList messages={displayMessages} showReasoning={showReasoning} answerUrl={answerUrl} answeredMap={answeredMap} />
+      <MessageList messages={displayMessages} showReasoning={showReasoning} answerUrl={answerUrl} workerStartedAt={workerStartedAt} answeredMap={answeredMap} />
       {working?.active && <WorkingIndicator elapsedSeconds={working.elapsedSeconds} label={working.label} />}
       {showJump && (
         <button

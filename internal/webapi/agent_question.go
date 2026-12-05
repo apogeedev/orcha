@@ -2,12 +2,14 @@ package webapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"orcha/internal/conversation"
 	"orcha/internal/directorsess"
@@ -32,8 +34,8 @@ type AgentQuestionDriver interface {
 // POST /api/agents/{window}/answer-question, the card-worker counterpart of the
 // Director answer-question endpoint with the same request body. The window's
 // card ID is the conversation key. Keys are sent only when request_id is the
-// card's pending AskUserQuestion and the form is on screen; otherwise it
-// returns 409. An unknown window returns 404.
+// pending AskUserQuestion asked by the window's current worker and the form is on
+// screen; otherwise it returns 409. An unknown window returns 404.
 func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuestionDriver, convStore *conversation.Store, session string, inFlight *AgentWindowLocks, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
@@ -60,18 +62,11 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 		}
 
 		target := tmuxTargetFromDisplay(session, displayWindow)
-		windows, err := tmuxClient.ListWindows(r.Context(), session)
+		windowID, cardID, err := findAgentWindow(r.Context(), tmuxClient, session, target)
 		if err != nil {
 			logger.Warn("api.agents.answer_question.list_error", "window", displayWindow, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
-		}
-		var windowID, cardID string
-		for _, win := range windows {
-			if win.Index != 0 && strconv.Itoa(win.Index) == target {
-				windowID, cardID = win.ID, issueIDFromWindow(win.Name)
-				break
-			}
 		}
 		if cardID == "" {
 			writeJSONError(w, http.StatusNotFound, errors.New("agent window not found"))
@@ -84,11 +79,22 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 		}
 		defer inFlight.Delete(target)
 
-		pendingID, found, err := convStore.FindPendingAskUserQuestionID(r.Context(), cardID)
+		startedAt, err := workerStartedAt(r.Context(), convStore, windowID, cardID)
 		if err != nil {
-			logger.Warn("api.agents.answer_question.find_pending_error", "card", cardID, "err", err)
+			logger.Warn("api.agents.answer_question.capture_error", "card", cardID, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
+		}
+		var rowID int64
+		var pendingID string
+		var found bool
+		if !startedAt.IsZero() {
+			rowID, pendingID, found, err = convStore.PendingAskUserQuestionSince(r.Context(), cardID, startedAt)
+			if err != nil {
+				logger.Warn("api.agents.answer_question.find_pending_error", "card", cardID, "err", err)
+				writeJSONError(w, http.StatusInternalServerError, err)
+				return
+			}
 		}
 		if !found || pendingID != body.RequestID {
 			writeJSONError(w, http.StatusConflict, errors.New("AskUserQuestion already answered or not found"))
@@ -110,15 +116,7 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			return
 		}
 
-		// A hook-synthesized ID is rewritten to the real one once the transcript
-		// records the call, which happens only after the answer.
-		resolvedID := body.RequestID
-		var ok bool
-		if strings.HasPrefix(body.RequestID, "orcha-synth-") {
-			ok, resolvedID, err = pollForSynthAwareToolResult(r.Context(), convStore, cardID, answerResultTimeout)
-		} else {
-			ok, err = pollForToolResult(r.Context(), convStore, cardID, body.RequestID, answerResultTimeout)
-		}
+		resolvedID, ok, err := pollForRowToolResult(r.Context(), convStore, rowID, answerResultTimeout)
 		if err != nil {
 			logger.Warn("api.agents.answer_question.result_poll_error", "card", cardID, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -141,4 +139,86 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// AgentQuestionStateHandler serves GET /api/agents/{window}/answer-question:
+// {"started_at": <time the window's current worker started, or null>}. The
+// viewer treats questions asked before then as left behind by an earlier session.
+func AgentQuestionStateHandler(tmuxClient AgentQuestionTmux, convStore *conversation.Store, session string, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		windowID, cardID, err := findAgentWindow(r.Context(), tmuxClient, session, tmuxTargetFromDisplay(session, r.PathValue("window")))
+		if err == nil && cardID == "" {
+			writeJSONError(w, http.StatusNotFound, errors.New("agent window not found"))
+			return
+		}
+		var startedAt time.Time
+		if err == nil {
+			startedAt, err = workerStartedAt(r.Context(), convStore, windowID, cardID)
+		}
+		if err != nil {
+			logger.Warn("api.agents.question_state.error", "window", r.PathValue("window"), "err", err)
+			writeJSONError(w, http.StatusInternalServerError, err)
+			return
+		}
+		state := struct {
+			StartedAt *time.Time `json:"started_at"`
+		}{}
+		if !startedAt.IsZero() {
+			state.StartedAt = &startedAt
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(state)
+	})
+}
+
+// findAgentWindow resolves an agent window target to its tmux window ID and card
+// ID. Both are empty when there is no such agent window.
+func findAgentWindow(ctx context.Context, tmuxClient AgentQuestionTmux, session, target string) (windowID, cardID string, _ error) {
+	windows, err := tmuxClient.ListWindows(ctx, session)
+	if err != nil {
+		return "", "", err
+	}
+	for _, win := range windows {
+		if win.Index != 0 && strconv.Itoa(win.Index) == target {
+			return win.ID, issueIDFromWindow(win.Name), nil
+		}
+	}
+	return "", "", nil
+}
+
+// workerStartedAt returns when the capture of cardID's worker in windowID was
+// registered, or the zero time when the window has no such capture.
+func workerStartedAt(ctx context.Context, convStore *conversation.Store, windowID, cardID string) (time.Time, error) {
+	capture, err := convStore.GetCapture(ctx, windowID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && capture.CardID != cardID) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return capture.StartedAt, nil
+}
+
+// pollForRowToolResult waits until the question in row rowID has a tool_result,
+// following the row's synthetic-to-real ID rewrite, and returns its final ID.
+func pollForRowToolResult(ctx context.Context, convStore *conversation.Store, rowID int64, timeout time.Duration) (string, bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		callID, resolved, err := convStore.ToolCallByRow(ctx, rowID)
+		if err != nil || resolved {
+			return callID, resolved, err
+		}
+		if time.Now().After(deadline) {
+			return callID, false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return callID, false, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }

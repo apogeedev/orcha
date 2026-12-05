@@ -58,12 +58,15 @@ func TestAgentAnswerQuestion(t *testing.T) {
 			cs := openTestConvStore(t)
 			add := func(role, id, payload string) {
 				if err := cs.AppendSyntheticMessages(ctx, "orcha-c1", []conversation.MessageEvent{{
-					Role: role, ToolName: "AskUserQuestion", ToolCallID: id, PayloadJSON: payload,
+					Role: role, ToolName: "AskUserQuestion", ToolCallID: id, PayloadJSON: payload, Ts: time.Now().UTC(),
 				}}); err != nil {
 					t.Errorf("append %s: %v", id, err)
 				}
 			}
 			if _, err := cs.GetOrCreateConversation(ctx, "orcha-c1", "card", ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
 				t.Fatal(err)
 			}
 			pending := "toolu_new"
@@ -162,5 +165,113 @@ func TestCardPreToolUseHookQuestion(t *testing.T) {
 	pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
 	if err != nil || !found || pending == "orcha-synth-old" {
 		t.Errorf("pending = %q, %v, %v; want the new synthetic id", pending, found, err)
+	}
+}
+
+// A replacement worker must not inherit the question an earlier one left open,
+// and reconciling its own question must not touch that one.
+func TestAgentAnswerQuestionAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, oldID := range []string{"toolu_old", "orcha-synth-old"} {
+		t.Run(oldID, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			cs := openTestConvStore(t)
+			if _, err := cs.GetOrCreateConversation(ctx, "orcha-c1", "card", ""); err != nil {
+				t.Fatal(err)
+			}
+			input := `{"questions":[{"question":"Pick one?"}]}`
+			payload, err := buildSyntheticToolCallPayload(oldID, "AskUserQuestion", json.RawMessage(input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.AppendSyntheticMessages(ctx, "orcha-c1", []conversation.MessageEvent{{
+				Role: "tool_call", ToolName: "AskUserQuestion", ToolCallID: oldID,
+				PayloadJSON: payload, Ts: time.Now().Add(-time.Hour).UTC(),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
+				t.Fatal(err)
+			}
+
+			tm := &fakeTmuxClient{
+				windows:  []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}},
+				captured: map[string]string{"@7": agentAUQPane},
+			}
+			driver := &fakeQuestionDriver{onDrive: func() {
+				// The transcript records the call and its result only now.
+				if err := cs.AppendMessages(ctx, "orcha-c1", "@7", "", []conversation.MessageEvent{
+					{Role: "tool_call", ToolName: "AskUserQuestion", ToolCallID: "toolu_new", PayloadJSON: `{}`, Ts: time.Now().UTC()},
+					{Role: "tool_result", ToolCallID: "toolu_new", PayloadJSON: `{}`, Ts: time.Now().UTC()},
+				}, 1); err != nil {
+					t.Errorf("ingest: %v", err)
+				}
+			}}
+			mux := http.NewServeMux()
+			mux.Handle("POST /api/agents/{window}/answer-question",
+				AgentAnswerQuestionHandler(tm, driver, cs, "orcha", &AgentWindowLocks{}, nil))
+			post := func(id string) int {
+				body := `{"request_id":"` + id + `","questions":[{"options":["A","B"]}],"answers":[{"selectedOptions":["A"]}]}`
+				rr := httptest.NewRecorder()
+				mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-question", strings.NewReader(body)))
+				return rr.Code
+			}
+
+			// Before the replacement worker has published a question.
+			if code := post(oldID); code != http.StatusConflict || len(driver.windows) != 0 {
+				t.Fatalf("old id: status = %d, driven = %v; want 409 and no keys", code, driver.windows)
+			}
+
+			capture, err := cs.GetCapture(ctx, "@7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := appendCardQuestion(ctx, cs, capture, json.RawMessage(input)); err != nil {
+				t.Fatal(err)
+			}
+			newID, _, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := post(oldID); code != http.StatusConflict || len(driver.windows) != 0 {
+				t.Fatalf("old id: status = %d, driven = %v; want 409 and no keys", code, driver.windows)
+			}
+			if code := post(newID); code != http.StatusNoContent {
+				t.Fatalf("new id: status = %d, want 204", code)
+			}
+
+			// The abandoned row survives reconciliation, still unanswered.
+			pending, found, err := cs.FindPendingAskUserQuestionID(ctx, "orcha-c1")
+			if err != nil || !found || pending != oldID {
+				t.Errorf("pending = %q, %v, %v; want %q kept", pending, found, err, oldID)
+			}
+		})
+	}
+}
+
+func TestAgentQuestionState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cs := openTestConvStore(t)
+	tm := &fakeTmuxClient{windows: []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}}}
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/agents/{window}/answer-question", AgentQuestionStateHandler(tm, cs, "orcha", nil))
+	get := func(window string) (int, string) {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/agents/"+window+"/answer-question", nil))
+		return rr.Code, rr.Body.String()
+	}
+	if code, body := get("orcha:1"); code != http.StatusOK || !strings.Contains(body, `"started_at":null`) {
+		t.Errorf("no capture: %d %s", code, body)
+	}
+	if err := cs.RegisterCapture(ctx, "@7", "orcha-c1", "/transcript.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get("orcha:1"); code != http.StatusOK || !strings.Contains(body, `"started_at":"`) {
+		t.Errorf("with capture: %d %s", code, body)
+	}
+	if code, _ := get("orcha:9"); code != http.StatusNotFound {
+		t.Errorf("unknown window: %d, want 404", code)
 	}
 }

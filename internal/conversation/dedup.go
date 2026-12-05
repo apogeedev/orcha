@@ -22,18 +22,15 @@ import (
 // logical row stays resolved across the id rewrite instead of leaving behind
 // a duplicate, unresolved real-id row that would make the question popup
 // reappear.
-func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent) bool {
-	var synthRowID int64
-	var synthCallID string
-	err := tx.QueryRowContext(ctx, `
-		SELECT id, tool_call_id
-		FROM messages
-		WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
-		      AND tool_call_id LIKE 'orcha-synth-%'
-		ORDER BY seq DESC LIMIT 1`, cardID).Scan(&synthRowID, &synthCallID)
-	if err != nil {
+//
+// Rows recorded before since belong to an earlier worker: they are neither
+// rewritten nor deleted.
+func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID string, ev MessageEvent, since time.Time) bool {
+	synths, err := syntheticAUQRowsSince(ctx, tx, cardID, since)
+	if err != nil || len(synths) == 0 {
 		return false
 	}
+	synthRowID, synthCallID := synths[0].rowID, synths[0].callID
 
 	// If the synthetic row is already resolved (matched tool_result), re-point
 	// that tool_result to the real id along with the tool_call rewrite below,
@@ -54,16 +51,48 @@ func dedupSyntheticAskUserQuestion(ctx context.Context, tx *sql.Tx, cardID strin
 		ev.ToolCallID, ev.PayloadJSON, synthRowID)
 
 	// Delete all other unresolved synthetic AUQ rows (zombie cleanup).
-	_, _ = tx.ExecContext(ctx, `
-		DELETE FROM messages
-		WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
-		      AND tool_call_id LIKE 'orcha-synth-%' AND id != ?
-		      AND NOT EXISTS (
-		          SELECT 1 FROM messages r
-		          WHERE r.card_id = messages.card_id AND r.role = 'tool_result'
-		                AND r.tool_call_id = messages.tool_call_id
-		      )`, cardID, synthRowID)
+	for _, zombie := range synths[1:] {
+		_, _ = tx.ExecContext(ctx, `
+			DELETE FROM messages
+			WHERE id = ? AND NOT EXISTS (
+			    SELECT 1 FROM messages r
+			    WHERE r.card_id = messages.card_id AND r.role = 'tool_result'
+			          AND r.tool_call_id = messages.tool_call_id
+			)`, zombie.rowID)
+	}
 	return true
+}
+
+type syntheticRow struct {
+	rowID  int64
+	callID string
+}
+
+// syntheticAUQRowsSince returns cardID's synthetic AskUserQuestion rows recorded
+// at or after since, newest first.
+func syntheticAUQRowsSince(ctx context.Context, tx *sql.Tx, cardID string, since time.Time) ([]syntheticRow, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, tool_call_id, ts
+		FROM messages
+		WHERE card_id = ? AND role = 'tool_call' AND tool_name = 'AskUserQuestion'
+		      AND tool_call_id LIKE 'orcha-synth-%'
+		ORDER BY seq DESC`, cardID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []syntheticRow
+	for rows.Next() {
+		var row syntheticRow
+		var ts time.Time
+		if err := rows.Scan(&row.rowID, &row.callID, &ts); err != nil {
+			return nil, err
+		}
+		if !ts.Before(since) {
+			out = append(out, row)
+		}
+	}
+	return out, rows.Err()
 }
 
 // syntheticAUQAlreadyPending reports true when any unresolved AskUserQuestion
