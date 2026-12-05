@@ -16,6 +16,11 @@ const FallbackAgentLabelPrefix = "fallback-agent:"
 // LaunchedAgentLabelPrefix records the agent of the card's latest window.
 const LaunchedAgentLabelPrefix = "launched-agent:"
 
+// FallbackFromLabelPrefix records, for the dashboard, which agent the latest
+// window's fallback replaced. A runtime edit writes it when it has to drop
+// fallback-agent:; it is meaningful only while runtime-override is present.
+const FallbackFromLabelPrefix = "launched-fallback-for:"
+
 // RuntimeOverrideLabel marks a card whose runtime: label a human changed and
 // that has not been launched since: its next launch re-evaluates fallback.
 const RuntimeOverrideLabel = "runtime-override"

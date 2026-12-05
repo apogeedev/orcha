@@ -166,6 +166,20 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 					in.RemoveLabels = append(in.RemoveLabels, l)
 				}
 			}
+			// The first edit since a launch rewrites the display record of
+			// that launch's fallback; later edits keep it.
+			if !hasRuntimeOverride(card.Labels) {
+				for _, l := range card.Labels {
+					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), dispatch.FallbackFromLabelPrefix) {
+						in.RemoveLabels = append(in.RemoveLabels, l)
+					}
+				}
+				if l := fallbackFromLabel(card.Labels); l != "" {
+					// Additions run before removals: keep an identical label.
+					in.RemoveLabels = slices.DeleteFunc(in.RemoveLabels, func(old string) bool { return old == l })
+					in.AddLabels = append(in.AddLabels, l)
+				}
+			}
 			if l := unrecordedLaunchLabel(registry, card); l != "" {
 				in.AddLabels = append(in.AddLabels, l)
 			}
@@ -198,6 +212,18 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(buildIssueDetail(r.Context(), store, refreshed, logger))
 	})
+}
+
+// fallbackFromLabel returns the launched-fallback-for: label to add before an
+// edit drops fallback-agent:, or "" when the latest window is not a fallback.
+func fallbackFromLabel(labels []string) string {
+	fallback := labelValue(labels, dispatch.FallbackAgentLabelPrefix)
+	launched := labelValue(labels, dispatch.LaunchedAgentLabelPrefix)
+	requested := requestedAgent(labels)
+	if fallback == "" || requested == "" || (launched != "" && launched != fallback) {
+		return ""
+	}
+	return dispatch.FallbackFromLabelPrefix + requested
 }
 
 // unrecordedLaunchLabel returns the launched-agent: label to add before an edit

@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/viq111/bdd"
 
+	"orcha/internal/agentcfg"
 	"orcha/internal/dispatch"
 	"orcha/internal/trackerstore"
 )
@@ -269,17 +271,18 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 	rl, _ := lister.(reviewRoundLookup)
 	out := make([]Issue, 0, len(records))
 	for _, r := range records {
+		worker := workerAgentOf(r.Status, r.Labels)
 		issue := Issue{
 			ID:      r.ID,
 			Title:   r.Title,
 			Role:    resolveRole(r.Labels),
-			Runtime: resolveRuntime(r.Labels),
+			Runtime: agentRuntime(lister, worker.name),
 			Model:   resolveModel(r.Labels),
 			Effort:  resolveEffort(r.Labels),
 			Human:   isHumanLabeled(r.Labels),
 
-			Fallback:       isFallback(r.Labels),
-			RequestedAgent: fallbackRequestedAgent(r.Labels),
+			Fallback:       worker.fallback,
+			RequestedAgent: worker.requested,
 		}
 		switch mode {
 		case roundAlways:
@@ -336,41 +339,65 @@ func requestedAgent(labels []string) string {
 	return labelValue(labels, "runtime:")
 }
 
-// isFallback reports whether the card carries a fallback-agent: label. The
-// label is the single source of truth: usage is never recomputed here.
-func isFallback(labels []string) bool {
-	return labelValue(labels, dispatch.FallbackAgentLabelPrefix) != ""
+// workerAgent describes the agent a card's worker runs on.
+type workerAgent struct {
+	name     string // agent name
+	fallback bool
+	// requested is the agent the fallback replaced; set only on a fallback.
+	requested string
 }
 
-// fallbackRequestedAgent is the requestedAgent payload value: empty unless the
-// card is on a fallback, so other cards' payloads are unchanged.
-func fallbackRequestedAgent(labels []string) string {
-	if !isFallback(labels) {
-		return ""
+// workerAgentOf reads the card's worker agent from its launch records; usage
+// is never recomputed here. Normally that is fallback-agent:, else runtime:.
+// While a runtime edit is pending on a card that is not open, runtime: names
+// only the next launch, so the recorded launched-agent: is reported, as a
+// fallback if the edit saved launched-fallback-for:.
+func workerAgentOf(status string, labels []string) workerAgent {
+	if status != string(bdd.StatusOpen) && hasRuntimeOverride(labels) {
+		if launched := labelValue(labels, dispatch.LaunchedAgentLabelPrefix); launched != "" {
+			from := labelValue(labels, dispatch.FallbackFromLabelPrefix)
+			return workerAgent{name: launched, fallback: from != "", requested: from}
+		}
 	}
-	return requestedAgent(labels)
-}
-
-// effectiveAgent returns the agent the card's worker runs on: the one named
-// by fallback-agent: when present, otherwise the runtime: agent.
-func effectiveAgent(labels []string) string {
 	if v := labelValue(labels, dispatch.FallbackAgentLabelPrefix); v != "" {
-		return v
+		return workerAgent{name: v, fallback: true, requested: requestedAgent(labels)}
 	}
-	return requestedAgent(labels)
+	return workerAgent{name: requestedAgent(labels)}
 }
 
-// resolveRuntime returns the runtime family to display for a card, read
-// from its effective agent (fallback-agent:, else runtime:). The label value may be a bare
-// family (claude) or an agent name built on top of one (claude-director), so
-// a value equal to or prefixed by a known family resolves to that family.
-// Per docs/WORKFLOW.md §11 ("Nothing is ever parsed from titles or
-// descriptions"), there is no title-tag fallback: a card with no runtime
-// label, or an unrecognized value, displays no runtime.
+func hasRuntimeOverride(labels []string) bool {
+	return slices.ContainsFunc(labels, func(l string) bool {
+		return strings.EqualFold(strings.TrimSpace(l), dispatch.RuntimeOverrideLabel)
+	})
+}
+
+// agentFamilyLookup is implemented by listers that know the configured agents
+// (StoreLister). Without it, or for an unconfigured name, the family is read
+// from the name's prefix.
+type agentFamilyLookup interface {
+	AgentFamily(name string) (string, bool)
+}
+
+// agentRuntime returns the runtime family to display for an agent name, from
+// the registry when lister can look it up.
+func agentRuntime(lister any, name string) string {
+	if reg, ok := lister.(agentFamilyLookup); ok {
+		if family, ok := reg.AgentFamily(name); ok {
+			return family
+		}
+	}
+	return resolveRuntime([]string{"runtime:" + name})
+}
+
+// resolveRuntime returns the runtime family named by a card's runtime:<v>
+// label, by prefix. The value may be a bare family (claude) or an agent name
+// built on top of one (claude-director). Per docs/WORKFLOW.md §11 ("Nothing is
+// ever parsed from titles or descriptions"), there is no title-tag fallback: a
+// card with no runtime label, or an unrecognized value, displays no runtime.
 func resolveRuntime(labels []string) string {
-	v := effectiveAgent(labels)
+	v := requestedAgent(labels)
 	for _, family := range runtimeFamilies {
-		if v == family || strings.HasPrefix(v, family) {
+		if strings.HasPrefix(v, family) {
 			return family
 		}
 	}
@@ -461,6 +488,20 @@ type StoreLister struct {
 	// IssueLabels are AND-filtered into ReadyCards so the status API mirrors
 	// the daemon's dispatchable queue.
 	IssueLabels []string
+	// Registry resolves agent names to families; nil reads the name prefix.
+	Registry *agentcfg.Registry
+}
+
+// AgentFamily implements agentFamilyLookup.
+func (s *StoreLister) AgentFamily(name string) (string, bool) {
+	if s.Registry == nil {
+		return "", false
+	}
+	a, ok := s.Registry.Get(name)
+	if !ok {
+		return "", false
+	}
+	return familyToString(a.Family), true
 }
 
 // Ready returns dispatchable cards. bdd's ReadyCards predicate already

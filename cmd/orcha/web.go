@@ -50,17 +50,17 @@ func bindWebListener(addr string) (net.Listener, error) {
 // useful when the listener was bound with port 0.
 func startWebServer(listener net.Listener, store *conversation.Store, trackerStore *trackerstore.Store, issueLabels []string, maxActive int, projectDir string, registry *agentcfg.Registry, dirSess *directorsess.Store, dirRuntime webapi.DirectorRuntime, tmuxSession string, mon webapi.WorkingMonitor, daemon webapi.PauseStateAccessor, llmClient *llm.Client, usageFetcher *webapi.UsageFetcher, codexUsageFetcher *webapi.CodexUsageFetcher, logger *slog.Logger) (*http.Server, <-chan error, error) {
 	mux := http.NewServeMux()
-	mux.Handle("/api/status", buildStatusHandler(trackerStore, issueLabels, maxActive, daemon, logger))
+	mux.Handle("/api/status", buildStatusHandler(trackerStore, registry, issueLabels, maxActive, daemon, logger))
 	mux.Handle("POST /api/push", buildPushHandler(projectDir, logger))
 	mux.Handle("/api/version", buildVersionHandler())
 	mux.Handle("/api/config", buildConfigHandler(projectDir, logger))
 	mux.Handle("/api/pause", webapi.PauseHandler(daemon, logger))
-	mux.Handle("/api/issue/", buildIssueDetailHandler(trackerStore, logger))
+	mux.Handle("/api/issue/", buildIssueDetailHandler(trackerStore, registry, logger))
 	mux.Handle("PATCH /api/issue/{id}", buildIssueRuntimeHandler(trackerStore, registry, logger))
 	mux.Handle("GET /api/runtimes", webapi.RuntimesHandler(registry, logger))
 	mux.Handle("/api/attachment/", webapi.AttachmentHandler(trackerStore, logger))
 	mux.Handle("/api/agents/search", buildAgentSearchHandler(trackerStore, issueLabels, logger))
-	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, issueLabels, tmuxSession, logger))
+	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, registry, issueLabels, tmuxSession, logger))
 	mux.Handle("POST /api/agents/{name}/answer-prompt", webapi.AgentAnswerPromptHandler(tmux.New(), tmuxSession, logger))
 	mux.Handle("/api/agent/", buildAgentOutputHandler(projectDir, store, logger))
 	mux.Handle("/api/conversations", webapi.ConversationsHandler(store, logger))
@@ -131,8 +131,8 @@ func buildConfigHandler(projectDir string, logger *slog.Logger) http.Handler {
 // trackerstore handle. Unlike the former bd-subprocess CommandLister, the
 // store is opened once at daemon startup, so requests read the shared handle
 // directly instead of shelling out or reloading project config per request.
-func buildStatusHandler(store *trackerstore.Store, issueLabels []string, maxActive int, daemon webapi.PauseStateAccessor, logger *slog.Logger) http.Handler {
-	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels}
+func buildStatusHandler(store *trackerstore.Store, registry *agentcfg.Registry, issueLabels []string, maxActive int, daemon webapi.PauseStateAccessor, logger *slog.Logger) http.Handler {
+	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels, Registry: registry}
 	return webapi.StatusHandler(lister, maxActive, daemon, logger)
 }
 
@@ -140,8 +140,8 @@ func buildPushHandler(projectDir string, logger *slog.Logger) http.Handler {
 	return webapi.PushHandler(webapi.DefaultGitRunner, projectDir, logger)
 }
 
-func buildIssueDetailHandler(store *trackerstore.Store, logger *slog.Logger) http.Handler {
-	lister := &webapi.StoreLister{Store: store}
+func buildIssueDetailHandler(store *trackerstore.Store, registry *agentcfg.Registry, logger *slog.Logger) http.Handler {
+	lister := &webapi.StoreLister{Store: store, Registry: registry}
 	return webapi.IssueDetailHandler(lister, logger)
 }
 
@@ -149,12 +149,12 @@ func buildIssueDetailHandler(store *trackerstore.Store, logger *slog.Logger) htt
 // open trackerstore handle and the agent registry that validates the
 // requested runtime name.
 func buildIssueRuntimeHandler(store *trackerstore.Store, registry *agentcfg.Registry, logger *slog.Logger) http.Handler {
-	lister := &webapi.StoreLister{Store: store}
+	lister := &webapi.StoreLister{Store: store, Registry: registry}
 	return webapi.IssueRuntimeHandler(registry, lister, logger)
 }
 
-func buildAgentsHandler(store *trackerstore.Store, issueLabels []string, tmuxSession string, logger *slog.Logger) http.Handler {
-	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels}
+func buildAgentsHandler(store *trackerstore.Store, registry *agentcfg.Registry, issueLabels []string, tmuxSession string, logger *slog.Logger) http.Handler {
+	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels, Registry: registry}
 	return webapi.AgentsHandler(tmux.New(), tmuxSession, lister, logger)
 }
 

@@ -466,6 +466,11 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   name. A card that has no `launched-agent:` record (launched before the label
   existed) gets one from its previous labels when its runtime is changed, unless
   it is open with no worktree.
+- **Dashboard.** Worker views show the `fallback-agent:` agent, else the
+  `runtime:` agent. While a runtime override is pending on a card that is not
+  open, they show the `launched-agent:` agent instead. So that its fallback
+  pill survives, the edit that drops `fallback-agent:` records the replaced
+  agent as `launched-fallback-for:<name>`.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
   and OpenCode continuation) do not re-evaluate usage (except after a runtime
   override): they use the `fallback-agent:` agent when present, otherwise the

@@ -369,6 +369,7 @@ func mirrorableFilterLabels(filter, existing []string) []string {
 			strings.HasPrefix(lower, reviewOfLabelPrefix) ||
 			strings.HasPrefix(lower, fallbackAgentLabelPrefix) ||
 			strings.HasPrefix(lower, launchedAgentLabelPrefix) ||
+			strings.HasPrefix(lower, FallbackFromLabelPrefix) ||
 			strings.HasPrefix(lower, RuntimeEditLabelPrefix) {
 			continue
 		}

@@ -35,8 +35,8 @@ type IssueDetail struct {
 	// "claude") kept for RuntimeChip rendering; the agent dropdown needs the
 	// exact agent name to preselect and to round-trip a PATCH.
 	RuntimeAgent string `json:"runtimeAgent,omitempty"`
-	// EffectiveAgent is the agent the worker runs on: the fallback-agent:
-	// value, set only on a fallback. Runtime is its family.
+	// EffectiveAgent is the agent the worker runs on, set only on a
+	// fallback. Runtime is its family.
 	EffectiveAgent   string            `json:"effectiveAgent,omitempty"`
 	Fallback         bool              `json:"fallback"`
 	RequestedAgent   string            `json:"requestedAgent,omitempty"`
@@ -111,9 +111,10 @@ func IssueDetailHandler(shower IssueShower, logger *slog.Logger) http.Handler {
 // bdd store. Shared by GET /api/issue/{id} and the PATCH /api/issue/{id}
 // refreshed-card response so both bodies stay identical in shape.
 func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logger *slog.Logger) IssueDetail {
+	worker := workerAgentOf(rec.Status, rec.Labels)
 	detail := IssueDetail{
-		Fallback:       isFallback(rec.Labels),
-		RequestedAgent: fallbackRequestedAgent(rec.Labels),
+		Fallback:       worker.fallback,
+		RequestedAgent: worker.requested,
 
 		ID:           rec.ID,
 		Title:        rec.Title,
@@ -123,13 +124,13 @@ func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logge
 		Owner:        rec.Owner,
 		Role:         resolveRole(rec.Labels),
 		RuntimeAgent: requestedAgent(rec.Labels),
-		Runtime:      resolveRuntime(rec.Labels),
+		Runtime:      agentRuntime(shower, worker.name),
 		Model:        resolveModel(rec.Labels),
 		Effort:       resolveEffort(rec.Labels),
 		Human:        isHumanLabeled(rec.Labels),
 	}
 	if detail.Fallback {
-		detail.EffectiveAgent = effectiveAgent(rec.Labels)
+		detail.EffectiveAgent = worker.name
 	}
 	if detail.Human {
 		if nl, ok := shower.(issueNoteLister); ok {

@@ -548,11 +548,12 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		status := "attention"
 		if record, ok := recordByIssue[issueID]; ok {
 			role = resolveRole(record.Labels)
-			runtimeName = resolveRuntime(record.Labels)
+			worker := workerAgentOf(record.Status, record.Labels)
+			runtimeName = agentRuntime(lister, worker.name)
 			model = resolveModel(record.Labels)
 			effort = resolveEffort(record.Labels)
-			fallback = isFallback(record.Labels)
-			requested = fallbackRequestedAgent(record.Labels)
+			fallback = worker.fallback
+			requested = worker.requested
 			status = agentStatus(record, win.Path)
 		}
 		var pendingPrompt *tuipending.PendingPrompt
