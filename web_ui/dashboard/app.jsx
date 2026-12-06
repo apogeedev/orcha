@@ -739,15 +739,39 @@ function ImageLightbox({ src, alt, onClose }) {
   );
 }
 
+function readFixLastConfig() {
+  try { return localStorage.getItem(FIX_LAST_CONFIG_KEY) || ''; } catch { return ''; }
+}
+
+function writeFixLastConfig(name) {
+  try { localStorage.setItem(FIX_LAST_CONFIG_KEY, name); } catch {}
+}
+
+// Stored runtime if it is still configured, otherwise the current default.
+function resolveFixConfig(configs, defaultConfigValue) {
+  const stored = readFixLastConfig();
+  if (stored && Array.isArray(configs) && configs.some(c => c.name === stored)) return stored;
+  return defaultConfigValue;
+}
+
 function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, onSuccess }) {
-  const [configValue, setConfigValue] = React.useState(defaultConfigValue);
+  const [configValue, setConfigValue] = React.useState(() => resolveFixConfig(configs, defaultConfigValue));
   const [configOpen, setConfigOpen] = React.useState(false);
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState(null);
+  // Card id for which the user already picked a runtime in this open modal;
+  // late-arriving configs/defaults must not overwrite that choice.
+  const pickedForCard = React.useRef(null);
 
   React.useEffect(() => {
-    setConfigValue(defaultConfigValue);
-  }, [cardId, defaultConfigValue]);
+    if (pickedForCard.current === cardId) return;
+    setConfigValue(resolveFixConfig(configs, defaultConfigValue));
+  }, [cardId, configs, defaultConfigValue]);
+
+  function handleConfigChange(v) {
+    pickedForCard.current = cardId;
+    setConfigValue(v);
+  }
 
   React.useEffect(() => {
     function onKey(e) {
@@ -765,6 +789,7 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
     setError(null);
     try {
       await onSubmit(cardId, configValue);
+      writeFixLastConfig(configValue);
       onClose();
       onSuccess();
     } catch (e) {
@@ -792,7 +817,7 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
         <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)', marginBottom: 14 }}>Fix {cardId}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
           <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)' }}>runtime</span>
-          <ConfigPill value={configValue} options={configs} onChange={setConfigValue} open={configOpen} setOpen={setConfigOpen} />
+          <ConfigPill value={configValue} options={configs} onChange={handleConfigChange} open={configOpen} setOpen={setConfigOpen} />
         </div>
         {error && (
           <div style={{
@@ -1751,7 +1776,8 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
 }
 
 const DRAFT_KEY = 'orcha:director:draftPrompt';
-const USER_EMAIL_KEY = 'orcha.userEmail';
+const FIX_LAST_CONFIG_KEY = 'orcha:fix:lastConfig';
+const USER_EMAIL_KEY ='orcha.userEmail';
 const FIX_CARD_PROMPT_TEMPLATE = 'Card "{cardId}" got the "human" label, meaning it is stuck and needs human intervention. Investigate why it is stuck and figure out how to get it unstuck.';
 
 function readStoredEmail() {
