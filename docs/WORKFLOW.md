@@ -204,9 +204,13 @@ reconciles safely (row above). Reopening first could briefly expose a ready
 card carrying a stale verdict. (`ReopenCard` also clears the previous
 reviewer's assignee, so each round is a fresh claim.)
 
-The reviewer's runtime and role come from the review card's own `runtime:` and
-`role:` labels, set by the daemon from configuration when it creates the card
-— never derived from the implementer's runtime, never parsed from a title.
+The reviewer's role comes from the review card's `role:` label, set by the
+daemon from configuration when it creates the card. Its runtime is re-derived
+at each review dispatch from the implementation card's current runtime, and
+written to the review card's `runtime:` label. Neither is parsed from a title.
+At each review dispatch, before claiming the card, the daemon also writes the
+launched reviewer's `model:`/`effort:` labels (the fallback agent's, if one is
+launched). A field that agent leaves unset gets no label.
 
 ### Review rounds
 

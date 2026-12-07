@@ -127,8 +127,8 @@ func LockRuntime() (unlock func()) {
 // applyFallbackLabels records the outcome of a launch decision on the card. A
 // fallback launch sets fallback-agent: and points model:/effort: at the
 // effective agent; a regular launch clears whatever an earlier fallback left.
-// switched reports that the card's labels may describe another agent for a
-// reason the fallback record does not show, so they must be rewritten.
+// switched asks for model:/effort: to be rewritten even without a fallback
+// record, because they may be missing or describe another agent.
 func (d *Dispatcher) applyFallbackLabels(ctx context.Context, c *bdd.Card, requested, effective *agentcfg.Agent, switched bool) error {
 	if effective.Name != requested.Name {
 		// fallback-agent: goes first so a partial failure is still cleaned up

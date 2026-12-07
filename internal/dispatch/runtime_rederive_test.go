@@ -135,6 +135,7 @@ func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
 		if hasLabel(c.Labels, "runtime:codex") {
 			t.Errorf("at spawn time review labels %v still carry the stale runtime:codex", c.Labels)
 		}
+		assertAgentLabels(t, c.Labels, "sonnet", "medium")
 	}
 	h.pass() // dispatches the reopened review with the re-derived reviewer
 
@@ -187,7 +188,13 @@ func TestReviewDispatchQuietWhenRuntimeAlreadyCorrect(t *testing.T) {
 	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
 	h.resubmitForNextRound(impl.ID) // reopens the review; runtimes untouched
 
-	h.pass() // round 2 dispatch: runtime already correct
+	prefixes := []string{runtimeLabelPrefix, modelLabelPrefix, effortLabelPrefix}
+	before := map[string]int{}
+	for _, p := range prefixes {
+		before[p] = countLabelMutations(t, h, reviewID, p)
+	}
+
+	h.pass() // round 2 dispatch: labels already correct
 
 	rc := h.card(reviewID)
 	if rc.Status != bdd.StatusInProgress {
@@ -196,9 +203,88 @@ func TestReviewDispatchQuietWhenRuntimeAlreadyCorrect(t *testing.T) {
 	if !hasLabel(rc.Labels, "runtime:codex") || hasLabel(rc.Labels, "runtime:claude") {
 		t.Fatalf("review labels = %v, want unchanged runtime:codex", rc.Labels)
 	}
-	if n := countLabelMutations(t, h, reviewID, runtimeLabelPrefix); n != 0 {
-		t.Fatalf("runtime label mutations on the review card = %d, want 0 when the label is already correct", n)
+	for _, p := range prefixes {
+		if n := countLabelMutations(t, h, reviewID, p) - before[p]; n != 0 {
+			t.Fatalf("%s label mutations on round-2 dispatch = %d, want 0 when already correct", p, n)
+		}
 	}
+}
+
+// assertAgentLabels checks that labels hold exactly one model: and effort:
+// label with the given values; an empty value means no label for that prefix.
+func assertAgentLabels(t *testing.T, labels []string, model, effort string) {
+	t.Helper()
+	for prefix, value := range map[string]string{modelLabelPrefix: model, effortLabelPrefix: effort} {
+		want := 0
+		if value != "" {
+			want = 1
+		}
+		if n := countLabels(labels, prefix); n != want || (value != "" && !hasLabel(labels, prefix+value)) {
+			t.Errorf("labels = %v, want %d %s label with value %q", labels, want, prefix, value)
+		}
+	}
+}
+
+func TestReviewDispatchRecordsReviewerModelEffort(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, nil) // claude → reviewer codex
+	impl := h.submitImpl(h.newImpl("Labelled review"))
+	codex := h.d.agentForRuntime("codex")
+	if codex.Model == "" || codex.Effort == "" {
+		t.Fatalf("setup: codex agent needs a model and effort: %+v", codex)
+	}
+
+	spawned := false
+	h.tmux.onSpawn = func(cardID string) {
+		c := h.card(cardID)
+		if reviewTargetOf(*c) != impl.ID {
+			return
+		}
+		spawned = true
+		assertAgentLabels(t, c.Labels, strings.ToLower(codex.Model), strings.ToLower(codex.Effort))
+	}
+	h.pass()
+	if !spawned {
+		t.Fatal("reviewer was not spawned")
+	}
+}
+
+// Labels can be stale with a correct runtime:, after a config change between
+// rounds or a failed label write.
+func TestReviewDispatchReplacesStaleModelEffort(t *testing.T) {
+	t.Parallel()
+	reg := mustRegistryWithAgent(t,
+		agentcfg.Agent{Name: "claude-author", Family: agentcfg.FamilyClaude, ReviewerName: "codex-bare"},
+		agentcfg.Agent{Name: "codex-bare", Family: agentcfg.FamilyCodex, Model: "gpt-5.6-terra"},
+	)
+	h := newHarness(t, func(cfg *Config) { cfg.Registry = reg })
+	impl := h.submitImpl(h.newImpl("Stale review labels", "role:programmer", "runtime:claude-author"))
+
+	h.pass()
+	reviews := h.reviewCardsFor(impl.ID)
+	if len(reviews) != 1 {
+		t.Fatalf("review cards = %d, want 1", len(reviews))
+	}
+	reviewID := reviews[0].ID
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.resubmitForNextRound(impl.ID)
+
+	if _, err := h.store.RemoveLabel(h.ctx, reviewID, "model:gpt-5.6-terra"); err != nil {
+		t.Fatalf("RemoveLabel: %v", err)
+	}
+	for _, l := range []string{"model:old-model", "effort:high"} {
+		if _, err := h.store.AddLabel(h.ctx, reviewID, l); err != nil {
+			t.Fatalf("AddLabel(%s): %v", l, err)
+		}
+	}
+
+	h.pass()
+
+	rc := h.card(reviewID)
+	if rc.Status != bdd.StatusInProgress {
+		t.Fatalf("review status = %s, want in_progress", rc.Status)
+	}
+	assertAgentLabels(t, rc.Labels, "gpt-5.6-terra", "")
 }
 
 // TestReviewRuntimeEmptyReviewerFallsBackToRegistryDefault covers acceptance

@@ -354,8 +354,6 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 	if d.reviewerRuntimeFor(*impl) != want {
 		return false
 	}
-	switched := runtimeOf(c) != want
-
 	cwd := strings.TrimSpace(impl.Worktree)
 	if cwd == "" {
 		cwd = d.cfg.ProjectDir
@@ -369,7 +367,9 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		d.opFailed(ctx, c.ID, "review-runtime", err)
 		return false
 	}
-	if err := d.applyFallbackLabels(ctx, &c, requested, agent, switched); err != nil {
+	// Review cards are daemon-owned, so model:/effort: are rewritten on every
+	// dispatch to describe the reviewer being launched.
+	if err := d.applyFallbackLabels(ctx, &c, requested, agent, true); err != nil {
 		d.opFailed(ctx, c.ID, "labels", err)
 		return false
 	}
