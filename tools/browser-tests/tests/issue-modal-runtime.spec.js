@@ -64,6 +64,8 @@ test.describe('card modal runtime control', () => {
       .locator(`[data-testid="kanban-card"][data-issue-id="${RUNTIME_CARD_ID}"]`)
       .getByTestId('override-chip');
     await expect(chip).toHaveText(`override:${CURRENT_AGENT}`);
+    // Survives only while the page is not reloaded or navigated.
+    await page.evaluate(() => { window.__noReload = true; });
     const modal = page.getByTestId('issue-modal');
     await expect(modal).not.toHaveAttribute('data-mobile', 'true');
 
@@ -88,10 +90,17 @@ test.describe('card modal runtime control', () => {
     await dialog.getByTestId('runtime-modal-save-btn').click();
     await expect(dialog).not.toBeVisible();
 
-    // Reload so the board is read back from the server, then check that the
-    // Status card carries only the new tag.
-    await page.goto('/', { waitUntil: 'networkidle' });
+    // The open board must pick up the new tag from its own Status poll.
+    await page.keyboard.press('Escape');
+    await expect(modal).not.toBeAttached();
     await expect(chip).toHaveText(`override:${TARGET_AGENT}`, { timeout: 15_000 });
+    await expect(chip).toBeVisible();
+    expect(await page.evaluate(() => window.__noReload)).toBe(true);
+
+    // And the tag persists when the board is read back after a reload.
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(chip).toHaveText(`override:${TARGET_AGENT}`, { timeout: 15_000 });
+    await expect(chip).toBeVisible();
   });
 
   test('mobile: control visible on the mobile IssueModal call site', async ({ page }) => {

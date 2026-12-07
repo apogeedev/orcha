@@ -98,6 +98,20 @@ labels = sorted(l for l in d.get("labels", [])
 print("%s|%s|%s" % (d.get("status", ""), d.get("priority", ""), ",".join(labels)))' "${2:-}"
 }
 
+# workspace_snapshot — strict fingerprint of every card, done ones included,
+# one "<id>|<status>|<priority>|<labels>" line each.
+workspace_snapshot() {
+  local ids id snap
+  ids=$(sbdd list --all --limit 0 --json | python3 -c '
+import json, sys
+print("\n".join(sorted(c["id"] for c in json.load(sys.stdin))))') || return 1
+  [[ -n "$ids" ]] || return 1
+  for id in $ids; do
+    snap=$(card_snapshot "$id" strict) || return 1
+    printf '%s|%s\n' "$id" "$snap"
+  done
+}
+
 # expect_unmodified <id> <snapshot-before> <what> [strict]
 expect_unmodified() {
   local after
@@ -329,14 +343,17 @@ expect_rejected "$CARD_CLOSED" '{"runtime":"codex"}' \
 expect_rejected "$CARD_REVIEW" '{"runtime":"codex"}' \
   "review-of: card"
 
-SNAP_BEFORE=$(card_snapshot "$CARD_OK" strict)
+# An unknown target has no card of its own to compare, so prove that no card
+# appeared, vanished or changed anywhere in the isolated workspace.
+SNAP_ALL=$(workspace_snapshot) || fail "unknown card: could not read the workspace"
 do_patch "orcha-doesnotexist" '{"runtime":"codex"}'
-if [[ "$PATCH_CODE" =~ ^2 ]]; then
-  fail "unknown card: expected a non-2xx status, got $PATCH_CODE"
-fi
+[[ "$PATCH_CODE" == "404" ]] \
+  || fail "unknown card: HTTP $PATCH_CODE, want 404"
 expect_json_error "$PATCH_BODY" "unknown card"
-expect_unmodified "$CARD_OK" "$SNAP_BEFORE" "unknown card" strict
-note "unknown card -> HTTP $PATCH_CODE"
+SNAP_ALL_AFTER=$(workspace_snapshot) || fail "unknown card: could not re-read the workspace"
+[[ "$SNAP_ALL_AFTER" == "$SNAP_ALL" ]] \
+  || fail "unknown card: workspace changed; before [$SNAP_ALL] after [$SNAP_ALL_AFTER]"
+note "unknown card -> HTTP $PATCH_CODE, every card untouched"
 note "acceptance #5 OK"
 
 # ---------------------------------------------------------------------------
