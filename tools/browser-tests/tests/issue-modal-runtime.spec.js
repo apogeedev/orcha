@@ -13,8 +13,10 @@
 // Prereq: the bash harness has already started an isolated orcha daemon at
 // ORCHA_WEB_URL, with:
 //   - TEST_RUNTIME_CARD_ID / TEST_RUNTIME_CARD_TITLE: an open, non-review
-//     card whose runtime: label is TEST_UI_CURRENT_AGENT (the pill preselects
-//     it). This test changes it to TEST_UI_TARGET_AGENT via the dialog.
+//     card whose runtime: and override: labels name TEST_UI_CURRENT_AGENT (the
+//     pill preselects it). This test changes it to TEST_UI_TARGET_AGENT via
+//     the dialog. The harness runs it a second time with a new pair to prove
+//     the override tag is replaced.
 //   - TEST_CLOSED_CARD_ID / TEST_CLOSED_CARD_TITLE: a closed card, whose
 //     modal must render no runtime control (the control is gated on
 //     data.status !== 'closed').
@@ -58,6 +60,10 @@ async function openCard(page, cardId) {
 test.describe('card modal runtime control', () => {
   test('desktop: control visible on an open card, dialog opens, save changes the runtime', async ({ page }) => {
     await openCard(page, RUNTIME_CARD_ID);
+    const chip = page
+      .locator(`[data-testid="kanban-card"][data-issue-id="${RUNTIME_CARD_ID}"]`)
+      .getByTestId('override-chip');
+    await expect(chip).toHaveText(`override:${CURRENT_AGENT}`);
     const modal = page.getByTestId('issue-modal');
     await expect(modal).not.toHaveAttribute('data-mobile', 'true');
 
@@ -81,6 +87,11 @@ test.describe('card modal runtime control', () => {
     await option.click();
     await dialog.getByTestId('runtime-modal-save-btn').click();
     await expect(dialog).not.toBeVisible();
+
+    // Reload so the board is read back from the server, then check that the
+    // Status card carries only the new tag.
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(chip).toHaveText(`override:${TARGET_AGENT}`, { timeout: 15_000 });
   });
 
   test('mobile: control visible on the mobile IssueModal call site', async ({ page }) => {

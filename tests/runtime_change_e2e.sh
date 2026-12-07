@@ -17,18 +17,20 @@
 #   - PATCH success path: 200 + refreshed detail, and `bdd show` then reports
 #     EXACTLY ONE runtime: label with the new agent name — persistence in the
 #     store, not just an optimistic response body
+#   - each change leaves exactly one override:<agent> label, replacing the
+#     previous one
 #   - a successful PATCH leaves model:/effort:/role: labels, status and
 #     priority untouched (the daemon rewrites model:/effort: at the next
 #     spawn; the API must not touch them)
 #   - every rejection case (unknown agent; missing/empty runtime; malformed
 #     body; unknown card; done-category card; review-of: card) returns
-#     non-2xx with a JSON error body and leaves the card completely
-#     unmodified
+#     non-2xx with a JSON error body and leaves status, priority and all
+#     labels unmodified
 #   - the card modal renders the runtime control on a non-closed card (both
 #     the desktop and the mobile IssueModal call sites) and not on a closed
 #     one, via tools/browser-tests/tests/issue-modal-runtime.spec.js; the
-#     spec also saves a runtime change through the dialog, and this script
-#     then verifies it landed in bdd
+#     spec also saves two runtime changes through the dialog, checking the
+#     Status card's override tag, and this script verifies each landed in bdd
 #
 # Dispatch is saturated first with one sacrificial card handed to the fake
 # claude runtime (see tests/lib/orcha_smoke.sh), so the fixture cards stay
@@ -79,37 +81,50 @@ do_patch() {
   PATCH_BODY=$(cat "$tmp")
 }
 
-# card_snapshot <id> — fingerprint of everything the runtime PATCH must leave
-# alone (status, priority, and every label except runtime:*), so the same
-# helper asserts both "PATCH left the card alone" and "only the runtime label
-# changed" (acceptance #4).
+# card_snapshot <id> [strict] — fingerprint of status, priority and labels.
+# "strict" keeps every label (rejections must change nothing). Without it the
+# labels a successful runtime PATCH owns are left out, so it asserts that
+# everything else (role:/model:/effort: included) stayed put.
 card_snapshot() {
   sbdd show "$1" --json | python3 -c '
 import json, sys
+strict = sys.argv[1] == "strict"
+owned = ("runtime:", "runtime-edit:", "override:", "launched-agent:",
+         "launched-fallback-for:")
 d = json.load(sys.stdin)
-others = sorted(l for l in d.get("labels", []) if not l.lower().startswith("runtime:"))
-print("%s|%s|%s" % (d.get("status", ""), d.get("priority", ""), ",".join(others)))'
+labels = sorted(l for l in d.get("labels", [])
+                if strict or not (l.lower() == "runtime-override"
+                                  or l.lower().startswith(owned)))
+print("%s|%s|%s" % (d.get("status", ""), d.get("priority", ""), ",".join(labels)))' "${2:-}"
 }
 
-# expect_unmodified <id> <snapshot-before> <what>
+# expect_unmodified <id> <snapshot-before> <what> [strict]
 expect_unmodified() {
   local after
-  if ! after=$(card_snapshot "$1"); then fail "$3: could not re-read card $1"; fi
+  if ! after=$(card_snapshot "$1" "${4:-}"); then fail "$3: could not re-read card $1"; fi
   [[ "$after" == "$2" ]] \
     || fail "$3: card $1 changed; before [$2] after [$after]"
 }
 
-# expect_runtime_labels <id> <single-lowercase-runtime-label> — the card must
-# carry exactly one runtime:* label and it must be the given one.
-expect_runtime_labels() {
+# expect_single_label <id> <lowercase-label> — the card must carry exactly one
+# label with that label's "<key>:" prefix and it must be the given one.
+expect_single_label() {
   sbdd show "$1" --json | python3 -c '
 import json, sys
 want = sys.argv[1]
+prefix = want.split(":", 1)[0] + ":"
 labels = [l.lower() for l in json.load(sys.stdin).get("labels", [])
-          if l.lower().startswith("runtime:")]
+          if l.lower().startswith(prefix)]
 if labels != [want]:
-    sys.exit("runtime labels %r, want exactly [%r]" % (labels, want))' "$2" \
-    || fail "$1: expected runtime labels to be exactly [$2]"
+    sys.exit("%s labels %r, want exactly [%r]" % (prefix, labels, want))' "$2" \
+    || fail "$1: expected exactly one label of that kind: $2"
+}
+
+# expect_agent_labels <id> <agent> — after a runtime change: exactly one
+# runtime: and exactly one override: label, both naming the agent.
+expect_agent_labels() {
+  expect_single_label "$1" "runtime:$2"
+  expect_single_label "$1" "override:$2"
 }
 
 # expect_json_error <body> <what>
@@ -125,18 +140,18 @@ if not (isinstance(d, dict) and d.get("error")):
     || fail "$2: expected a JSON error body, got: $1"
 }
 
-# expect_rejected <id> <raw-body> <what> <snapshot-before> — the PATCH must
-# come back non-2xx with a JSON error body and leave the card, including its
-# runtime: label, exactly as it was (acceptance #5).
+# expect_rejected <id> <raw-body> <what> — the PATCH must come back non-2xx
+# with a JSON error body and leave status, priority and ALL labels as they were
+# just before the request.
 expect_rejected() {
-  local id=$1 body=$2 what=$3 snap=$4
+  local id=$1 body=$2 what=$3 snap
+  snap=$(card_snapshot "$id" strict) || fail "$what: could not read card $id"
   do_patch "$id" "$body"
   if [[ "$PATCH_CODE" =~ ^2 ]]; then
     fail "$what: expected a non-2xx status, got $PATCH_CODE"
   fi
   expect_json_error "$PATCH_BODY" "$what"
-  expect_unmodified "$id" "$snap" "$what"
-  expect_runtime_labels "$id" "runtime:claude"
+  expect_unmodified "$id" "$snap" "$what" strict
   note "$what -> HTTP $PATCH_CODE, card untouched"
 }
 
@@ -228,8 +243,6 @@ CARD_REVIEW=$(sbdd_create "$CARD_REVIEW_TITLE" \
 [[ -n "$CARD_REVIEW" ]] || fail "could not create the review fixture card"
 
 SNAP_OK=$(card_snapshot "$CARD_OK")
-SNAP_CLOSED=$(card_snapshot "$CARD_CLOSED")
-SNAP_REVIEW=$(card_snapshot "$CARD_REVIEW")
 note "target=$CARD_OK closed=$CARD_CLOSED review=$CARD_REVIEW"
 
 # ---------------------------------------------------------------------------
@@ -279,24 +292,24 @@ if d.get("model") != "opus" or d.get("effort") != "high" or d.get("role") != "qa
 print("  · PATCH response: runtimeAgent=opencode-qa, model/effort/role intact")
 PYEOF
 
-expect_runtime_labels "$CARD_OK" "runtime:opencode-qa"
+expect_agent_labels "$CARD_OK" opencode-qa
 expect_unmodified "$CARD_OK" "$SNAP_OK" "success PATCH"
-note "bdd shows exactly one runtime: label (runtime:opencode-qa) and unchanged status/priority/model:/effort:/role: labels"
+note "bdd shows exactly one runtime: and override: label (opencode-qa) and unchanged status/priority/model:/effort:/role: labels"
 
 # Same-value PATCH again: must stay accepted and leave exactly one label (the
 # bdd add-before-remove ordering trap in normalizeRuntimeLabels).
 do_patch "$CARD_OK" '{"runtime":"opencode-qa"}'
 [[ "$PATCH_CODE" == "200" ]] \
   || fail "idempotent PATCH on $CARD_OK: HTTP $PATCH_CODE, want 200"
-expect_runtime_labels "$CARD_OK" "runtime:opencode-qa"
+expect_agent_labels "$CARD_OK" opencode-qa
 expect_unmodified "$CARD_OK" "$SNAP_OK" "idempotent PATCH"
-note "idempotent PATCH OK — still exactly one runtime: label"
+note "idempotent PATCH OK — still exactly one runtime: and override: label"
 
 # Restore the pre-selected agent the browser spec below expects on the pill.
 do_patch "$CARD_OK" '{"runtime":"claude"}'
 [[ "$PATCH_CODE" == "200" ]] \
   || fail "PATCH runtime=claude on $CARD_OK: HTTP $PATCH_CODE, want 200"
-expect_runtime_labels "$CARD_OK" "runtime:claude"
+expect_agent_labels "$CARD_OK" claude
 expect_unmodified "$CARD_OK" "$SNAP_OK" "restore PATCH"
 note "acceptance #3 and #4 OK"
 
@@ -304,23 +317,25 @@ note "acceptance #3 and #4 OK"
 step "PATCH rejection cases leave the card unmodified"
 # ---------------------------------------------------------------------------
 expect_rejected "$CARD_OK" '{"runtime":"no-such-agent"}' \
-  "unknown agent name" "$SNAP_OK"
+  "unknown agent name"
 expect_rejected "$CARD_OK" '{"runtime":""}' \
-  "empty runtime field" "$SNAP_OK"
+  "empty runtime field"
 expect_rejected "$CARD_OK" '{}' \
-  "missing runtime field" "$SNAP_OK"
+  "missing runtime field"
 expect_rejected "$CARD_OK" 'this is not json' \
-  "malformed JSON body" "$SNAP_OK"
+  "malformed JSON body"
 expect_rejected "$CARD_CLOSED" '{"runtime":"codex"}' \
-  "done-category card" "$SNAP_CLOSED"
+  "done-category card"
 expect_rejected "$CARD_REVIEW" '{"runtime":"codex"}' \
-  "review-of: card" "$SNAP_REVIEW"
+  "review-of: card"
 
+SNAP_BEFORE=$(card_snapshot "$CARD_OK" strict)
 do_patch "orcha-doesnotexist" '{"runtime":"codex"}'
 if [[ "$PATCH_CODE" =~ ^2 ]]; then
   fail "unknown card: expected a non-2xx status, got $PATCH_CODE"
 fi
 expect_json_error "$PATCH_BODY" "unknown card"
+expect_unmodified "$CARD_OK" "$SNAP_BEFORE" "unknown card" strict
 note "unknown card -> HTTP $PATCH_CODE"
 note "acceptance #5 OK"
 
@@ -336,16 +351,27 @@ if [[ "$UI_AVAILABLE" == 1 ]]; then
   export TEST_UI_CURRENT_AGENT="claude"
   export TEST_UI_TARGET_AGENT="codex"
 
-  (cd "${REPO_ROOT}/tools/browser-tests" && \
-    node "$PLAYWRIGHT_BIN" test tests/issue-modal-runtime.spec.js) \
-    || { tail -30 "$DAEMON_LOG" >&2; fail "Playwright issue-modal-runtime spec failed"; }
-  note "Playwright spec passed"
+  # run_spec [playwright args...]
+  run_spec() {
+    (cd "${REPO_ROOT}/tools/browser-tests" && \
+      node "$PLAYWRIGHT_BIN" test tests/issue-modal-runtime.spec.js "$@") \
+      || { tail -30 "$DAEMON_LOG" >&2; fail "Playwright issue-modal-runtime spec failed"; }
+  }
 
-  # The spec saved runtime=codex through the real dialog -> PATCH -> store
-  # path; prove it reached bdd, not just the dashboard state.
-  expect_runtime_labels "$CARD_OK" "runtime:codex"
+  # The spec saves through the real dialog -> PATCH -> store path; prove each
+  # change reached bdd, not just the dashboard state.
+  run_spec
+  expect_agent_labels "$CARD_OK" codex
   expect_unmodified "$CARD_OK" "$SNAP_OK" "UI runtime change"
-  note "UI runtime change persisted in bdd (acceptance #3/#6 wiring OK)"
+  note "UI runtime change persisted in bdd"
+
+  # Second change: the new override tag must replace the first one.
+  export TEST_UI_CURRENT_AGENT="codex"
+  export TEST_UI_TARGET_AGENT="opencode-qa"
+  run_spec --grep "save changes the runtime"
+  expect_agent_labels "$CARD_OK" opencode-qa
+  expect_unmodified "$CARD_OK" "$SNAP_OK" "second UI runtime change"
+  note "second UI runtime change replaced the override: label"
 else
   note "SKIP browser assertions: playwright not installed"
 fi
