@@ -487,10 +487,21 @@ func TestIssueRuntimeHandler_OverrideDisplayLabel(t *testing.T) {
 			mux := newRuntimeTestMux(reg, lister)
 			mux.Handle("GET /api/issue/{id}", IssueDetailHandler(lister, nil))
 			mux.Handle("/api/status", StatusHandler(lister, 1, nil, nil))
+			closed := false
 			serve := func(method, path, body string, out any) {
 				t.Helper()
 				w := httptest.NewRecorder()
 				mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+				want := http.StatusOK
+				switch {
+				case strings.Contains(body, "not-an-agent"):
+					want = http.StatusBadRequest
+				case method == http.MethodPatch && closed:
+					want = http.StatusConflict
+				}
+				if w.Code != want {
+					t.Fatalf("%s %s %s: code = %d, want %d: %s", method, path, body, w.Code, want, w.Body)
+				}
 				if out == nil {
 					return
 				}
@@ -527,7 +538,27 @@ func TestIssueRuntimeHandler_OverrideDisplayLabel(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// cleanupSave saves the current runtime over a duplicate label.
+			cleanupSave := func() {
+				t.Helper()
+				if _, err := store.AddLabel(ctx, card.ID, "Runtime:CLAUDE"); err != nil {
+					t.Fatal(err)
+				}
+				patch("claude")
+				got := labelsWithPrefix(getCardLabels(t, store, card.ID), "runtime:")
+				if len(got) != 1 {
+					t.Fatalf("runtime labels after cleanup = %q, want one", got)
+				}
+				// Restore the canonical form for the CLI edits below.
+				if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{
+					AddLabels: []string{"runtime:claude"}, RemoveLabels: []string{"Runtime:CLAUDE"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 
+			check("")
+			cleanupSave()
 			check("")
 			patch("claude") // unchanged runtime
 			patch("not-an-agent")
@@ -544,6 +575,10 @@ func TestIssueRuntimeHandler_OverrideDisplayLabel(t *testing.T) {
 			patch("claude")
 			check("claude", "override:claude")
 
+			// Cleaning up a duplicate runtime: label is not a new choice.
+			cleanupSave()
+			check("claude", "override:claude")
+
 			// A CLI edit hides the tag; choosing the stored value keeps one.
 			cliRuntime("claude", "codex-director")
 			check("", "override:claude")
@@ -556,6 +591,7 @@ func TestIssueRuntimeHandler_OverrideDisplayLabel(t *testing.T) {
 			if _, err := store.CloseCard(ctx, card.ID, "", "finished"); err != nil {
 				t.Fatal(err)
 			}
+			closed = true
 			patch("codex-director") // rejected
 			check("claude", "override:claude")
 			if !slices.Contains(getCardLabels(t, store, card.ID), "override-max-rounds:20") {
