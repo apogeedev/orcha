@@ -72,9 +72,11 @@ type Issue struct {
 	Fallback       bool   `json:"fallback"`
 	RequestedAgent string `json:"requestedAgent,omitempty"`
 	FallbackFor    string `json:"fallbackFor,omitempty"`
-	Round          int    `json:"round,omitempty"`
-	Window         string `json:"window,omitempty"`
-	Human          bool   `json:"human,omitempty"`
+	// RuntimeOverride is the runtime a human last chose, for display only.
+	RuntimeOverride string `json:"runtimeOverride,omitempty"`
+	Round           int    `json:"round,omitempty"`
+	Window          string `json:"window,omitempty"`
+	Human           bool   `json:"human,omitempty"`
 }
 
 // Stats is the headline counts row.
@@ -287,6 +289,8 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 			Fallback:       worker.fallback,
 			RequestedAgent: worker.requested,
 			FallbackFor:    worker.fallbackFor,
+
+			RuntimeOverride: runtimeOverrideOf(r.Labels),
 		}
 		switch mode {
 		case roundAlways:
@@ -341,6 +345,15 @@ func labelValue(labels []string, prefix string) string {
 // requestedAgent returns the agent named by the card's runtime: label.
 func requestedAgent(labels []string) string {
 	return labelValue(labels, "runtime:")
+}
+
+// runtimeOverrideOf returns the agent named by the card's override: label, or
+// "" when it no longer matches runtime: (e.g. after a bdd CLI edit).
+func runtimeOverrideOf(labels []string) string {
+	if v := labelValue(labels, dispatch.OverrideDisplayLabelPrefix); v == requestedAgent(labels) {
+		return v
+	}
+	return ""
 }
 
 // workerAgent describes the agent a card's worker runs on.

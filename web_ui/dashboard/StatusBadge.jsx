@@ -103,6 +103,24 @@ function FallbackPill({ fallback, fallbackFor }) {
   );
 }
 
+// OverrideChip shows the runtime a human chose; it does not describe the
+// running agent.
+function OverrideChip({ agent }) {
+  if (!agent) return null;
+  const s = STATUS_STYLES.queued;
+  return (
+    <span
+      data-testid="override-chip"
+      title={`runtime set to ${agent}; applies from the next run after the change`}
+      style={{
+        display: 'inline-flex', alignItems: 'center',
+        padding: '2px 7px', borderRadius: 9999,
+        fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
+        background: s.bg, color: s.color, border: `1px solid ${s.border}`,
+      }}>override:{agent}</span>
+  );
+}
+
 function HumanChip({ human }) {
   if (!human) return null;
   const s = HUMAN_STYLE;
@@ -136,4 +154,4 @@ function IssueId({ id, active }) {
   );
 }
 
-Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, FallbackPill, HumanChip, RoleTag, IssueId, STATUS_STYLES });
+Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, FallbackPill, OverrideChip, HumanChip, RoleTag, IssueId, STATUS_STYLES });

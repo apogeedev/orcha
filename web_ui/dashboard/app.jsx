@@ -228,6 +228,7 @@ function KanbanCard({ issue, col, onCardClick }) {
         <ModelChip model={issue.model} />
         <EffortChip effort={issue.effort} />
         <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
+        <OverrideChip agent={issue.runtimeOverride} />
       </div>
     </div>
   );
@@ -1101,7 +1102,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     </div>
   );
 
-  const chipsRow = data && (data.role || data.runtime || data.model || data.effort || data.human) && (
+  const chipsRow = data && (data.role || data.runtime || data.model || data.effort || data.human || data.runtimeOverride) && (
     <div style={{
       display: 'flex', gap: 4, flexWrap: 'wrap',
       padding: '8px 14px',
@@ -1115,6 +1116,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
       <ModelChip model={data.model} />
       <EffortChip effort={data.effort} />
       <FallbackPill fallback={data.fallback} fallbackFor={data.fallbackFor} />
+      <OverrideChip agent={data.runtimeOverride} />
     </div>
   );
 

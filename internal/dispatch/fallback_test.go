@@ -343,12 +343,15 @@ func TestRuntimeOverrideReevaluatedOnceOnResume(t *testing.T) {
 	h.resubmitForNextRound(impl.ID)
 	h.pass()
 	h.overrideRuntime(impl.ID, "claude", "claude-director")
+	if _, err := h.store.AddLabel(h.ctx, impl.ID, OverrideDisplayLabelPrefix+"claude-director"); err != nil {
+		t.Fatal(err)
+	}
 	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
 	h.pass()
 	if got := h.workerAgent(impl.ID); got != "codex-rev" {
 		t.Fatalf("resume agent = %s, want codex-rev", got)
 	}
-	wantLabels(t, h, impl.ID, "runtime:claude-director", "fallback-agent:codex-rev", "model:rev-model")
+	wantLabels(t, h, impl.ID, "runtime:claude-director", "fallback-agent:codex-rev", "model:rev-model", "override:claude-director")
 	c := h.card(impl.ID)
 	if hasLabel(c.Labels, RuntimeOverrideLabel) || effortOf(*c) != "" {
 		t.Fatalf("labels = %v, want no override marker and no effort", c.Labels)

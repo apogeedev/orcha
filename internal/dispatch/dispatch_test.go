@@ -1880,7 +1880,7 @@ func TestReviewCardInReadyViewNeverGetsImplementerKickoff(t *testing.T) {
 func TestMirrorableFilterLabels(t *testing.T) {
 	t.Parallel()
 	got := mirrorableFilterLabels(
-		[]string{"pilot", " ", "role:qa", "runtime:claude", "review-of:x", "review-approved", "review-changes-needed", "human", "orcha-selftest", "pilot", "extra"},
+		[]string{"pilot", " ", "role:qa", "runtime:claude", "review-of:x", "review-approved", "review-changes-needed", "human", "orcha-selftest", "override:codex", " Override:claude ", "pilot", "extra"},
 		[]string{"review-of:i", "role:qa", "runtime:codex"},
 	)
 	want := []string{"pilot", "extra"}

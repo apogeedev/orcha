@@ -84,7 +84,8 @@ type IssueRuntimeStore interface {
 // IssueRuntimeHandler returns an http.Handler for PATCH /api/issue/{id} with
 // body {"runtime": "<agent-name>"}: it replaces the card's runtime: label
 // (when it changes, also dropping any fallback-agent: label and adding
-// runtime-override and a new runtime-edit: value) and nothing else. Changing the runtime affects only the NEXT run of the
+// runtime-override and a new runtime-edit: value, and replacing any override:
+// label with the display-only override:<agent>) and nothing else. Changing the runtime affects only the NEXT run of the
 // card — nothing here kills, restarts, or signals any agent — and it never
 // touches model:/effort: (the daemon rewrites those at the next spawn) or
 // any other card field.
@@ -161,6 +162,14 @@ func IssueRuntimeHandler(registry *agentcfg.Registry, store IssueRuntimeStore, l
 		if len(stale) > 0 || !canonical {
 			in.AddLabels = append(in.AddLabels, dispatch.RuntimeOverrideLabel,
 				dispatch.RuntimeEditLabelPrefix+strings.ToLower(rand.Text()))
+			override := dispatch.OverrideDisplayLabelPrefix + agent.Name
+			in.AddLabels = append(in.AddLabels, override)
+			for _, l := range card.Labels {
+				// Additions run before removals: keep an identical label.
+				if l != override && strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), dispatch.OverrideDisplayLabelPrefix) {
+					in.RemoveLabels = append(in.RemoveLabels, l)
+				}
+			}
 			for _, l := range card.Labels {
 				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(l)), dispatch.RuntimeEditLabelPrefix) {
 					in.RemoveLabels = append(in.RemoveLabels, l)

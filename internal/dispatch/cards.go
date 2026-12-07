@@ -30,6 +30,11 @@ const RuntimeOverrideLabel = "runtime-override"
 // when all other labels ended up as they were.
 const RuntimeEditLabelPrefix = "runtime-edit:"
 
+// OverrideDisplayLabelPrefix records, for the dashboard only, the agent a human
+// last chose as the card's runtime. It outlives launches and closing; dispatch
+// never reads it to choose an agent.
+const OverrideDisplayLabelPrefix = "override:"
+
 // Complete label vocabulary the 2.0 dispatcher attaches meaning to. Role and
 // runtime selection read only these labels; nothing is parsed from titles.
 const (

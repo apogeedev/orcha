@@ -114,6 +114,7 @@ attaches meaning to:
 | `review-approved` | Current review verdict | Reviewer |
 | `review-changes-needed` | Current review verdict | Reviewer |
 | `human` | Stop automation pending a human decision | Daemon (`HumanCard`) or human |
+| `override:<agent>` | Display only: the runtime last chosen from the dashboard. Dispatch never reads it to choose an agent | Daemon (dashboard runtime change) |
 | `orcha-selftest` | Bypass review for an Orcha dogfood task | Test harness |
 | `override-max-rounds:<N>` | Per-card review-round cap, replacing the default for this implementation card only | Human |
 
@@ -469,14 +470,19 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
   setup, voids that launch decision, even if it restored the earlier runtime
   name. A card that has no `launched-agent:` record (launched before the label
   existed) gets one from its previous labels when its runtime is changed, unless
-  it is open with no worktree.
+  it is open with no worktree. The change also sets `override:<agent>`,
+  replacing any earlier one. That label is display-only (dispatch never reads
+  it to choose an agent), survives launches and closing, and is never copied to
+  review cards.
 - **Dashboard.** Worker views show the `fallback-agent:` agent, else the
   `runtime:` agent. While a runtime override is pending on a card that is not
   open, they show the `launched-agent:` agent instead. So that its fallback
   pill survives, the edit that drops `fallback-agent:` records the replaced
   agent as `launched-fallback-for:<name>`. In the API, `requestedAgent` is
   always the current `runtime:` value and `fallbackFor` (the pill's tooltip)
-  is the agent the launch replaced.
+  is the agent the launch replaced. Status cards and the card modal show an
+  `override:<agent>` tag (API `runtimeOverride`) while the `override:` value
+  equals the current `runtime:` value.
 - **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
   and OpenCode continuation) do not re-evaluate usage (except after a runtime
   override): they use the `fallback-agent:` agent when present, otherwise the

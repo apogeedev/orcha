@@ -468,3 +468,99 @@ func TestIssueRuntimeHandler_RecordsUnrecordedLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueRuntimeHandler_OverrideDisplayLabel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reg := newRuntimeTestRegistry(t)
+	for _, status := range []bdd.Status{bdd.StatusInProgress, bdd.StatusAwaitingReview} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			store, lister := newRuntimeTestStore(t)
+			card := mustCreateWebAPITestCard(t, store, "live")
+			if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{
+				Status:    &status,
+				AddLabels: []string{"runtime:claude", "launched-agent:claude", "override-max-rounds:20"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			mux := newRuntimeTestMux(reg, lister)
+			mux.Handle("GET /api/issue/{id}", IssueDetailHandler(lister, nil))
+			mux.Handle("/api/status", StatusHandler(lister, 1, nil, nil))
+			serve := func(method, path, body string, out any) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+				if out == nil {
+					return
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+					t.Fatalf("%s: %v: %s", path, err, w.Body)
+				}
+			}
+			patch := func(name string) {
+				t.Helper()
+				serve(http.MethodPatch, "/api/issue/"+card.ID, `{"runtime":"`+name+`"}`, nil)
+			}
+			check := func(shown string, stored ...string) {
+				t.Helper()
+				if got := labelsWithPrefix(getCardLabels(t, store, card.ID), "override:"); !slices.Equal(got, stored) {
+					t.Errorf("override labels = %q, want %q", got, stored)
+				}
+				var d IssueDetail
+				var st StatusResponse
+				serve(http.MethodGet, "/api/issue/"+card.ID, "", &d)
+				serve(http.MethodGet, "/api/status", "", &st)
+				issues := slices.Concat(st.Issues.InProgress, st.Issues.InReview, st.Issues.Done)
+				if len(issues) != 1 {
+					t.Fatalf("status issues = %+v", st.Issues)
+				}
+				if d.RuntimeOverride != shown || issues[0].RuntimeOverride != shown {
+					t.Errorf("runtimeOverride = %q / %q, want %q", d.RuntimeOverride, issues[0].RuntimeOverride, shown)
+				}
+			}
+			cliRuntime := func(from, to string) {
+				t.Helper()
+				if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{
+					AddLabels: []string{"runtime:" + to}, RemoveLabels: []string{"runtime:" + from},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			check("")
+			patch("claude") // unchanged runtime
+			patch("not-an-agent")
+			check("")
+
+			patch("codex-director")
+			check("codex-director", "override:codex-director")
+			var d IssueDetail
+			serve(http.MethodGet, "/api/issue/"+card.ID, "", &d)
+			if d.Runtime != "claude" {
+				t.Errorf("runtime = %q, want the live claude", d.Runtime)
+			}
+
+			patch("claude")
+			check("claude", "override:claude")
+
+			// A CLI edit hides the tag; choosing the stored value keeps one.
+			cliRuntime("claude", "codex-director")
+			check("", "override:claude")
+			patch("claude")
+			check("claude", "override:claude")
+
+			if _, err := store.RemoveLabel(ctx, card.ID, dispatch.RuntimeOverrideLabel); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.CloseCard(ctx, card.ID, "", "finished"); err != nil {
+				t.Fatal(err)
+			}
+			patch("codex-director") // rejected
+			check("claude", "override:claude")
+			if !slices.Contains(getCardLabels(t, store, card.ID), "override-max-rounds:20") {
+				t.Error("override-max-rounds label lost")
+			}
+		})
+	}
+}

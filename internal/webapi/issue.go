@@ -41,6 +41,7 @@ type IssueDetail struct {
 	Fallback         bool              `json:"fallback"`
 	RequestedAgent   string            `json:"requestedAgent,omitempty"`
 	FallbackFor      string            `json:"fallbackFor,omitempty"`
+	RuntimeOverride  string            `json:"runtimeOverride,omitempty"`
 	Title            string            `json:"title"`
 	Status           string            `json:"status"`
 	Description      string            `json:"description"`
@@ -117,6 +118,8 @@ func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logge
 		Fallback:       worker.fallback,
 		RequestedAgent: worker.requested,
 		FallbackFor:    worker.fallbackFor,
+
+		RuntimeOverride: runtimeOverrideOf(rec.Labels),
 
 		ID:           rec.ID,
 		Title:        rec.Title,
