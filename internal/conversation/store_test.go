@@ -1525,6 +1525,74 @@ func TestRealExitPlanModeHook_CreatesSeparateActionableRowWhileDraftPending(t *t
 	}
 }
 
+// TestDraftExitPlanMode_NewRoundGetsOwnRow verifies that once a submitted plan
+// has been answered, the next plan-file Write starts a new draft row instead of
+// overwriting the finished round's draft — including when that old draft was
+// delivered late, after the plan it previews. Further Writes in the new round
+// must still update the new row in place.
+func TestDraftExitPlanMode_NewRoundGetsOwnRow(t *testing.T) {
+	t.Parallel()
+
+	oldDraft := synthToolCallEvent("ExitPlanMode", "orcha-draft-round1")
+	realPlan := synthToolCallEvent("ExitPlanMode", "orcha-synth-round1")
+	// No ToolName: synthetic results may not carry one.
+	result := MessageEvent{
+		Role:        "tool_result",
+		ToolCallID:  realPlan.ToolCallID,
+		PayloadJSON: `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"orcha-synth-round1","is_error":true,"content":"rejected"}]}}`,
+		Ts:          time.Now().UTC(),
+	}
+
+	tests := []struct {
+		name          string
+		firstRound    []MessageEvent
+		oldDraftIndex int
+	}{
+		{"draft before plan", []MessageEvent{oldDraft, realPlan, result}, 0},
+		{"draft delivered after plan", []MessageEvent{realPlan, oldDraft, result}, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := openTestStore(t)
+			ctx := context.Background()
+
+			const cardID = "director:sess-draft-rounds"
+			if _, err := s.GetOrCreateConversation(ctx, cardID, "Draft rounds", ""); err != nil {
+				t.Fatalf("GetOrCreateConversation: %v", err)
+			}
+			add := func(ev MessageEvent) {
+				t.Helper()
+				if err := s.AppendSyntheticMessages(ctx, cardID, []MessageEvent{ev}); err != nil {
+					t.Fatalf("AppendSyntheticMessages (%s %s): %v", ev.Role, ev.ToolCallID, err)
+				}
+			}
+			for _, ev := range tc.firstRound {
+				add(ev)
+			}
+
+			for _, id := range []string{"orcha-draft-round2a", "orcha-draft-round2b"} {
+				newDraft := synthToolCallEvent("ExitPlanMode", id)
+				add(newDraft)
+
+				msgs, total, err := s.ListMessages(ctx, cardID, 0, 100)
+				if err != nil {
+					t.Fatalf("ListMessages after %s: %v", id, err)
+				}
+				if total != 4 {
+					t.Fatalf("after %s: rows = %d, want 4 (first round + one new draft)", id, total)
+				}
+				if got := msgs[tc.oldDraftIndex].PayloadJSON; got != oldDraft.PayloadJSON {
+					t.Errorf("after %s: old draft row changed: got %q", id, got)
+				}
+				if got := msgs[3].PayloadJSON; got != newDraft.PayloadJSON {
+					t.Errorf("after %s: last row = %q, want the new draft", id, got)
+				}
+			}
+		})
+	}
+}
+
 // TestSyntheticExitPlanModeAlreadyPending_UpdatesToolCallIDWithPayload is the
 // regression test for the SQL/payload id-divergence fix: when
 // syntheticExitPlanModeAlreadyPending refreshes a pending synthetic row's

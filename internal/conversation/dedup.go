@@ -168,6 +168,15 @@ func dedupSyntheticExitPlanMode(ctx context.Context, tx *sql.Tx, cardID string, 
 // hook create its own actionable row even if a draft is already pending — the
 // draft must never be mistaken for (or clobbered by) the authoritative plan.
 //
+// A draft row never gets a tool_result of its own, so "unresolved" alone does
+// not say which planning round it belongs to. A draft event therefore only
+// matches a draft row that comes after every non-draft ExitPlanMode call for
+// the card and after every tool_result of those calls (matched by tool_call_id,
+// since synthetic results may carry no tool_name). The results matter as well
+// as the calls: a draft delivered late, after its own plan was submitted, still
+// belongs to that finished round. With no such row the caller inserts a new one,
+// so the next round's draft lands below the plan it replaces.
+//
 // When the existing row is itself synthetic (orcha-synth-* or orcha-draft-*),
 // its payload_json AND tool_call_id are updated to the latest values so the
 // two never diverge. When it is real (toolu_*), it is left untouched — the
@@ -184,8 +193,22 @@ func syntheticExitPlanModeAlreadyPending(ctx context.Context, tx *sql.Tx, cardID
 		          WHERE r.card_id = m.card_id AND r.role = 'tool_result'
 		                AND r.tool_call_id = m.tool_call_id
 		      )`
+	args := []any{cardID}
 	if isDraft {
-		query += ` AND m.tool_call_id LIKE 'orcha-draft-%'`
+		query += ` AND m.tool_call_id LIKE 'orcha-draft-%'
+		      AND m.seq > COALESCE((
+		          SELECT MAX(s.seq) FROM messages s
+		          WHERE s.card_id = ? AND (
+		              (s.role = 'tool_call' AND s.tool_name = 'ExitPlanMode'
+		               AND (s.tool_call_id IS NULL OR s.tool_call_id NOT LIKE 'orcha-draft-%'))
+		              OR (s.role = 'tool_result' AND s.tool_call_id IN (
+		                  SELECT p.tool_call_id FROM messages p
+		                  WHERE p.card_id = ? AND p.role = 'tool_call' AND p.tool_name = 'ExitPlanMode'
+		                        AND p.tool_call_id NOT LIKE 'orcha-draft-%'
+		              ))
+		          )
+		      ), 0)`
+		args = append(args, cardID, cardID)
 	} else {
 		query += ` AND (m.tool_call_id IS NULL OR m.tool_call_id NOT LIKE 'orcha-draft-%')`
 	}
@@ -193,7 +216,7 @@ func syntheticExitPlanModeAlreadyPending(ctx context.Context, tx *sql.Tx, cardID
 
 	var rowID int64
 	var rowCallID string
-	err := tx.QueryRowContext(ctx, query, cardID).Scan(&rowID, &rowCallID)
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&rowID, &rowCallID)
 	if err != nil {
 		return false
 	}

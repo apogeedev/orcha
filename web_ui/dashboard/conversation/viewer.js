@@ -227,6 +227,40 @@ function collectSuppressedPlanEchoSeqs(rows, toolViews) {
   return suppressed
 }
 
+// A draft is the live preview the server stores for a plan-file Write: an
+// ExitPlanMode tool_call with an orcha-draft-* id. The submitted plan always
+// gets its own row, and no tool_result ever references a draft.
+function isDraftPlanView(view) {
+  if (!view || !isExitPlanModeTool(view.toolName)) return false
+  const block = claudeToolUseBlock(view.toolCall.payload)
+  const id = block && (block.tool_use_id || block.id)
+  return typeof id === 'string' && id.startsWith('orcha-draft-')
+}
+
+// collectHiddenPlanDraftSeqs marks every draft except the one, if any, that
+// previews a plan not submitted yet: the newest draft, provided it comes after
+// the latest real plan and that plan's result. While the latest real plan is
+// still unanswered, all drafts are hidden. "Newest" and "after" compare seq,
+// not array position: an open tab keeps rows in arrival order, which can differ
+// from the timeline.
+function collectHiddenPlanDraftSeqs(toolViews) {
+  const draftSeqs = []
+  let latestPlan = null
+  for (const [seq, view] of toolViews) {
+    if (!isExitPlanModeTool(view.toolName)) continue
+    if (isDraftPlanView(view)) draftSeqs.push(seq)
+    else if (!latestPlan || seq > latestPlan.toolCall.seq) latestPlan = view
+  }
+  let roundStart = -Infinity
+  if (latestPlan) {
+    roundStart = latestPlan.toolResult
+      ? Math.max(latestPlan.toolCall.seq, latestPlan.toolResult.seq)
+      : Infinity
+  }
+  const newestDraft = Math.max(...draftSeqs)
+  return new Set(draftSeqs.filter(seq => seq !== newestDraft || seq <= roundStart))
+}
+
 /* ── buildToolCallViews ──────────────────────────────────────────── */
 
 function buildToolCallViews(rows) {
@@ -884,7 +918,7 @@ function ToolCall({ view }) {
 
 function PlanBlock({ view }) {
   const plan = getExitPlanModePlan(view.argInput)
-  const status = view.toolResult ? (view.outputIsError ? 'Plan declined' : 'Plan approved') : 'Plan proposed'
+  const status = view.toolResult ? (view.outputIsError ? 'Plan declined' : 'Plan approved') : (isDraftPlanView(view) ? 'Plan draft' : 'Plan proposed')
   if (!plan.trim()) return <ToolCall view={view} />
   return (
     <div className={`cv-message cv-message--plan${view.outputIsError ? ' failed' : ''}`}>
@@ -1458,7 +1492,7 @@ function LegacyConversation({ cardId }) {
 
 /* ── MessageList ─────────────────────────────────────────────────── */
 
-function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs) {
+function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs) {
   const rowKey = `m-${messageKey(row)}`
   if (row.role === 'session_meta' || row.role === 'tool_result') return null
   if (row.role === 'opencode_todo') return { kind: 'opencode_todo', row, key: rowKey }
@@ -1480,7 +1514,7 @@ function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs) {
   if (row.role === 'reasoning') return showReasoning ? { kind: 'reasoning', row, key: rowKey } : null
   if (row.role === 'tool_call') {
     const view = toolViews.get(row.seq)
-    if (!view) return null
+    if (!view || hiddenDraftSeqs.has(row.seq)) return null
     if (isExitPlanModeTool(view.toolName)) return { kind: 'plan', view, key: rowKey }
     if (isAskUserQuestionTool(view.toolName)) return { kind: 'askuserquestion', view, key: rowKey }
     return { kind: view.toolName === 'apply_patch' ? 'apply_patch' : 'tool', view, key: rowKey }
@@ -1562,9 +1596,10 @@ function MessageList({ messages, showReasoning, answerUrl, workerStartedAt, answ
     }
     const toolViews = buildToolCallViews(messages)
     const suppressedEchoSeqs = collectSuppressedPlanEchoSeqs(messages, toolViews)
+    const hiddenDraftSeqs = collectHiddenPlanDraftSeqs(toolViews)
     const raw = messages.map(row => {
       if (row.role === 'opencode_todo' && row.seq !== lastTodoSeq) return null
-      return classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs)
+      return classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs)
     }).filter(Boolean)
     return stampAvatars(coalesceToolClusters(raw))
   }, [messages, showReasoning])
