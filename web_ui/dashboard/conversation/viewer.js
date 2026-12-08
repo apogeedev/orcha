@@ -1142,7 +1142,8 @@ function AskUserQuestionWidget({ view, answerUrl, superseded, workerStartedAt, a
   function setCustomText(qIdx, text, multiSelect) {
     setAnswers(prev => {
       const next = [...prev]
-      next[qIdx] = (!multiSelect && text !== '')
+      // With allowNotes the text accompanies a selected option.
+      next[qIdx] = (!multiSelect && !questions[qIdx]?.allowNotes && text !== '')
         ? { ...next[qIdx], customText: text, selectedOptions: [], otherSelected: true }
         : { ...next[qIdx], customText: text }
       return next
@@ -1201,7 +1202,7 @@ function AskUserQuestionWidget({ view, answerUrl, superseded, workerStartedAt, a
           <div className="cv-askq__body">
             {questions.map((q, qIdx) => {
               const ans = answers[qIdx] || { selectedOptions: [], customText: '', otherSelected: false }
-              const otherOn = ans.otherSelected || ans.customText !== ''
+              const otherOn = q.allowNotes && ans.selectedOptions.length > 0 ? false : ans.otherSelected || ans.customText !== ''
               const inputName = `askq-${toolUseId || qIdx}-q${qIdx}`
               const isPreviewLayout = isAUQPreviewLayout(q)
               return (
@@ -1235,11 +1236,11 @@ function AskUserQuestionWidget({ view, answerUrl, superseded, workerStartedAt, a
                         onChange={() => toggleOther(qIdx, q.multiSelect)}
                         disabled={locked}
                       />
-                      <span className="cv-askq__opt-label cv-askq__opt-label--dim">{isPreviewLayout ? 'Notes' : 'Other'}</span>
+                      <span className="cv-askq__opt-label cv-askq__opt-label--dim">{q.allowNotes ? 'Note' : isPreviewLayout ? 'Notes' : 'Other'}</span>
                       <input
                         type="text"
                         className="cv-askq__other-input"
-                        placeholder={isPreviewLayout ? 'Custom guidance…' : 'Custom answer…'}
+                        placeholder={q.allowNotes ? 'Optional note, or your own answer…' : isPreviewLayout ? 'Custom guidance…' : 'Custom answer…'}
                         value={ans.customText}
                         onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)}
                         ref={el => { otherInputRefs.current[qIdx] = el }}

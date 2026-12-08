@@ -971,6 +971,7 @@ var codexMenuRowRe = regexp.MustCompile(`^(?:›\s+)?(\d+)\.\s+(.+)$`)
 
 // DetectCodex parses the bottom portion of a codex TUI pane and returns the
 // detected approval dialog, or nil when:
+//   - the pane shows a request_user_input form (see ParseCodexQuestionForm),
 //   - no numbered menu rows with the › cursor are found in the bottom scan window, or
 //   - the pane shows no approval dialog (e.g. yolo-mode panes, idle panes).
 //
@@ -993,7 +994,7 @@ var codexMenuRowRe = regexp.MustCompile(`^(?:›\s+)?(\d+)\.\s+(.+)$`)
 // call this function.
 func DetectCodex(pane string) *PendingPrompt {
 	lines := lastNonEmptyLines(pane, bottomScanLines)
-	if IsPlanDialog(pane) {
+	if IsPlanDialog(pane) || DetectCodexQuestionForm(pane) {
 		return nil
 	}
 

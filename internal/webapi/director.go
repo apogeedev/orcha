@@ -474,6 +474,19 @@ type directorUsageLimitJSON struct {
 // AskUserQuestion form but no unresolved AskUserQuestion tool_call row exists
 // for the session — i.e. the managed PreToolUse hook did not deliver the
 // structured event the dashboard's AUQ widget depends on.
+const codexQuestionDiagnosticMessage = "Codex is asking a question, but its details have not been received yet. If they do not appear, answer in the terminal."
+
+// codexSessionChecker is the optional runtime surface that lets messages name
+// the right agent.
+type codexSessionChecker interface {
+	IsCodexSession(ctx context.Context, sessionID string) bool
+}
+
+func isCodexSession(ctx context.Context, rt any, sessionID string) bool {
+	c, ok := rt.(codexSessionChecker)
+	return ok && c.IsCodexSession(ctx, sessionID)
+}
+
 const askUserQuestionDiagnosticMessage = "AskUserQuestion is visible, but its structured PreToolUse event was not received. Check the managed hook with `orcha doctor`."
 
 // directorMessageJSON is the JSON shape for a session message.
@@ -1026,6 +1039,9 @@ func directorGetSessionHandler(store *directorsess.Store, convStore *conversatio
 			}
 			if !hasRow {
 				out.AskUserQuestionDiagnostic = askUserQuestionDiagnosticMessage
+				if isCodexSession(r.Context(), rt, id) {
+					out.AskUserQuestionDiagnostic = codexQuestionDiagnosticMessage
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1694,6 +1710,11 @@ func directorAnswerQuestionHandler(store *directorsess.Store, convStore *convers
 			}
 		}
 
+		agentName := "Claude"
+		if isCodexSession(r.Context(), rt, id) {
+			agentName = "Codex"
+		}
+
 		if err := rt.AnswerQuestion(r.Context(), id, body.Questions, body.Answers); err != nil {
 			logger.Warn("api.director.answer.error", "id", id, "err", err)
 			// The runtime cannot drive some requested inputs at all: a
@@ -1730,13 +1751,13 @@ func directorAnswerQuestionHandler(store *directorsess.Store, convStore *convers
 			}
 			if !ok {
 				logger.Warn("api.director.answer.result_timeout", "id", id, "request_id", body.RequestID)
-				writeJSONError(w, http.StatusGatewayTimeout, errors.New("answer sent but Claude did not record it; retry"))
+				writeJSONError(w, http.StatusGatewayTimeout, errors.New("answer sent but "+agentName+" did not record it; retry"))
 				return
 			}
 			rejected, mismatches := checkAUQResult(r.Context(), convStore, convKey, resolvedID, body.Questions, body.Answers,
 				logger.With("id", id, "request_id", resolvedID), "api.director.answer")
 			if rejected {
-				writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by Claude; check the session for clarification"))
+				writeJSONError(w, http.StatusUnprocessableEntity, errors.New("answer rejected by "+agentName+"; check the session for clarification"))
 				return
 			}
 			if len(mismatches) > 0 {
@@ -1825,7 +1846,7 @@ func checkAUQResult(ctx context.Context, convStore *conversation.Store, convKey,
 		want := answers[i]
 		got := parsed[i]
 		if stringSetsEqual(want.SelectedOptions, got.SelectedOptions) &&
-			strings.TrimSpace(want.CustomText) == strings.TrimSpace(got.CustomText) {
+			directorsess.CodexNoteText(want.CustomText) == directorsess.CodexNoteText(got.CustomText) {
 			continue
 		}
 		logger.Warn(event+".selection_mismatch",

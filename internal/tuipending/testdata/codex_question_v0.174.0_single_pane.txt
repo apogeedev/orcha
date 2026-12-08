@@ -1,0 +1,9 @@
+  Question 1/1 (1 unanswered)
+  Which platform?
+
+  › 1. Web (Recommended)  Use a web browser.
+    2. Desktop            Use a desktop application.
+    3. None of the above  Optionally, add details in notes (tab)
+
+  tab to add notes | enter to submit answer | esc to interrupt
+

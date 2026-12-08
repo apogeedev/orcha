@@ -485,6 +485,12 @@ func (s *Store) AppendMessages(ctx context.Context, cardID, windowID, rendered s
 			}
 		}
 
+		if isCodexTurnStart(ev) {
+			if err := abandonPendingQuestions(ctx, tx, cardID, ev.Ts); err != nil {
+				return err
+			}
+		}
+
 		var seq int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE card_id = ?`,
@@ -505,6 +511,13 @@ func (s *Store) AppendMessages(ctx context.Context, cardID, windowID, rendered s
 					 WHERE card_id = ? AND role = 'tool_call' AND tool_call_id = ?
 					 ORDER BY seq DESC LIMIT 1`,
 					cardID, ev.ToolCallID).Scan(&toolName)
+			}
+		}
+
+		// Done here because only here is the output's tool name known.
+		if ev.Role == "tool_result" && toolName == "AskUserQuestion" {
+			if err := convertCodexQuestionResult(ctx, tx, cardID, &ev); err != nil {
+				return err
 			}
 		}
 

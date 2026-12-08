@@ -12,7 +12,7 @@ func AwaitingInput(runtimeName agentruntime.Name, pane string) bool {
 	case agentruntime.Claude:
 		return Classify(pane) != PaneClassNone
 	case agentruntime.Codex:
-		return DetectCodex(pane) != nil
+		return DetectCodex(pane) != nil || DetectCodexQuestionForm(pane)
 	case agentruntime.Opencode:
 		return DetectOpencode(pane) != nil
 	}

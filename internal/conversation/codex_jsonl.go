@@ -481,6 +481,15 @@ func codexLineToEvent(line []byte) (MessageEvent, bool) {
 		payloadJSON = codexPlanToolCallPayload(toolCallID, msg.Item.Text)
 	}
 
+	if role == "tool_call" && toolName == codexQuestionTool {
+		var item codexResponseItem
+		if json.Unmarshal(top.Payload, &item) == nil {
+			if converted, ok := codexQuestionCallPayload(toolCallID, item.Arguments); ok {
+				toolName, payloadJSON = "AskUserQuestion", converted
+			}
+		}
+	}
+
 	return MessageEvent{
 		Role:         role,
 		ToolName:     toolName,

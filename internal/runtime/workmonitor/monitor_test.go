@@ -238,7 +238,15 @@ func TestMonitor_PendingPromptForcesIdleImmediately(t *testing.T) {
 // branch: a codex-family window's pane is checked with DetectCodex, forcing
 // idle when a codex approval dialog is present.
 func TestMonitor_CodexFamilyDetectsPending(t *testing.T) {
-	pendingPane := "$ rm -rf /tmp/x\n› 1. Yes\n  2. No\n"
+	for name, pendingPane := range map[string]string{
+		"approval": "$ rm -rf /tmp/x\n› 1. Yes\n  2. No\n",
+		"question": "  Question 1/1 (1 unanswered)\n  Which?\n\n  › 1. A\n    2. B\n\n  enter to submit answer | esc to interrupt\n",
+	} {
+		t.Run(name, func(t *testing.T) { testCodexPendingForcesIdle(t, pendingPane) })
+	}
+}
+
+func testCodexPendingForcesIdle(t *testing.T, pendingPane string) {
 
 	ft := &fakeTmux{panes: map[string]string{"win1": "working content"}}
 	ws := &fakeWorkerSource{windows: []WorkerWindow{{Window: "win1", AgentName: "codex"}}}

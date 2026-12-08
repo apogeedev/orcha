@@ -908,7 +908,7 @@ func (r *Runtime) restoreBypassOnce(ctx context.Context, windowID string) error 
 	if tuipending.DetectAskUserQuestionForm(pane) {
 		return nil
 	}
-	if tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil {
+	if tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil || tuipending.DetectCodexQuestionForm(pane) {
 		return nil
 	}
 	maxAttempts := r.bypassRestoreMaxAttempts
@@ -934,7 +934,7 @@ func (r *Runtime) restoreBypassOnce(ctx context.Context, windowID string) error 
 		if tuipending.DetectAskUserQuestionForm(pane) {
 			return nil
 		}
-		if tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil {
+		if tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil || tuipending.DetectCodexQuestionForm(pane) {
 			return nil
 		}
 	}
@@ -2371,7 +2371,7 @@ func (r *Runtime) SetPlanMode(ctx context.Context, sessionID string, enabled boo
 		if err != nil {
 			return fmt.Errorf("directorsess/runtime: capture pane: %w", err)
 		}
-		if tuipending.DetectAskUserQuestionForm(pane) || tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil {
+		if tuipending.DetectAskUserQuestionForm(pane) || tuipending.DetectClaude(pane) != nil || tuipending.DetectCodex(pane) != nil || tuipending.DetectCodexQuestionForm(pane) {
 			return ErrPaneBusy
 		}
 	}
@@ -2981,6 +2981,9 @@ func (r *Runtime) DetectAskUserQuestionForm(ctx context.Context, sessionID strin
 		}
 		return false, fmt.Errorf("directorsess/runtime: capture pane: %w", err)
 	}
+	if r.isCodex(sess) {
+		return tuipending.DetectCodexQuestionForm(pane), nil
+	}
 	return tuipending.DetectAskUserQuestionForm(pane), nil
 }
 
@@ -3002,6 +3005,9 @@ func (r *Runtime) DetectPendingAskUserQuestion(ctx context.Context, sessionID st
 			return false, nil
 		}
 		return false, fmt.Errorf("directorsess/runtime: capture pane: %w", err)
+	}
+	if r.isCodex(sess) {
+		return tuipending.DetectCodexQuestionForm(pane), nil
 	}
 	return paneHasPendingAskUserQuestionSubmit(pane), nil
 }
@@ -3207,7 +3213,21 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, sessionID string, specs []
 	r.answerQuestionInflight.Add(1)
 	defer r.answerQuestionInflight.Add(-1)
 
+	if r.isCodex(sess) {
+		return r.answerCodexQuestion(ctx, sess.TmuxWindow, specs, answers)
+	}
 	return r.AnswerQuestionInWindow(ctx, sess.TmuxWindow, specs, answers)
+}
+
+func (r *Runtime) isCodex(sess Session) bool {
+	a, ok := r.registry.Get(sess.AgentName)
+	return ok && a.Family == agentcfg.FamilyCodex
+}
+
+// IsCodexSession reports whether sessionID runs a Codex-family agent.
+func (r *Runtime) IsCodexSession(ctx context.Context, sessionID string) bool {
+	sess, err := r.store.Get(ctx, sessionID)
+	return err == nil && r.isCodex(sess)
 }
 
 // AnswerQuestionInWindow is the keystroke engine behind AnswerQuestion (see

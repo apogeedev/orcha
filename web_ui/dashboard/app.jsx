@@ -2288,7 +2288,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
   function setCustomText(qIdx, text, multiSelect) {
     setAnswers(prev => prev.map((a, i) => {
       if (i !== qIdx) return a;
-      if (!multiSelect && text !== '') {
+      // With allowNotes the text accompanies a selected option.
+      if (!multiSelect && !questions[qIdx]?.allowNotes && text !== '') {
         return { ...a, customText: text, selectedOptions: [], otherSelected: true };
       }
       return { ...a, customText: text };
@@ -2387,7 +2388,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
         {!peeked && <div data-testid="director-mobile-ask-question-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch', padding: '2px 18px 8px', display: 'flex', flexDirection: 'column', gap: 16 }}>
           {questions.map((q, qIdx) => {
             const ans = answers[qIdx] || { selectedOptions: [], customText: '', otherSelected: false };
-            const otherOn = ans.otherSelected || ans.customText !== '';
+            const otherOn = q.allowNotes && ans.selectedOptions.length > 0 ? false : ans.otherSelected || ans.customText !== '';
             const inputName = `pinned-askq-${rowId}-q${qIdx}`;
             const isPreviewLayout = isAUQPreviewLayout(q);
             return (
@@ -2411,8 +2412,8 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                   })}
                   <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, cursor: submitting ? 'not-allowed' : 'pointer', background: otherOn ? 'var(--warn-bg)' : 'var(--bg-card)', border: otherOn ? '1.5px solid var(--warn-bd)' : '1px solid var(--rule)', borderRadius: 10, padding: '11px 13px' }}>
                     <input type={q.multiSelect ? 'checkbox' : 'radio'} name={inputName} checked={otherOn} onChange={() => toggleOther(qIdx, q.multiSelect)} disabled={submitting} style={optionControlStyle(otherOn, q.multiSelect)} />
-                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)', flexShrink: 0 }}>{isPreviewLayout ? 'Notes' : 'Other'}</span>
-                    <input type="text" placeholder={isPreviewLayout ? 'Custom guidance…' : 'Type something…'} value={ans.customText} onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)} ref={el => { otherInputRefs.current[qIdx] = el; }} disabled={submitting} style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13, color: 'var(--fg)', background: 'transparent' }} />
+                    <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)', flexShrink: 0 }}>{q.allowNotes ? 'Note' : isPreviewLayout ? 'Notes' : 'Other'}</span>
+                    <input type="text" placeholder={q.allowNotes ? 'Optional note, or your own answer…' : isPreviewLayout ? 'Custom guidance…' : 'Type something…'} value={ans.customText} onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)} ref={el => { otherInputRefs.current[qIdx] = el; }} disabled={submitting} style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', fontFamily: 'IBM Plex Sans, sans-serif', fontSize: 13, color: 'var(--fg)', background: 'transparent' }} />
                   </label>
                 </div>
               </div>
@@ -2445,7 +2446,7 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
       </div>
       {questions.map((q, qIdx) => {
         const ans = answers[qIdx] || { selectedOptions: [], customText: '', otherSelected: false };
-        const otherOn = ans.otherSelected || ans.customText !== '';
+        const otherOn = q.allowNotes && ans.selectedOptions.length > 0 ? false : ans.otherSelected || ans.customText !== '';
         const inputName = `pinned-askq-${toolUseId}-q${qIdx}`;
         const isPreviewLayout = isAUQPreviewLayout(q);
         return (
@@ -2509,11 +2510,11 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
                   style={{ marginTop: 2, accentColor: 'var(--warn)', flexShrink: 0 }}
                 />
                 <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg-soft)', flexShrink: 0 }}>
-                  {isPreviewLayout ? 'Notes' : 'Other'}
+                  {q.allowNotes ? 'Note' : isPreviewLayout ? 'Notes' : 'Other'}
                 </span>
                 <input
                   type="text"
-                  placeholder={isPreviewLayout ? 'Custom guidance…' : 'Type something…'}
+                  placeholder={q.allowNotes ? 'Optional note, or your own answer…' : isPreviewLayout ? 'Custom guidance…' : 'Type something…'}
                   value={ans.customText}
                   onChange={e => setCustomText(qIdx, e.target.value, q.multiSelect)}
                   ref={el => { otherInputRefs.current[qIdx] = el; }}

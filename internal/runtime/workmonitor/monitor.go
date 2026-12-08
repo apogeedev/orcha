@@ -156,7 +156,7 @@ func (m *Monitor) tick(ctx context.Context) {
 		} else {
 			switch family {
 			case agentcfg.FamilyCodex:
-				pendingForced = tuipending.DetectCodex(pane) != nil
+				pendingForced = tuipending.DetectCodex(pane) != nil || tuipending.DetectCodexQuestionForm(pane)
 			case agentcfg.FamilyOpencode:
 				pendingForced = tuipending.DetectOpencode(pane) != nil
 			case agentcfg.FamilyClaude:

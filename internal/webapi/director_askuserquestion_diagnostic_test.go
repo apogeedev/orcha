@@ -159,3 +159,27 @@ func TestDirectorGetSession_NoAskUserQuestionForm_NoDiagnostic(t *testing.T) {
 		t.Errorf("AskUserQuestionDiagnostic = %q, want empty when no AskUserQuestion form is visible", out.AskUserQuestionDiagnostic)
 	}
 }
+
+type codexStubRuntime struct{ *stubRuntime }
+
+func (codexStubRuntime) IsCodexSession(context.Context, string) bool { return true }
+
+func TestDirectorGetSession_CodexQuestionDiagnostic(t *testing.T) {
+	store := openDirectorTestStore(t)
+	sess, err := store.Create(context.Background(), "codex-director", true, "test", "@codex-diag")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	stub := newStubRuntime(store)
+	stub.askUserQuestionFormActive = true
+	mux := buildDirectorMuxWithConv(defaultTestRegistry(t), store, openTestConvStore(t), codexStubRuntime{stub})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/director/sessions/"+sess.ID, nil))
+	var out directorSessionJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal: %v; body=%s", err, rec.Body.String())
+	}
+	if out.PendingPrompt != nil || out.AskUserQuestionDiagnostic != codexQuestionDiagnosticMessage {
+		t.Errorf("prompt=%+v diagnostic=%q", out.PendingPrompt, out.AskUserQuestionDiagnostic)
+	}
+}

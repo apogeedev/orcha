@@ -1,0 +1,23 @@
+  Question 3/3 (1 unanswered)
+  How should notes sync between the devices that a single person uses during a
+  normal working day?
+
+  › 1. Cloud sync (Recommended)  Keep notes synchronized automatically through
+                                 a hosted cloud service, so changes made on
+                                 one device appear on the others when they
+                                 connect, while allowing the person to
+                                 continue reading and editing locally during
+                                 temporary network interruptions throughout
+                                 the working day.
+    2. Local network             Synchronize notes directly between the
+                                 person's devices when they are connected to
+                                 the same local network, avoiding a hosted
+                                 service while requiring devices to be online
+                                 together or otherwise reachable for changes
+                                 to travel between them during the day.
+    3. Manual transfer           Let the person move notes between devices
+                                 explicitly using exported files or another
+
+  option 1/4 | tab to add notes | enter to submit all
+  ←/→ to navigate questions | esc to interrupt
+
