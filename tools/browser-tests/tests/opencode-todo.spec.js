@@ -5,6 +5,8 @@
 //   2. Only the latest opencode_todo snapshot is shown when multiple exist.
 //   3. Normal opencode assistant text is rendered as an assistant message.
 //   4. The viewer does not misclassify opencode tool payloads as Claude ExitPlanMode.
+//   5. A collapsed tool group previews its latest call, and expands to every
+//      call in conversation order.
 //
 // This test does NOT require a running orcha server. It intercepts the
 // messages API with page.route() and injects fixture data directly so the
@@ -111,6 +113,16 @@ const LEGACY_SHELL_MESSAGES = [
   { seq: 2, ts: '2026-05-14T10:01:01Z', role: 'tool_result', payload: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'claude-bash', content: 'claude', is_error: false }] } }, rendered_text: '' },
   { seq: 3, ts: '2026-05-14T10:01:02Z', role: 'tool_call', tool_name: 'shell', payload: { type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'codex-shell', arguments: '{"command":"echo codex"}' } }, rendered_text: '' },
   { seq: 4, ts: '2026-05-14T10:01:03Z', role: 'tool_result', payload: { type: 'response_item', payload: { type: 'function_call_output', call_id: 'codex-shell', output: 'codex' } }, rendered_text: '' },
+]
+
+// Three consecutive calls that differ in tool, arguments and status (ok, then
+// failed, then still running), so a preview of any call but the last is visible.
+const TOOL_GROUP_MESSAGES = [
+  { seq: 1, ts: '2026-05-14T10:02:00Z', role: 'tool_call', tool_name: 'read', payload: { type: 'tool', tool: 'read', callID: 'g-read', state: { input: { filePath: '/work/first.go' } } }, rendered_text: '' },
+  { seq: 2, ts: '2026-05-14T10:02:01Z', role: 'tool_result', tool_name: 'read', payload: { type: 'tool_result', callID: 'g-read', output: 'package first', status: 'completed' }, rendered_text: '' },
+  { seq: 3, ts: '2026-05-14T10:02:02Z', role: 'tool_call', tool_name: 'glob', payload: { type: 'tool', tool: 'glob', callID: 'g-glob', state: { input: { pattern: '**/*.second' } } }, rendered_text: '' },
+  { seq: 4, ts: '2026-05-14T10:02:03Z', role: 'tool_result', tool_name: 'glob', payload: { type: 'tool_result', callID: 'g-glob', output: 'permission denied', status: 'error' }, rendered_text: '' },
+  { seq: 5, ts: '2026-05-14T10:02:04Z', role: 'tool_call', tool_name: 'bash', payload: { type: 'tool', tool: 'bash', callID: 'g-bash', state: { input: { command: 'echo third' } } }, rendered_text: '' },
 ]
 
 async function mountWithFixture(page, messages) {
@@ -305,5 +317,35 @@ test.describe('opencode todo block rendering', () => {
     await expect(rows.filter({ hasText: 'echo claude' })).toContainText('Bash')
     await expect(rows.filter({ hasText: 'echo codex' })).toContainText('shell')
     await expect(cluster.locator('code.language-bash')).toHaveCount(0)
+  })
+
+  test('previews the latest call of a collapsed tool group', async ({ page }) => {
+    test.setTimeout(30_000)
+    await mountWithFixture(page, TOOL_GROUP_MESSAGES)
+
+    const cluster = page.locator('.cv-tool-cluster')
+    await expect(cluster).toHaveCount(1, { timeout: 5_000 })
+
+    // The header counts the whole group.
+    await expect(cluster.locator('.cv-tool-cluster__title')).toHaveText('Ran 3 tools')
+    await expect(cluster.locator('.cv-tool-cluster__count-ok')).toHaveText('1 ok')
+    await expect(cluster.locator('.cv-tool-cluster__count-fail')).toHaveText('1 failed')
+    await expect(cluster.locator('.cv-tool-cluster__count-run')).toHaveText('1 running')
+
+    // The preview shows the last call and its status.
+    const peek = cluster.locator('.cv-tool-cluster__peek')
+    await expect(peek.locator('.cv-tool-call__name')).toHaveText('bash')
+    await expect(peek.locator('.cv-tool-call__summary')).toContainText('echo third')
+    await expect(peek.locator('.cv-tool-call__verb')).toHaveText('Running')
+    await expect(peek.locator('.cv-tool-call__glyph')).toHaveClass(/cv-tool-call__glyph--run/)
+    await expect(peek.locator('.cv-tool-cluster__more')).toHaveText('+2 more')
+
+    // Expanding replaces the preview with every call in conversation order.
+    await cluster.locator('.cv-tool-cluster__header').click()
+    await expect(peek).toHaveCount(0)
+    const rows = cluster.locator('.cv-tool-cluster__rows')
+    await expect(rows.locator('.cv-tool-call__name')).toHaveText(['read', 'glob', 'bash'])
+    await expect(rows.locator('.cv-tool-call__verb')).toHaveText(['Ran', 'Failed', 'Running'])
+    await expect(rows.locator('.cv-tool-call__summary')).toContainText(['/work/first.go', '**/*.second', 'echo third'])
   })
 })
