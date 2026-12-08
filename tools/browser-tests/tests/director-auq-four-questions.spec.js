@@ -84,7 +84,6 @@ test('four questions are answered from the dashboard and Claude continues', asyn
   ])
   const failure = response.ok() ? '' : await response.text()
   expect(response.status(), `answer-question: ${failure}`).toBe(204)
-  await expect(panel).toBeHidden({ timeout: 10_000 })
 
   // What Claude recorded, not what the dashboard sent.
   const want = Object.fromEntries(questions.map((q, i) => [q.question, i < 3 ? q.options[0].label : CUSTOM_TEXT]))
@@ -96,10 +95,25 @@ test('four questions are answered from the dashboard and Claude continues', asyn
     resultSeq = results[0].seq
   }).toPass({ timeout: 30_000 })
 
-  // Claude continues: assistant text recorded after the tool result.
+  // Claude continues: an assistant message (text or a tool call) recorded after
+  // the tool result.
   await expect(async () => {
     const later = (await getMessages()).filter(m => m.seq > resultSeq && m.type === 'assistant')
     expect(later.length, 'assistant reply after the answers').toBeGreaterThan(0)
   }).toPass({ timeout: 90_000 })
-  await expect(panel).toBeHidden()
+
+  // The answered form is gone and stays gone. The dashboard hides it on submit,
+  // before the result is recorded, so wait out a 5s poll to see it come back.
+  // Claude may ask a follow-up of its own (it can find the custom text an odd
+  // answer), so a panel is fine if its question was recorded after the answers.
+  // Radio names are pinned-askq-<tool use id>-q<n>.
+  await page.waitForTimeout(6_000)
+  await expect(async () => {
+    const names = await panel.locator('input[type="radio"], input[type="checkbox"]')
+      .evaluateAll(inputs => inputs.map(i => i.name))
+    if (names.length === 0) return expect(panel).toBeHidden({ timeout: 1_000 })
+    const shownId = names[0].replace(/^pinned-askq-(.*)-q\d+$/, '$1')
+    const shown = (await getMessages()).find(m => contentBlocks(m).some(b => b?.type === 'tool_use' && b.id === shownId))
+    expect(shown?.seq, `panel shows ${shownId}, asked after the answers`).toBeGreaterThan(resultSeq)
+  }).toPass({ timeout: 10_000 })
 })
