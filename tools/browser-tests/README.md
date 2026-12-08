@@ -46,6 +46,18 @@ Override the target server with `ORCHA_WEB_URL`:
 ORCHA_WEB_URL=http://127.0.0.1:9000 npm test
 ```
 
+## Live Claude question test
+
+`director-auq-four-questions.spec.js` answers a real Claude Code
+AskUserQuestion form, so it is skipped unless opted in. Run it through its
+harness, which starts and tears down an isolated orcha instance:
+
+```bash
+TEST_CLAUDE_QUESTIONS=1 bash tests/director_four_questions_e2e.sh   # from the repo root
+```
+
+Set `ORCHA_BIN` to test a pre-built orcha binary.
+
 ## Notes
 
 - No Go module dependencies are added; this directory is JS-only.
