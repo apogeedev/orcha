@@ -1,4 +1,3 @@
-default_agent: claude
 project:
   name: orcha
 dispatch:
@@ -10,22 +9,39 @@ dispatch:
 llm:
   base-url: http://localhost:8083
   model: gemma-4-12b-qat
+default_agent: claude
+fallback_threshold: 70
 agents:
+  - name: claude
+    model: opus
+    effort: medium
+    reviewer: codex-reviewer
+    fallback: claude-sonnet
+  - name: claude-sonnet
+    model: sonnet
+    effort: medium
+    reviewer: codex-reviewer
   - name: codex
     model: gpt-6.2-sol
     effort: medium
-    reviewer: claude
-  - name: claude
-    model: sonnet
+    reviewer: opencode-deepseek
+  - name: codex-director
+    reviewer: opencode-deepseek
+  - name: codex-reviewer
+    model: gpt-6.2-sol
     effort: medium
-    reviewer: codex
-  # Hy3 preview was retired; this agent name now routes to GLM 5.3 Flash (paid).
-  - name: opencode-hy3
-    model: openrouter/z-ai/glm-5.3-flash
+    reviewer: opencode-deepseek
+    fallback: opencode-deepseek
+  - name: opencode-deepseek
+    model: openrouter/deepseek/deepseek-v4.1-flash
+    effort: high
     permission_mode: yolo
-    reviewer: codex
+    reviewer: codex-director
   - name: opencode-glm
+    model: openrouter/z-ai/glm-5.3
+    permission_mode: yolo
+    reviewer: codex
+  - name: opencode-glm-flash
     model: openrouter/z-ai/glm-5.3-flash
     permission_mode: yolo
     reviewer: codex
-  
