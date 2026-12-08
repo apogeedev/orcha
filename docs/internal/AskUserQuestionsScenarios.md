@@ -1049,3 +1049,64 @@ value into the AUQ form.
    When the synthetic row IS present, no diagnostic is emitted and the
    dedicated AskUserQuestion widget renders as before — this path is
    unaffected by the classifier change.
+
+## Codex Question Form
+
+Codex's `request_user_input` tool (plan mode only), observed with Codex CLI
+0.174.0. Fixtures are `internal/tuipending/testdata/codex_question_*`.
+
+### Layout
+
+- A `Question N/M (K unanswered)` header, the question, numbered options with
+  descriptions, and an automatic `None of the above` row. There is no
+  multi-select.
+- The footer is the last thing on the pane, e.g. `tab to add notes | enter to
+  submit answer | ←/→ to navigate questions`, then `esc to interrupt`. It says
+  `submit all` on the last of several questions, gains `option N/M` when the
+  options scroll, and wraps on narrow panes.
+- Scrolled options leave some rows off screen. At 80x24 with long descriptions
+  the notes box is not drawn at all, although it has the focus. Orcha makes the
+  window taller while it answers, then restores it.
+- The notes box shows at most 6 lines (its end). A paste over 1000 characters
+  appears as `[Pasted Content N chars]`; the full text is still recorded.
+
+### Keys
+
+| Key | Effect |
+| --- | --- |
+| Up / Down | Move the highlight (wraps). Moving it marks the question unanswered again. |
+| digit | Answers with that option at once and moves on. |
+| Enter | Submits the highlighted option and any note, then moves on. The last question submits the form. On `None of the above` without a note it only opens the notes box. |
+| Tab | Opens the notes box; in a focused box, clears and closes it. |
+| Left / Right | Previous or next question (wraps). In a focused notes box they move the text cursor. |
+| Esc | In a focused notes box, clears it. Otherwise interrupts the turn. |
+| Backspace | Clears the answer, leaving no highlight until the next Up or Down. |
+| Ctrl-J | Newline in a note. |
+
+Returning to a question that has a note shows the box without the focus: the
+first Tab focuses it, the second clears it.
+
+Submitting the last question while another is unanswered shows `Submit with
+unanswered questions?` (`1. Proceed`, `2. Go back`).
+
+Fast typed input is treated as a paste, and an Enter right after it can become
+a newline. Notes are therefore sent as a bracketed paste.
+
+### Recorded Answers
+
+The rollout holds the `function_call` while the form is open. Its
+`function_call_output.output` is a JSON string:
+
+```json
+{"answers":{"platform":{"answers":["Desktop","user_note: macOS first"]}}}
+```
+
+- Text only: `["None of the above", "user_note: ..."]`.
+- Submitted unanswered: `[]`.
+- Cancelled with Esc: the plain string `aborted by user after 20.3s`.
+- Session closed while the question was open: no output at all.
+
+Orcha stores the call and its output as `AskUserQuestion` rows
+(`internal/conversation/codex_question.go`). A cancelled question, or one
+followed by a new turn without an output, gets an error result and can no
+longer be answered.

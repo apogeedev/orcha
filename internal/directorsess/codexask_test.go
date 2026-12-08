@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,14 +23,16 @@ type fakeCodexTUI struct {
 	row     []int // highlighted row per question, 1-based
 	notes   []string
 	open    []bool
+	blurred []bool // notes box shown without the focus
 	done    []bool
 	submits int
 	keys    []string
+	buffer  string
 }
 
 func newFakeCodexTUI(specs []QuestionSpec) *fakeCodexTUI {
 	f := &fakeCodexTUI{specs: specs, row: make([]int, len(specs)), notes: make([]string, len(specs)),
-		open: make([]bool, len(specs)), done: make([]bool, len(specs))}
+		open: make([]bool, len(specs)), blurred: make([]bool, len(specs)), done: make([]bool, len(specs))}
 	for i := range f.row {
 		f.row[i] = 1
 	}
@@ -43,15 +46,20 @@ func (f *fakeCodexTUI) run(_ context.Context, args ...string) ([]byte, error) {
 	case "capture-pane":
 		return []byte(f.render()), nil
 	case "display-message":
-		return []byte("24\n"), nil
-	case "send-keys":
-		if text, ok := extractSendKeysText(args); ok {
-			f.keys = append(f.keys, fmt.Sprintf("%q", text))
-			if f.open[f.q] {
-				f.notes[f.q] += text
-			}
-			return nil, nil
+		if strings.Contains(args[len(args)-1], "bracket_paste_flag") {
+			return []byte("1\n"), nil
 		}
+		return []byte("24\n"), nil
+	case "load-buffer":
+		b, err := os.ReadFile(args[len(args)-1])
+		f.buffer = string(b)
+		return nil, err
+	case "paste-buffer":
+		f.keys = append(f.keys, "paste")
+		if f.open[f.q] && !f.blurred[f.q] {
+			f.notes[f.q] += f.buffer
+		}
+	case "send-keys":
 		key := args[len(args)-1]
 		f.keys = append(f.keys, key)
 		f.press(key)
@@ -70,14 +78,19 @@ func (f *fakeCodexTUI) press(key string) {
 	case "Down":
 		f.row[f.q] = f.row[f.q]%rows + 1
 	case "Left", "Right":
-		if !f.open[f.q] { // in the notes box these move the text cursor
+		if !f.open[f.q] || f.blurred[f.q] { // a focused notes box moves the text cursor
 			step := 1
 			if key == "Left" {
 				step = n - 1
 			}
 			f.q = (f.q + step) % n
+			f.blurred[f.q] = f.open[f.q]
 		}
 	case "Tab":
+		if f.blurred[f.q] {
+			f.blurred[f.q] = false
+			return
+		}
 		f.open[f.q], f.notes[f.q] = !f.open[f.q], ""
 	case "Enter":
 		f.done[f.q] = true
@@ -121,6 +134,9 @@ func (f *fakeCodexTUI) render() string {
 	lines = lines[max(0, len(lines)-codexNotesMaxLines):]
 	fmt.Fprintf(&b, "  ────────\n  › %s\n  ────────\n  tab or esc to clear notes | enter to submit %s\n",
 		strings.Join(lines, "\n    "), submit)
+	if f.blurred[f.q] {
+		b.WriteString("  ←/→ to navigate questions\n")
+	}
 	return b.String()
 }
 
@@ -170,6 +186,7 @@ func TestAnswerQuestion_Codex(t *testing.T) {
 		{name: "left on a later question with a stale note and cursor", specs: codexTestSpecs,
 			setup: func(f *fakeCodexTUI) {
 				f.q, f.row[0], f.row[2], f.open[2], f.notes[2] = 2, 3, 2, true, "stale"
+				f.open[1], f.notes[1] = true, "also stale"
 			},
 			answers: []AnswerEntry{
 				{SelectedOptions: []string{"Web"}}, {SelectedOptions: []string{"SQLite"}}, {SelectedOptions: []string{"Cloud"}},

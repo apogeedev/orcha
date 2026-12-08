@@ -23,10 +23,12 @@ type CodexQuestionForm struct {
 	Rows []CodexQuestionRow
 	// Cursor is the number of the highlighted row, or 0.
 	Cursor int
-	// NotesOpen reports that the notes box has the focus. Notes holds its
+	// NotesOpen reports that the question has a notes box, focused or not. Notes holds its
 	// visible lines; it is empty when the pane is too short to show the box.
 	NotesOpen bool
 	Notes     []string
+	// Footer is the key hint line, which also changes with the focus.
+	Footer string
 }
 
 // CodexQuestionRow is one numbered option. Text is the label followed by the
@@ -102,7 +104,8 @@ func ParseCodexQuestionForm(pane string) (CodexQuestionForm, bool) {
 		return CodexQuestionForm{}, false
 	}
 	body := lines[header+1 : footer]
-	form.NotesOpen = strings.Contains(strings.Join(strings.Fields(strings.Join(lines[footer:], " ")), " "), "clear notes")
+	form.Footer = strings.Join(strings.Fields(strings.Join(lines[footer:], " ")), " ")
+	form.NotesOpen = strings.Contains(form.Footer, "clear notes")
 	if form.NotesOpen {
 		body, form.Notes = splitCodexNotes(body)
 	}

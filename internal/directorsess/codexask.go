@@ -3,6 +3,7 @@ package directorsess
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -24,9 +25,11 @@ const (
 	codexAnswerWindowHeight = 100
 )
 
-// windowGrower is implemented by tmux clients that can make a window taller for
-// a while.
-type windowGrower interface {
+// codexTmux is what the Codex driver needs beyond directorTmux.
+type codexTmux interface {
+	// PasteText is used instead of typing: Codex guesses that fast typing is a
+	// paste and can then take the Enter that follows as a newline.
+	PasteText(ctx context.Context, session, window, text string) error
 	GrowWindow(ctx context.Context, session, window string, height int) (restore func(), err error)
 }
 
@@ -34,6 +37,7 @@ type windowGrower interface {
 // askFormDriver, it sends a key only after the pane shows the expected state.
 type codexAskDriver struct {
 	askFormDriver
+	tmux codexTmux
 }
 
 // answerCodexQuestion types answers into the Codex form in window. A selected
@@ -57,21 +61,23 @@ func (r *Runtime) answerCodexQuestion(ctx context.Context, window string, specs 
 		}
 	}
 
-	d := codexAskDriver{askFormDriver{r: r, window: window, specs: specs}}
+	tc, ok := r.tmux.(codexTmux)
+	if !ok {
+		return fmt.Errorf("directorsess/runtime: tmux client cannot answer Codex questions")
+	}
+	d := codexAskDriver{askFormDriver: askFormDriver{r: r, window: window, specs: specs}, tmux: tc}
 	// Identify the form before touching the window or sending anything.
 	form, err := d.waitForm(ctx, "a known question", d.known)
 	if err != nil {
 		return err
 	}
-	if g, ok := r.tmux.(windowGrower); ok {
-		restore, err := g.GrowWindow(ctx, r.projectName, window, codexAnswerWindowHeight)
-		if err != nil {
-			return fmt.Errorf("directorsess/runtime: enlarge question window: %w", err)
-		}
-		defer restore()
-		if form, err = d.waitForm(ctx, "a known question", d.known); err != nil {
-			return err
-		}
+	restore, err := tc.GrowWindow(ctx, r.projectName, window, codexAnswerWindowHeight)
+	if err != nil {
+		return fmt.Errorf("directorsess/runtime: enlarge question window: %w", err)
+	}
+	defer restore()
+	if form, err = d.waitForm(ctx, "a known question", d.known); err != nil {
+		return err
 	}
 
 	// Go back to the first question, wherever the user left the form.
@@ -131,8 +137,8 @@ func (d codexAskDriver) answer(ctx context.Context, num, target int, note string
 		if _, err := d.waitForm(ctx, "an empty notes box", empty); err != nil {
 			return err
 		}
-		if err := d.r.tmux.SendLiteral(ctx, d.r.projectName, d.window, note); err != nil {
-			return fmt.Errorf("directorsess/runtime: type note: %w", err)
+		if err := d.tmux.PasteText(ctx, d.r.projectName, d.window, note); err != nil {
+			return fmt.Errorf("directorsess/runtime: paste note: %w", err)
 		}
 		typed := func(f tuipending.CodexQuestionForm) bool {
 			return d.at(num)(f) && f.Cursor == target && f.NotesOpen && codexNotesMatch(f.Notes, note)
@@ -151,15 +157,24 @@ func (d codexAskDriver) answer(ctx context.Context, num, target int, note string
 	return d.waitClosed(ctx)
 }
 
+// closeNotes clears and closes the notes box. On a question revisited with a
+// note, the box is shown without the focus: the first Tab only focuses it.
 func (d codexAskDriver) closeNotes(ctx context.Context) error {
-	form, err := d.waitForm(ctx, "a known question", d.known)
-	if err != nil || !form.NotesOpen {
-		return err
+	for range 2 {
+		form, err := d.waitForm(ctx, "a known question", d.known)
+		if err != nil || !form.NotesOpen {
+			return err
+		}
+		if err := d.key(ctx, "Tab"); err != nil {
+			return err
+		}
+		if _, err := d.waitForm(ctx, "the notes box to react", func(f tuipending.CodexQuestionForm) bool {
+			return d.known(f) && !reflect.DeepEqual(f, form)
+		}); err != nil {
+			return err
+		}
 	}
-	if err := d.key(ctx, "Tab"); err != nil {
-		return err
-	}
-	_, err = d.waitForm(ctx, "the notes box closed", func(f tuipending.CodexQuestionForm) bool {
+	_, err := d.waitForm(ctx, "the notes box closed", func(f tuipending.CodexQuestionForm) bool {
 		return d.known(f) && !f.NotesOpen
 	})
 	return err

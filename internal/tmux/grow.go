@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+// PasteText delivers text as one bracketed paste, so that the program in the
+// window cannot mistake any of it for key presses. It sends no Enter.
+func (c *Client) PasteText(ctx context.Context, session, window, text string) error {
+	if err := validateName(session); err != nil {
+		return err
+	}
+	return c.sendViaBuffer(ctx, windowTarget(session, window), text)
+}
+
 // GrowWindow makes the window at least height lines tall and returns a function
 // that puts its size back. It does nothing to a window already that tall.
 func (c *Client) GrowWindow(ctx context.Context, session, window string, height int) (func(), error) {
