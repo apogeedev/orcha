@@ -741,6 +741,11 @@ type AskForm struct {
 	// Cursor is the number of the focused row. The unnumbered Next/Submit row
 	// counts as one more than the last numbered row. 0 means not visible.
 	Cursor int
+	// Tail is set, and Rows is empty, when typed free text is so long that even
+	// the first line of its row is cut off. It is the visible end of that text.
+	Tail string
+	// OnAction means the cursor is on the unnumbered Next/Submit row.
+	OnAction bool
 }
 
 // AskRow is one numbered row of an AskForm.
@@ -802,7 +807,10 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 	}
 	lines, clipped := trimMoreLinesRows(lines)
 
-	header, onAction := false, false
+	// Only multi-select questions have an action row.
+	multi := strings.Contains(footer, "Enter to confirm") || strings.Contains(footer, "Space to toggle")
+	typing := strings.Contains(footer, "ctrl+g to edit")
+	header := false
 	var below []string // lines between the current one and the row below it
 	form.Text = pane
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -820,7 +828,7 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 			return AskForm{}, false
 		}
 		if len(form.Rows) == 0 && askActionRowRe.MatchString(line) {
-			onAction = true
+			form.OnAction = true
 		}
 		// Numbers count down to 1. Anything above row 1 is question text.
 		if m := askRowRe.FindStringSubmatch(line); m != nil {
@@ -833,16 +841,7 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 			if m[3] == "" {
 				label = strings.TrimSpace(strings.TrimSuffix(label, " ✔"))
 			} else if len(form.Rows) == 0 {
-				// The action row follows the last row of a multi-select question.
-				for n := len(below); n > 0; n-- {
-					if strings.TrimSpace(below[n-1]) == "" {
-						continue
-					}
-					if askActionLineRe.MatchString(below[n-1]) {
-						below = below[:n-1]
-					}
-					break
-				}
+				below = trimActionRow(below)
 			}
 			text := strings.TrimSpace(strings.Join(append([]string{m[4]}, below...), "\n"))
 			below = nil
@@ -855,23 +854,49 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 		}
 		below = append([]string{line}, below...)
 	}
-	if len(form.Rows) == 0 {
-		return AskForm{}, false
-	}
 	form.Clipped = !header
+	if len(form.Rows) == 0 {
+		if header || !clipped || !(typing || form.OnAction) {
+			return AskForm{}, false
+		}
+		if multi {
+			below = trimActionRow(below)
+		}
+		form.Tail = strings.TrimSpace(strings.Join(below, "\n"))
+		return form, form.Tail != ""
+	}
 	if form.Rows[0].Num == 1 {
 		form.Question = strings.TrimSpace(strings.Join(below, "\n"))
 	}
 	last := form.Rows[len(form.Rows)-1]
-	if onAction {
+	if form.OnAction {
 		form.Cursor = last.Num + 1
 	}
 	if header {
 		return form, form.Cursor > 0
 	}
+	// Long answers push the header off the review screen.
+	if form.Review() {
+		return form, form.Cursor > 0 && clipped
+	}
 	// Typing replaces the free-text placeholder, but changes the footer too.
-	customRow := last.Label == AskCustomRowLabel || strings.Contains(footer, "ctrl+g to edit")
+	customRow := last.Label == AskCustomRowLabel || typing
 	return form, customRow && (form.Cursor > 0 || clipped)
+}
+
+// trimActionRow drops the Next/Submit row, and blank lines after it, from the
+// lines that follow the last numbered row of a multi-select question.
+func trimActionRow(lines []string) []string {
+	for n := len(lines); n > 0; n-- {
+		if strings.TrimSpace(lines[n-1]) == "" {
+			continue
+		}
+		if askActionLineRe.MatchString(lines[n-1]) {
+			return lines[:n-1]
+		}
+		break
+	}
+	return lines
 }
 
 // trimMoreLinesRows drops trailing blank and "↑ N more lines" rows and reports

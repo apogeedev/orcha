@@ -932,6 +932,9 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
   one-question form), which can hold the `❯` cursor.
 - A form taller than the pane loses its top rows, often including the header and
   the cursor, and shows `↑ N more lines` next to the footer.
+- Typed text wraps and is shown in full. In a detached 80x24 window, text of about
+  1,000 characters or more pushes the first line of its own row off the pane. Long
+  answers also push the header off the review screen.
 - The `Submit` tab is the review screen: one `<header>:  <answer>` line per
   question, then `1. Submit answers` and `2. Cancel`.
 - Option previews are gone. The tool rejects the `preview` field with an input
@@ -974,7 +977,8 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
    goes back to question 1, then toggles only the multi-select options that
    differ from the answer. Other text already in the custom row is an error.
    So is single-select custom text ending in ` ✔`, which can be the answered mark
-   or typed text. Typed text must show up in full before it is committed.
+   or typed text. Typed text must show up in full before it is committed, or,
+   when its row is taller than the pane, the visible lines must be its end.
 6. The driver sends one Enter on the focused `Submit answers` row, and no key
    after the form has closed.
 7. If the pane does not show the expected question or row, the driver returns an

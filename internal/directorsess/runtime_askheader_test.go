@@ -25,6 +25,7 @@ type fakeAskTUI struct {
 	custom  []string
 	closed  bool
 	frozen  bool     // ignores Up and Down
+	height  int      // pane height; 0 means unlimited
 	keys    []string // everything received; typed text is quoted
 
 	// transcript is shown above the form, and above the composer once it closed.
@@ -130,7 +131,29 @@ func (f *fakeAskTUI) press(key string) {
 	}
 }
 
+// render cuts a form taller than the pane off at the top, like Claude does.
 func (f *fakeAskTUI) render() string {
+	pane := f.renderAll()
+	lines := strings.Split(strings.TrimSuffix(pane, "\n"), "\n")
+	cut := len(lines) - f.height
+	if f.height == 0 || cut <= 0 || f.closed {
+		return pane
+	}
+	footer := lines[len(lines)-1]
+	lines = lines[cut : len(lines)-2]
+	return strings.Join(lines, "\n") + fmt.Sprintf("\n ↑ %d more lines\n%s\n", cut, footer)
+}
+
+// wrapTyped wraps typed text like the real form: continuation lines are indented.
+func wrapTyped(text, indent string) string {
+	var lines []string
+	for ; len(text) > 60; text = text[60:] {
+		lines = append(lines, text[:60])
+	}
+	return strings.Join(append(lines, text), "\n"+indent)
+}
+
+func (f *fakeAskTUI) renderAll() string {
 	var b strings.Builder
 	// The user's prompt stays visible above the form and repeats its text.
 	b.WriteString("❯ Ask me these. Notes: keep [ ] literal.\n")
@@ -151,13 +174,20 @@ func (f *fakeAskTUI) render() string {
 		b.WriteString("  Submit\n\n")
 	}
 	if f.tab == len(f.specs) {
-		return b.String() + "  Q1:  A\n\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel\n"
+		for i, answer := range f.answers() {
+			fmt.Fprintf(&b, "  Q%d:  %s\n", i+1, wrapTyped(strings.Join(answer, ", "), "       "))
+		}
+		return b.String() + "\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel\n"
 	}
 	spec := f.specs[f.tab]
 	b.WriteString("  " + spec.Question + "\n")
 	custom := f.custom[f.tab]
 	if custom == "" {
 		custom = "Type something else"
+	} else if spec.MultiSelect {
+		custom = wrapTyped(custom, "           ")
+	} else {
+		custom = wrapTyped(custom, "       ")
 	}
 	for i, label := range append(slices.Clone(spec.Options), custom) {
 		cursor, box := " ", ""
@@ -188,6 +218,12 @@ func (f *fakeAskTUI) render() string {
 		if f.row >= len(spec.Options) {
 			footer = "Enter to confirm"
 		}
+	}
+	if f.row == len(spec.Options) {
+		if !spec.MultiSelect {
+			footer = "Enter to submit"
+		}
+		footer += " · ctrl+g to edit in VS Code"
 	}
 	return b.String() + "\n  ↑/↓ to navigate · " + footer + " · Esc to cancel\n"
 }
@@ -261,6 +297,7 @@ func TestAnswerQuestion_AskHeaderFormKeepsTypedCheckmark(t *testing.T) {
 }
 
 func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("some long text ", 100)) // 25 lines in the form
 	ab := func(question string, multi bool) QuestionSpec {
 		return QuestionSpec{Question: question, MultiSelect: multi, Options: []string{"A", "B"}}
 	}
@@ -279,6 +316,25 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 			want:         [][]string{{"A"}, {"A"}, {"A"}, {"newest on top"}},
 			reviewEnters: 1,
 			keys:         []string{"Enter", "Enter", "Enter", "Down", "Down", `"newest on top"`, "Enter", "Enter"},
+		},
+		"text taller than the pane": {
+			specs:        []QuestionSpec{ab("First?", false), ab("Second?", true), ab("Third?", false)},
+			answers:      []AnswerEntry{{CustomText: long}, {SelectedOptions: []string{"B"}, CustomText: long}, pick("B")},
+			want:         [][]string{{long}, {"B", long}, {"B"}},
+			reviewEnters: 1,
+			setup:        func(f *fakeAskTUI) { f.height = 24 },
+		},
+		"text taller than the pane, one single-select question": {
+			specs:   []QuestionSpec{ab("Only?", false)},
+			answers: []AnswerEntry{{CustomText: long}},
+			want:    [][]string{{long}},
+			setup:   func(f *fakeAskTUI) { f.height = 24 },
+		},
+		"text taller than the pane, one multi-select question": {
+			specs:   []QuestionSpec{ab("Only?", true)},
+			answers: []AnswerEntry{{CustomText: long}},
+			want:    [][]string{{long}},
+			setup:   func(f *fakeAskTUI) { f.height = 24 },
 		},
 		"custom text in the middle": {
 			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false), ab("Third?", false)},

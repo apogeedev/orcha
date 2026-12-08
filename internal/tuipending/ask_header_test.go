@@ -30,6 +30,9 @@ func TestAskUserQuestionFormFixtures(t *testing.T) {
 		"askuserquestion_v2.1.339_custom_focus_80col": true, // footer without "↑/↓ to navigate"
 		"askuserquestion_v2.1.339_narrow":             true, // footer wrapped onto two lines
 		"askuserquestion_v2.1.339_review":             true,
+		"askuserquestion_v2.1.339_review_clipped":     true, // long answers push the header off the pane
+		"askuserquestion_v2.1.339_typed_tail":         true, // typed text pushes its own row off the pane
+		"askuserquestion_v2.1.339_typed_tail_next":    true, // same, cursor on Next
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := readPane(t, name)
@@ -81,10 +84,19 @@ func TestParseAskFormRowsAndCursor(t *testing.T) {
 		"tall":               {5, 1, false},
 		"clipped":            {4, 0, false},
 		"review":             {2, 1, true},
+		"review_clipped":     {2, 1, true},
+		"typed_tail":         {0, 0, false},
+		"typed_tail_next":    {0, 0, false},
 	} {
 		form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_"+name))
 		if len(form.Rows) != want.rows || form.Cursor != want.cursor || form.Review() != want.review {
 			t.Errorf("%s: parsed as %+v, want %+v", name, form, want)
+		}
+	}
+	for name, onAction := range map[string]bool{"typed_tail": false, "typed_tail_next": true} {
+		form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_"+name))
+		if form.OnAction != onAction || !strings.HasPrefix(form.Tail, "m143 ") || !strings.HasSuffix(form.Tail, "x199") {
+			t.Errorf("%s: OnAction = %v, Tail = %q", name, form.OnAction, form.Tail)
 		}
 	}
 	form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_multiselect_next"))
@@ -112,7 +124,7 @@ func TestAskHeaderFormRequiresLiveForm(t *testing.T) {
 	if DetectAskUserQuestionForm(permission) {
 		t.Error("permission dialog detected as a question form")
 	}
-	for _, form := range []string{"four_questions", "one_question", "tall", "clipped", "review"} {
+	for _, form := range []string{"four_questions", "one_question", "tall", "clipped", "review", "review_clipped", "typed_tail", "typed_tail_next"} {
 		quoted := readPane(t, "askuserquestion_v2.1.339_"+form)
 		if DetectAskHeaderForm(quoted + permission) {
 			t.Errorf("%s quoted above a permission dialog matched", form)

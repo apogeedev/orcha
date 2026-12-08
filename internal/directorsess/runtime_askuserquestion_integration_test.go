@@ -19,30 +19,29 @@ import (
 
 const askUserQuestionIntegrationPrompt = `I'm testing AskUserQuestions tool and writing to this folder.
 Can you ask me 4 questions via AskUserQuestions:
-1/ Select A, B, C as radio button
-2/ Select M, N, O, P as checkboxes (so user can choose multiples)
-3/ Select Q, R, S as checkboxes (so user can choose multiples)
-4/ Just Yes / No
-Use distinct question text for each question.
+1/ Select A, B, C as radio button, with the exact question text "Which single letter?"
+2/ Select M, N, O, P as checkboxes (so user can choose multiples), with the exact question text "Which letters from M to P?"
+3/ Select Q, R, S as checkboxes (so user can choose multiples), with the exact question text "Which letters from Q to S?"
+4/ Just Yes / No, with the exact question text "Yes or no?"
 After I answer, write in a file in this folder named "answer" with the answer for question separated as new lines. If multiple answers (such as checkbox, comma-separate answers (no space)). For the fourth answer, write "maybe" if I choose No.`
 
 const askUserQuestionSingleChoicePrompt = `I'm testing AskUserQuestions and writing to this folder.
 Ask me exactly one single-choice question via AskUserQuestions with radio options: A, B, C.
-Use distinct question text.
+Use the exact question text "Which letter from A to C?".
 After I answer, write the selected option to a file named "answer1" in this folder.`
 
 const askUserQuestionSingleCustomTextPrompt = `I'm testing AskUserQuestions and writing to this folder.
-Ask me exactly one single-choice question via AskUserQuestions with radio options: X, Y, Z, and an "Other" free-text option.
-Use distinct question text.
+Ask me exactly one single-choice question via AskUserQuestions with radio options: X, Y, Z. The form adds its own free-text option, so do not add one.
+Use the exact question text "Which letter from X to Z?".
 After I answer, write the answer (or the custom text if I chose Other) to a file named "answer2" in this folder.`
 
 const askUserQuestionMultiQuestionPrompt = `I'm testing a multi-question AskUserQuestions flow and writing to this folder.
 Ask me 4 questions via AskUserQuestions:
-1/ Single-select radio: Alpha, Beta, Gamma
-2/ Single-select radio with these long option labels (include label descriptions so the preview pane appears): "Enable full disk access for all users in the organization", "Enable restricted access for administrative users only", "Keep current permission settings unchanged"
-3/ Multi-select checkboxes: Mercury, Venus, Earth, Mars
-4/ Multi-select checkboxes: Red, Green, Blue
-Use distinct question text for each question.
+1/ Question text "Which Greek letter?", single-select radio: Alpha, Beta, Gamma
+2/ Question text "Which access policy?", single-select radio with these long option labels (include label descriptions so the preview pane appears): "Enable full disk access for all users in the organization", "Enable restricted access for administrative users only", "Keep current permission settings unchanged"
+3/ Question text "Which planets?", multi-select checkboxes: Mercury, Venus, Earth, Mars
+4/ Question text "Which colors?", multi-select checkboxes: Red, Green, Blue
+Use exactly these question texts.
 After I answer, write a file named "answer" with exactly 4 lines, one per question. Comma-separate multiple selections (no spaces).`
 
 // askUserQuestion3QSingleSelectPrompt produces a 3-question single-select form
@@ -247,10 +246,10 @@ func TestAskUserQuestionIntegration(t *testing.T) {
 	waitForAskUserQuestionForm(t, ctx, rt, client, tmuxSession, windowName, sess.ID, 60*time.Second)
 
 	specs := []QuestionSpec{
-		{MultiSelect: false, Options: []string{"A", "B", "C"}},
-		{MultiSelect: true, Options: []string{"M", "N", "O", "P"}},
-		{MultiSelect: true, Options: []string{"Q", "R", "S"}},
-		{MultiSelect: false, Options: []string{"Yes", "No"}},
+		{Question: "Which single letter?", MultiSelect: false, Options: []string{"A", "B", "C"}},
+		{Question: "Which letters from M to P?", MultiSelect: true, Options: []string{"M", "N", "O", "P"}},
+		{Question: "Which letters from Q to S?", MultiSelect: true, Options: []string{"Q", "R", "S"}},
+		{Question: "Yes or no?", MultiSelect: false, Options: []string{"Yes", "No"}},
 	}
 	answers := []AnswerEntry{
 		{SelectedOptions: []string{"C"}},
@@ -322,7 +321,7 @@ func TestAskUserQuestionSingleQuestionImmediate(t *testing.T) {
 
 	waitForAskUserQuestionForm(t, ctx, rt, client, tmuxSession, windowName, sess.ID, 60*time.Second)
 
-	specs1 := []QuestionSpec{{MultiSelect: false, Options: []string{"A", "B", "C"}}}
+	specs1 := []QuestionSpec{{Question: "Which letter from A to C?", MultiSelect: false, Options: []string{"A", "B", "C"}}}
 	answers1 := []AnswerEntry{{SelectedOptions: []string{"B"}}}
 	if err := rt.AnswerQuestion(ctx, sess.ID, specs1, answers1); err != nil {
 		if pane, captureErr := client.CapturePane(ctx, tmuxSession, windowName, pendingPromptCaptureLines); captureErr == nil {
@@ -350,7 +349,7 @@ func TestAskUserQuestionSingleQuestionImmediate(t *testing.T) {
 	waitForAskUserQuestionForm(t, ctx, rt, client, tmuxSession, windowName, sess.ID, 60*time.Second)
 
 	const longCustomText = "boot config: enable verbose tracing, disable plan mode gates, allow direct permission bypass for trusted sessions"
-	specs2 := []QuestionSpec{{MultiSelect: false, Options: []string{"X", "Y", "Z"}}}
+	specs2 := []QuestionSpec{{Question: "Which letter from X to Z?", MultiSelect: false, Options: []string{"X", "Y", "Z"}}}
 	answers2 := []AnswerEntry{{CustomText: longCustomText}}
 	if err := rt.AnswerQuestion(ctx, sess.ID, specs2, answers2); err != nil {
 		if pane, captureErr := client.CapturePane(ctx, tmuxSession, windowName, pendingPromptCaptureLines); captureErr == nil {
@@ -409,8 +408,9 @@ func TestAskUserQuestionMultiQuestionReviewSubmit(t *testing.T) {
 	waitForAskUserQuestionForm(t, ctx, rt, client, tmuxSession, windowName, sess.ID, 60*time.Second)
 
 	specs := []QuestionSpec{
-		{MultiSelect: false, Options: []string{"Alpha", "Beta", "Gamma"}},
+		{Question: "Which Greek letter?", MultiSelect: false, Options: []string{"Alpha", "Beta", "Gamma"}},
 		{
+			Question:    "Which access policy?",
 			MultiSelect: false,
 			Options: []string{
 				"Enable full disk access for all users in the organization",
@@ -418,8 +418,8 @@ func TestAskUserQuestionMultiQuestionReviewSubmit(t *testing.T) {
 				"Keep current permission settings unchanged",
 			},
 		},
-		{MultiSelect: true, Options: []string{"Mercury", "Venus", "Earth", "Mars"}},
-		{MultiSelect: true, Options: []string{"Red", "Green", "Blue"}},
+		{Question: "Which planets?", MultiSelect: true, Options: []string{"Mercury", "Venus", "Earth", "Mars"}},
+		{Question: "Which colors?", MultiSelect: true, Options: []string{"Red", "Green", "Blue"}},
 	}
 	answers := []AnswerEntry{
 		{SelectedOptions: []string{"Beta"}},

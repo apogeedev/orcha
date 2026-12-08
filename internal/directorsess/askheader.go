@@ -99,8 +99,22 @@ func (d askFormDriver) answer(ctx context.Context, q int, ans AnswerEntry) error
 			}
 		}
 		if custom {
-			if err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect); err != nil {
+			tall, err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect)
+			if err != nil {
 				return err
+			}
+			if tall {
+				// The cursor is on the free-text row, which typing has checked,
+				// but that row is off screen. Next or Submit is one below it.
+				if err := d.key(ctx, "Down"); err != nil {
+					return err
+				}
+				if err := d.wait(ctx, "the cursor below the typed text", func(form tuipending.AskForm, ok bool) bool {
+					return ok && form.OnAction && askTailMatches(form, ans.CustomText)
+				}); err != nil {
+					return err
+				}
+				return d.advance(ctx, q, "Enter")
 			}
 		}
 		if err := d.wait(ctx, "the right free-text checkbox", func(form tuipending.AskForm, ok bool) bool {
@@ -117,7 +131,7 @@ func (d askFormDriver) answer(ctx context.Context, q int, ans AnswerEntry) error
 
 	switch {
 	case custom:
-		if err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect); err != nil {
+		if _, err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect); err != nil {
 			return err
 		}
 	case len(ans.SelectedOptions) > 0:
@@ -137,12 +151,18 @@ func (d askFormDriver) answer(ctx context.Context, q int, ans AnswerEntry) error
 
 // advance sends key and waits until the form has left question q.
 func (d askFormDriver) advance(ctx context.Context, q int, key string) error {
+	before, _, err := d.read(ctx)
+	if err != nil {
+		return err
+	}
 	if err := d.key(ctx, key); err != nil {
 		return err
 	}
 	if len(d.specs) == 1 {
+		// Long typed text can hide the question, so an unknown position alone
+		// does not mean that the form closed.
 		return d.wait(ctx, "the form to close", func(form tuipending.AskForm, ok bool) bool {
-			return d.position(form, ok) != 0
+			return !ok || (d.position(form, ok) != 0 && form.Text != before.Text)
 		})
 	}
 	return d.waitPosition(ctx, q+1)
@@ -177,31 +197,40 @@ func (d askFormDriver) setChecked(ctx context.Context, num int, want bool) error
 // typeCustom focuses the free-text row, which accepts text right away, and
 // types text. Other text already in the row is an error: typing would append.
 // So is single-select text ending in " ✔", which may be the "answered" mark or
-// part of the text.
-func (d askFormDriver) typeCustom(ctx context.Context, num int, text string, multi bool) error {
+// part of the text. tall reports that the text pushed its own row off the top of
+// the pane, so that only its end could be checked.
+func (d askFormDriver) typeCustom(ctx context.Context, num int, text string, multi bool) (tall bool, err error) {
 	if err := d.focus(ctx, num); err != nil {
-		return err
+		return false, err
 	}
 	form, ok, err := d.read(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	row, found := form.Row(num)
 	shown := strings.Join(strings.Fields(row.Text), " ")
 	ambiguous := !multi && strings.HasSuffix(shown, " ✔")
 	switch {
 	case ok && found && !ambiguous && shown == strings.Join(strings.Fields(text), " ") && shown != tuipending.AskCustomRowLabel:
-		return nil // already there from an earlier attempt
+		return false, nil // already there from an earlier attempt
 	case !ok || !found || shown != tuipending.AskCustomRowLabel:
-		return d.fail(ctx, "an empty free-text row")
+		return false, d.fail(ctx, "an empty free-text row")
 	}
 	if err := d.r.tmux.SendLiteral(ctx, d.r.projectName, d.window, text); err != nil {
-		return fmt.Errorf("directorsess/runtime: type custom text: %w", err)
+		return false, fmt.Errorf("directorsess/runtime: type custom text: %w", err)
 	}
-	return d.wait(ctx, "the typed text", func(form tuipending.AskForm, ok bool) bool {
+	err = d.wait(ctx, "the typed text", func(form tuipending.AskForm, ok bool) bool {
 		row, found := form.Row(num)
-		return ok && found && withoutSpace(row.Text) == withoutSpace(text)
+		tall = ok && !form.OnAction && askTailMatches(form, text)
+		return tall || (ok && found && withoutSpace(row.Text) == withoutSpace(text))
 	})
+	return tall, err
+}
+
+// askTailMatches reports whether the pane shows only the end of text, because
+// the first line of the free-text row is off screen.
+func askTailMatches(form tuipending.AskForm, text string) bool {
+	return form.Tail != "" && strings.HasSuffix(withoutSpace(text), withoutSpace(form.Tail))
 }
 
 // focus moves the cursor from wherever it is to row num and confirms it.
