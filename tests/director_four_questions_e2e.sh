@@ -36,9 +36,10 @@ if [[ "${TEST_CLAUDE_QUESTIONS:-}" != "1" ]]; then
 fi
 
 # Never let the caller's orcha or Claude session leak into the isolated instance.
+# CLAUDE_CONFIG_DIR goes too: orcha reads transcripts only from ~/.claude/projects.
 unset BDD_WORKSPACE BDD_ACTOR ORCHA_WEB_ADDR
 for v in $(compgen -e | grep -E '^CLAUDE' || true); do
-  [[ "$v" == CLAUDE_MODEL || "$v" == CLAUDE_CONFIG_DIR ]] || unset "$v"
+  [[ "$v" == CLAUDE_MODEL ]] || unset "$v"
 done
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -61,7 +62,7 @@ descendants() {
 }
 
 smoke_cleanup_extra() {
-  local server pids="" pid left slug
+  local server pids="" pid left
   server=$(tmux -S "$SMOKE_TMUX_SOCKET" display-message -p '#{pid}' 2>/dev/null || true)
   [[ -z "$server" ]] || pids=$(descendants "$server")
   tmux -S "$SMOKE_TMUX_SOCKET" kill-server 2>/dev/null || true
@@ -83,8 +84,10 @@ smoke_cleanup_extra() {
   elif [[ -n "$pids" ]]; then
     note "teardown: all $(wc -w <<<"$pids" | tr -d ' ') processes of the private tmux server are gone"
   fi
-  slug=$(printf '%s' "$PROJECT_NAME" | sed 's/[^A-Za-z0-9]/-/g')
-  rm -rf "$HOME/.claude/projects/"*"-${slug}"* 2>/dev/null || true
+  # Only this run's own transcript directory, by exact path.
+  if [[ -d "${PROJECT_DIR:-}" ]]; then
+    rm -rf "$(pa_claude_project_dir "$PROJECT_DIR")" || true
+  fi
 }
 smoke_install_cleanup_trap
 
@@ -106,7 +109,9 @@ smoke_write_config 0 "agents:
   - name: claude-director
     model: ${CLAUDE_MODEL}"
 pa_claude_accept_trust_dialog "$(pa_resolved_dir "$PROJECT_DIR")"
-smoke_start_daemon
+# A concrete port, not the default 127.0.0.1:0, or the Director's PreToolUse
+# hook cannot reach orcha to publish the pending question (see pa_free_port).
+smoke_start_daemon --web-addr "127.0.0.1:$(pa_free_port)"
 
 # ---------------------------------------------------------------------------
 step "create the Director session"
@@ -134,5 +139,11 @@ if ! (cd "${REPO_ROOT}/tools/browser-tests" \
   printf '\n--- daemon log ---\n' >&2; tail -30 "$DAEMON_LOG" >&2
   fail "Playwright director-auq-four-questions spec failed"
 fi
+
+# The question must also have reached orcha through the hook, not only through
+# the transcript, which Claude may write late.
+grep 'msg=api.director.hook.pretooluse.synthesized' "$DAEMON_LOG" | grep -q 'tool_name=AskUserQuestion' \
+  || fail "the PreToolUse hook never published the pending question (see $DAEMON_LOG)"
+note "PreToolUse hook published the pending question"
 
 printf '\nDIRECTOR FOUR QUESTIONS E2E OK\n'
