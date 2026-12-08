@@ -1,0 +1,22 @@
+❯ Run exactly this bash command: touch foo.txt && mkdir -p bar
+
+⏺ Bash(touch foo.txt && mkdir -p bar)
+  ⎿  Waiting…
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Run shell command
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch foo.txt && mkdir -p bar
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for touch foo.txt and mkdir -p bar commands in
+      /workspace/project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel
+

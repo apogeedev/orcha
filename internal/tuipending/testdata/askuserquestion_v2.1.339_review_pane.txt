@@ -1,0 +1,13 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  First ✔   Second ✔   Third   Fourth ✔   Submit
+
+  First:   A
+  Second:  A
+  Third:   Not answered
+  Fourth:  newest on top
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+

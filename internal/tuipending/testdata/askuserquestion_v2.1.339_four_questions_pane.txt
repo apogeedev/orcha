@@ -1,0 +1,15 @@
+❯ Call AskUserQuestion now with exactly four single-select questions with headers First, Second, Third, Fourth and
+  distinct question text. Each has options A and B with short descriptions. Wait for my choices.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  First   Second   Third   Fourth   Submit
+
+  Which do you choose for the first question?
+  ❯ 1. A
+       First choice A
+    2. B
+       First choice B
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+

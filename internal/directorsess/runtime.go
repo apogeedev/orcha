@@ -3177,6 +3177,9 @@ func normalizeAnswers(specs []QuestionSpec, answers []AnswerEntry) []AnswerEntry
 //     ErrAskUserQuestionCustomTextRowUnavailable before sending any
 //     navigation keys rather than risk a blind Down landing on the
 //     notes/chat affordance.
+//     On Claude Code 2.1.339+ the custom row is a text input as soon as it
+//     has focus, so multi-select skips the opening Enter. That version has
+//     no preview/notes layout, and its Submit tab is the review screen.
 //  3. For single-select (and the multi-select preview/notes error case is
 //     never reached), press Right (→) once after the options/custom-text
 //     step above. For non-last questions this advances to tab i+1; wait for
@@ -3227,9 +3230,11 @@ func (r *Runtime) AnswerQuestionInWindow(ctx context.Context, window string, spe
 	// are sent and AnswerQuestion errors out instead of falling through and
 	// driving answers blind: from an unknown position, every key risks
 	// mutating an unanswered question or submitting an incomplete form.
+	askHeaderForm := false // Claude Code 2.1.339+ layout, see tuipending.DetectAskHeaderForm
 	if len(specs) > 0 {
-		normPane, captureErr := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+		normPane, captureErr := r.captureQuestionPane(ctx, window)
 		if captureErr == nil {
+			askHeaderForm = tuipending.DetectAskHeaderForm(normPane)
 			var leftPresses int
 			switch {
 			case paneLooksLikeAskUserQuestionReviewSubmit(normPane):
@@ -3299,7 +3304,7 @@ questionLoop:
 				// exactly as it does to single-select ones. Only the numbered-form
 				// numeric-keypress shortcut remains single-select-only, since
 				// multi-select always toggles via cursor-nav + Enter.
-				selectPrePane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+				selectPrePane, err := r.captureQuestionPane(ctx, window)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane before question %d: %w", qIdx, err)
 				}
@@ -3372,7 +3377,7 @@ questionLoop:
 
 		// "Other" free-text field sits immediately after the regular options.
 		if ans.CustomText != "" {
-			openPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+			openPane, err := r.captureQuestionPane(ctx, window)
 			if err != nil {
 				return fmt.Errorf("directorsess/runtime: capture pane before open custom text: %w", err)
 			}
@@ -3412,7 +3417,7 @@ questionLoop:
 				if _, err := r.waitForPaneChange(ctx, window, postOpenSig, qIdx); err != nil {
 					return err
 				}
-				notesPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+				notesPane, err := r.captureQuestionPane(ctx, window)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane after notes commit: %w", err)
 				}
@@ -3459,12 +3464,28 @@ questionLoop:
 					}
 					qCursor++
 				}
-				openSig := tuipending.PaneSignature(openPane)
-				if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
-					return fmt.Errorf("directorsess/runtime: open custom text input: %w", err)
-				}
-				if _, err := r.waitForPaneChange(ctx, window, openSig, qIdx); err != nil {
-					return err
+				if askHeaderForm {
+					// The custom row accepts text as soon as it has focus, and
+					// Enter would leave it for the Next/Submit row. Type only
+					// once the cursor is seen there: on an option row, a typed
+					// digit would toggle an option.
+					r.waitForCursorOnOption(ctx, window, otherIdx+1)
+					focusPane, err := r.captureQuestionPane(ctx, window)
+					if err != nil {
+						return fmt.Errorf("directorsess/runtime: capture pane before typing custom text: %w", err)
+					}
+					if paneActiveOptionIndex(focusPane) != otherIdx+1 {
+						return fmt.Errorf("directorsess/runtime: custom text row of question %d not focused; pane: %s",
+							qIdx+1, sanitizeAskUserQuestionPaneExcerpt(focusPane))
+					}
+				} else {
+					openSig := tuipending.PaneSignature(openPane)
+					if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
+						return fmt.Errorf("directorsess/runtime: open custom text input: %w", err)
+					}
+					if _, err := r.waitForPaneChange(ctx, window, openSig, qIdx); err != nil {
+						return err
+					}
 				}
 				if err := r.tmux.SendLiteral(ctx, r.projectName, window, ans.CustomText); err != nil {
 					return fmt.Errorf("directorsess/runtime: type custom text: %w", err)
@@ -3474,7 +3495,7 @@ questionLoop:
 				// happens later against the persisted tool_result.
 				r.waitForCheckboxChecked(ctx, window, otherIdx+1)
 
-				navPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+				navPane, err := r.captureQuestionPane(ctx, window)
 				if err != nil {
 					return fmt.Errorf("directorsess/runtime: capture pane before multi-select custom text advance: %w", err)
 				}
@@ -3514,7 +3535,7 @@ questionLoop:
 						qCursor++
 					}
 					if customFromNumberedForm {
-						openPane, err = r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+						openPane, err = r.captureQuestionPane(ctx, window)
 						if err != nil {
 							return fmt.Errorf("directorsess/runtime: capture pane before open custom text: %w", err)
 						}
@@ -3548,7 +3569,7 @@ questionLoop:
 					return err
 				}
 				if customFromNumberedForm {
-					customPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+					customPane, err := r.captureQuestionPane(ctx, window)
 					if err != nil {
 						return fmt.Errorf("directorsess/runtime: capture pane after custom text: %w", err)
 					}
@@ -3556,7 +3577,7 @@ questionLoop:
 						if err := r.tmux.SendKey(ctx, r.projectName, window, "Enter"); err != nil {
 							return fmt.Errorf("directorsess/runtime: select custom text option: %w", err)
 						}
-						customPane, err = r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+						customPane, err = r.captureQuestionPane(ctx, window)
 						if err != nil {
 							return fmt.Errorf("directorsess/runtime: capture pane after custom select: %w", err)
 						}
@@ -3598,7 +3619,7 @@ questionLoop:
 			// The final selection's Enter can auto-advance straight to the review
 			// screen (skipping the Submit tab entirely) on a timing-dependent race,
 			// so Right must never be sent once the review screen is already showing.
-			pane, captureErr := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+			pane, captureErr := r.captureQuestionPane(ctx, window)
 			isReview := captureErr == nil && paneLooksLikeAskUserQuestionReviewSubmit(pane)
 			isSubmitTab := captureErr == nil && paneLooksLikeAskUserQuestionSubmitTab(pane)
 			if !isReview && !isSubmitTab {
@@ -3611,7 +3632,16 @@ questionLoop:
 				// as before — never worse than the prior blind-Enter behavior.
 				isReview = r.waitForFinalQuestionAdvance(ctx, window, qIdx)
 			}
-			if !isReview {
+			sendSubmit := !isReview
+			if sendSubmit && askHeaderForm {
+				// In this layout only a one-question multi-select form needs
+				// this Enter, on its focused Submit row. A one-question
+				// single-select form has already closed, so Enter would go to
+				// whatever Claude shows next.
+				pane, captureErr = r.captureQuestionPane(ctx, window)
+				sendSubmit = captureErr == nil && paneOnAskSubmitRow(pane)
+			}
+			if sendSubmit {
 				// The ✔ Submit tab is focused; Enter submits the form. This may land
 				// directly on the review/confirm screen or clear the form outright —
 				// drainAskUserQuestionSubmit observes whichever it is.
@@ -3645,7 +3675,7 @@ questionLoop:
 		// exactly like any other unresolved transition.
 		curContentless := len(spec.Options) == 0 && spec.Question == ""
 		if next := specs[qIdx+1]; curContentless && len(next.Options) == 0 && next.Question == "" {
-			advPane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+			advPane, err := r.captureQuestionPane(ctx, window)
 			if err != nil {
 				return fmt.Errorf("directorsess/runtime: capture pane before advancing to question %d (expected %q); pane: %s: %w",
 					qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt("(no pane captured yet)"), err)
@@ -3661,7 +3691,7 @@ questionLoop:
 			continue questionLoop
 		}
 
-		resolvePane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+		resolvePane, err := r.captureQuestionPane(ctx, window)
 		if err != nil {
 			return fmt.Errorf("directorsess/runtime: capture pane before advancing to question %d (expected %q); pane: %s: %w",
 				qIdx+2, specs[qIdx+1].Question, sanitizeAskUserQuestionPaneExcerpt("(no pane captured yet)"), err)
@@ -3708,6 +3738,21 @@ questionLoop:
 	return nil
 }
 
+// captureQuestionPane captures the window for the AskUserQuestion driver. For a
+// Claude Code 2.1.339+ form it returns only the form: the transcript above it
+// often repeats the question text (e.g. in the user's own prompt), which would
+// make the active question ambiguous.
+func (r *Runtime) captureQuestionPane(ctx context.Context, windowID string) (string, error) {
+	pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+	if err != nil {
+		return "", err
+	}
+	if form, ok := tuipending.AskHeaderForm(pane); ok {
+		return form, nil
+	}
+	return pane, nil
+}
+
 // waitForFinalQuestionAdvance polls the pane after pressing Right on the final
 // question until it settles into an observable state: either the ✔ Submit tab
 // is focused, or the review/confirm screen is already showing (Claude can
@@ -3731,12 +3776,12 @@ func (r *Runtime) waitForFinalQuestionAdvance(ctx context.Context, windowID stri
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		pane, captureErr := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, captureErr := r.captureQuestionPane(ctx, windowID)
 		if captureErr == nil {
 			if paneLooksLikeAskUserQuestionReviewSubmit(pane) {
 				return true
 			}
-			if paneLooksLikeAskUserQuestionSubmitTab(pane) {
+			if paneLooksLikeAskUserQuestionSubmitTab(pane) || paneOnAskSubmitRow(pane) {
 				return false
 			}
 		}
@@ -3772,7 +3817,7 @@ func (r *Runtime) drainAskUserQuestionSubmit(ctx context.Context, windowID strin
 		pollInterval = askUserQuestionSubmitPollInterval
 	}
 
-	pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+	pane, err := r.captureQuestionPane(ctx, windowID)
 	if err != nil {
 		return fmt.Errorf("directorsess/runtime: capture pane after AskUserQuestion submit: %w", err)
 	}
@@ -3800,7 +3845,7 @@ func (r *Runtime) drainAskUserQuestionSubmit(ctx context.Context, windowID strin
 		case <-time.After(pollInterval):
 		}
 
-		pane, err = r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err = r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return fmt.Errorf("directorsess/runtime: capture pane while waiting for AskUserQuestion submit to drain: %w", err)
 		}
@@ -3892,7 +3937,7 @@ func (r *Runtime) waitForPaneChange(ctx context.Context, windowID, preSig string
 			return "", fmt.Errorf("directorsess/runtime: context done waiting for pane after question %d: %w", qIdx, ctx.Err())
 		case <-t.C:
 		}
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return "", fmt.Errorf("directorsess/runtime: capture pane polling after question %d: %w", qIdx, err)
 		}
@@ -3928,7 +3973,7 @@ func (r *Runtime) waitForPaneChangeForTransition(ctx context.Context, windowID, 
 				qIdx+2, qIdx+1, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), ctx.Err())
 		case <-t.C:
 		}
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return "", fmt.Errorf("directorsess/runtime: capture pane polling for question %d tab (expected %q); pane: %s: %w",
 				qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), err)
@@ -3980,7 +4025,7 @@ func (r *Runtime) waitForTabContent(ctx context.Context, windowID, preSig string
 				qIdx+2, qIdx+1, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), ctx.Err())
 		case <-t.C:
 		}
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return "", fmt.Errorf("directorsess/runtime: capture pane polling for question %d tab (expected %q); pane: %s: %w",
 				qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), err)
@@ -4019,7 +4064,7 @@ func (r *Runtime) waitForNextQuestionContent(ctx context.Context, windowID, preS
 				qIdx+2, qIdx+1, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), ctx.Err())
 		case <-t.C:
 		}
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return false, fmt.Errorf("directorsess/runtime: capture pane polling for question %d content (expected %q); pane: %s: %w",
 				qIdx+2, next.Question, sanitizeAskUserQuestionPaneExcerpt(lastPane), err)
@@ -4353,6 +4398,7 @@ func paneContainsNumberedOption(pane string, num int, option string) bool {
 		fmt.Sprintf("%d. [ ] %s", num, option),
 		fmt.Sprintf("%d. [x] %s", num, option),
 		fmt.Sprintf("%d. [X] %s", num, option),
+		fmt.Sprintf("%d. [✔] %s", num, option),
 	}
 	for _, prefix := range prefixes {
 		if strings.Contains(pane, prefix) {
@@ -4369,8 +4415,13 @@ func paneContainsNumberedOption(pane string, num int, option string) bool {
 // full label text is not a contiguous substring of the captured pane.
 // "n to add notes" is only injected into the footer of preview-option question
 // tabs; plain numbered forms and permission dialogs do not contain it.
+//
+// Claude Code 2.1.339+ forms have no such layout: "n" would be typed into the
+// free-text answer, so text on screen that merely contains "Notes:" must not
+// select it.
 func paneIsPreviewNotesLayout(pane string) bool {
-	return strings.Contains(pane, "n to add notes") || strings.Contains(pane, "Notes:")
+	return (strings.Contains(pane, "n to add notes") || strings.Contains(pane, "Notes:")) &&
+		!tuipending.DetectAskHeaderForm(pane)
 }
 
 // paneIsDescriptionLayout returns true when the pane shows the Claude Code
@@ -4419,7 +4470,7 @@ func paneContainsNumberedOptionWrapTolerant(pane string, num int, option string)
 		}
 		// Description layout renders "[ ] " / "[x] " / "[X] " before each label;
 		// strip it so the prefix comparison operates on the bare label text.
-		for _, cb := range []string{"[ ] ", "[x] ", "[X] "} {
+		for _, cb := range []string{"[ ] ", "[x] ", "[X] ", "[✔] "} {
 			if strings.HasPrefix(after, cb) {
 				after = strings.TrimPrefix(after, cb)
 				break
@@ -4500,7 +4551,7 @@ func (r *Runtime) waitForCheckboxChecked(ctx context.Context, windowID string, t
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return
 		}
@@ -4534,7 +4585,7 @@ func (r *Runtime) waitForCursorOnOption(ctx context.Context, windowID string, ta
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		pane, err := r.tmux.CapturePane(ctx, r.projectName, windowID, pendingPromptCaptureLines)
+		pane, err := r.captureQuestionPane(ctx, windowID)
 		if err != nil {
 			return
 		}
@@ -4598,10 +4649,25 @@ func paneLooksLikeAskUserQuestionSubmitTab(pane string) bool {
 		strings.Contains(pane, "Chat about this")
 }
 
+// paneOnAskSubmitRow reports whether the cursor is on the inline Submit row of
+// a Claude Code 2.1.339+ one-question multi-select form.
+func paneOnAskSubmitRow(pane string) bool {
+	if !tuipending.DetectAskHeaderForm(pane) {
+		return false
+	}
+	for _, line := range strings.Split(pane, "\n") {
+		if tuipending.AskActionRow(line) == "Submit" {
+			return true
+		}
+	}
+	return false
+}
+
 func paneLooksLikeNumberedOptions(pane string) bool {
 	lines := strings.Split(pane, "\n")
 	for _, line := range lines {
-		line = strings.TrimSpace(strings.TrimPrefix(line, "❯"))
+		// Claude Code 2.1.339+ indents the cursor row.
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "❯"))
 		if strings.HasPrefix(line, "1. ") {
 			return true
 		}

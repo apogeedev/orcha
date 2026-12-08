@@ -1,0 +1,15 @@
+❯ Call AskUserQuestion with exactly one single-select question: header Choice, question 'Which option do you pick?',
+  options A and B with short descriptions.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Choice
+
+  Which option do you pick?
+  ❯ 1. A
+       The first option
+    2. B
+       The second option
+    3. Type something else
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel
+

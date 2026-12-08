@@ -1,0 +1,37 @@
+❯ Call AskUserQuestion with two single-select questions, headers Storage and
+  Rollout. Each has exactly 4 options with labels of 4-6 words and descriptions
+  of about 55 words each (long, plain English).
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Storage   Rollout   Submit
+
+  How should we store the application data?
+  ❯ 1. Single local SQLite database file
+       All data lives in one file on the same machine as the application.
+       Setup is very simple, there is no separate server to run, and backups
+       are just file copies. The downside is that only one writer can work at
+       a time, so it becomes limiting if you later run several servers or
+       expect heavy traffic.
+    2. Managed PostgreSQL service in cloud
+       A cloud provider runs the database for you, handling backups, patching
+       and failover. It copes well with many users writing at once and
+       supports rich queries. You pay a monthly fee, need network access from
+       your application, and take on some dependence on that provider, which
+       can make moving elsewhere later take more effort.
+    3. Self-hosted PostgreSQL on own server
+       You install and run the database yourself on hardware or virtual
+       machines you control. This gives full control over configuration, data
+       location and cost. In return you are responsible for upgrades, security
+       fixes, backups, monitoring and recovery when something breaks, which
+       takes real time and some experience to do well, especially during an
+       outage.
+    4. Plain JSON files on disk
+       Each record or collection is saved as a readable text file. You can
+       inspect and edit data with any editor, and there is nothing to install.
+       However, searching is slow as data grows, two writes at once can
+       corrupt a file, and you must write your own code for checks that a
+       database would normally provide.
+    5. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+

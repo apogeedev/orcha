@@ -1,0 +1,18 @@
+❯ Call AskUserQuestion with exactly four
+  single-select questions, headers First, Second,
+  Third, Fourth, distinct question text, each
+  with options A and B with short descriptions.
+
+──────────────────────────────────────────────────
+  Ask  First   Second   Third   Fourth   Submit
+
+  Which do you choose for the first question?
+    1. A
+       First choice A
+    2. B
+       First choice B
+  ❯ 3. Type something else
+
+  Enter to submit · ctrl+g to edit in VS Code ·
+  Esc to cancel
+

@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colors   Fruits   Submit
+
+  Which colors do you like?
+  ❯ 1. [ ] Red
+           A warm color
+    2. [ ] Green
+           A natural color
+    3. [ ] Blue
+           A cool color
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · Space to toggle · Esc to cancel
+

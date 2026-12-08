@@ -89,11 +89,10 @@ const (
 	// PaneClassNone means no dialog is detected in the pane.
 	PaneClassNone PaneClass = "none"
 	// PaneClassPermission means a generic per-tool permission dialog is
-	// detected (no separator/meta-options below the cursor-bearing block).
+	// detected (a cursor-bearing numbered block that is not a question form).
 	PaneClassPermission PaneClass = "permission"
-	// PaneClassAskUserQuestion means an AskUserQuestion form is detected
-	// (a separator line, with meta-options below it, follows the
-	// cursor-bearing option block).
+	// PaneClassAskUserQuestion means an AskUserQuestion form is detected,
+	// in either layout (see isAskUserQuestionForm).
 	PaneClassAskUserQuestion PaneClass = "ask_user_question"
 	// PaneClassPlan means the ExitPlanMode plan-approval dialog is detected.
 	PaneClassPlan PaneClass = "plan"
@@ -217,9 +216,8 @@ func isPlanDialogLines(lines []string, block menuBlock) bool {
 // single, mutually exclusive dialog state it shows. Precedence order:
 //  1. PaneClassPlan — the ExitPlanMode plan-approval dialog.
 //  2. PaneClassSelect — an unnumbered, arrow-selected startup chooser.
-//  3. PaneClassAskUserQuestion — a numbered option block followed by a
-//     separator line (meta-options rendered below it).
-//  4. PaneClassPermission — a numbered option block with no such separator.
+//  3. PaneClassAskUserQuestion — a question form (see isAskUserQuestionForm).
+//  4. PaneClassPermission — any other cursor-bearing numbered option block.
 //  5. PaneClassNone — no dialog detected.
 //
 // Only Claude-family panes are supported. For other runtimes, callers should
@@ -236,11 +234,13 @@ func Classify(pane string) PaneClass {
 		return PaneClassSelect
 	}
 
+	// Checked before the cursor requirement below: on a tall form the cursor
+	// row can sit above the bottomScanLines window.
+	if isAskUserQuestionForm(pane, block) {
+		return PaneClassAskUserQuestion
+	}
 	if len(block.options) == 0 || !block.cursorSeen {
 		return PaneClassNone
-	}
-	if block.separatorAfterCursor {
-		return PaneClassAskUserQuestion
 	}
 	return PaneClassPermission
 }
@@ -663,19 +663,149 @@ func isBoxBorderLine(line string) bool {
 }
 
 // DetectAskUserQuestionForm reports whether the Claude TUI pane currently shows
-// an active AskUserQuestion numbered-options form. It is distinct from the
-// permission-dialog detector (DetectClaude) by requiring a separator line
-// (box-drawing characters) that Claude renders between primary options and
-// meta-options in the AskUserQuestion form. Plain permission dialogs never
-// contain such a separator, so requiring it avoids false positives.
-//
-// Returns true when both hold:
-//   - At least one numbered option row carries the ❯ cursor.
-//   - A separator line immediately follows the option block.
+// an active AskUserQuestion form. It shares isAskUserQuestionForm with Classify.
 func DetectAskUserQuestionForm(pane string) bool {
-	lines := lastNonEmptyLines(pane, bottomScanLines)
-	block := scanMenuBlock(lines)
-	return block.cursorSeen && block.separatorAfterCursor
+	return isAskUserQuestionForm(pane, scanMenuBlock(lastNonEmptyLines(pane, bottomScanLines)))
+}
+
+// isAskUserQuestionForm is the single predicate for "a question form is on
+// screen". block is the scanMenuBlock result for pane's bottom lines. It
+// accepts either layout:
+//   - Before Claude Code 2.1.339: a separator line directly after the
+//     cursor-bearing option block. Permission dialogs never contain one.
+//   - Claude Code 2.1.339 and later: see DetectAskHeaderForm.
+func isAskUserQuestionForm(pane string, block menuBlock) bool {
+	return (block.cursorSeen && block.separatorAfterCursor) || DetectAskHeaderForm(pane)
+}
+
+// askHeaderRe matches the (trimmed) first line of a 2.1.339 question form:
+// "Ask · Choice" for one question, "Ask  First ✔   Second   Submit" for several.
+var askHeaderRe = regexp.MustCompile(`^Ask(?: · |\s{2,})\S`)
+
+// moreLinesRe matches the "↑ 9 more lines" row Claude draws at the bottom of
+// the screen when a form is taller than the pane.
+var moreLinesRe = regexp.MustCompile(`^[↑↓] \d+ more lines?$`)
+
+// askFooterActions are the footer hints a 2.1.339 question form can show,
+// depending on which row has focus. Permission dialogs show none of them.
+var askFooterActions = []string{"Enter to select", "Enter to submit", "Enter to confirm", "Space to toggle"}
+
+// askCustomRowLabel is the placeholder of the free-text row.
+const askCustomRowLabel = "Type something else"
+
+// DetectAskHeaderForm reports whether pane shows a live question form (or its
+// review screen) in the Claude Code 2.1.339 layout:
+//
+//	Ask  First   Second   Submit
+//
+//	Which option do you pick?
+//	❯ 1. A
+//	     Description of A.
+//	  2. B
+//	     Description of B.
+//	  3. Type something else
+//
+//	↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+//
+// It starts at the footer and reads up through the whole pane, because long
+// descriptions push the header out of the bottomScanLines window. The footer
+// must be the last thing on screen, so a form quoted in the transcript, with
+// the composer or another dialog below it, does not match.
+//
+// "↑/↓ to navigate" is not required: Claude drops it when the footer does not
+// fit, which already happens at 80 columns while the free-text row has focus.
+//
+// When the form is taller than the pane, its header, and often its cursor, are
+// cut off the top. The free-text row then stands in for the header and the
+// "↑ N more lines" row for the cursor.
+func DetectAskHeaderForm(pane string) bool {
+	_, ok := AskHeaderForm(pane)
+	return ok
+}
+
+// AskHeaderForm is DetectAskHeaderForm, but also returns the part of pane that
+// belongs to the form: everything from its header down, or all of pane when
+// the header is cut off. Callers that match question text should use it, since
+// the transcript above the form can contain the same text.
+func AskHeaderForm(pane string) (form string, ok bool) {
+	raw := strings.Split(pane, "\n")
+	lines, _ := trimMoreLinesRows(raw)
+	if len(lines) == 0 {
+		return "", false
+	}
+	footer := strings.TrimSpace(lines[len(lines)-1])
+	lines = lines[:len(lines)-1]
+	// A narrow pane wraps the footer after a "·".
+	if n := len(lines); n > 0 && strings.HasSuffix(strings.TrimSpace(lines[n-1]), "·") {
+		footer = strings.TrimSpace(lines[n-1]) + " " + footer
+		lines = lines[:n-1]
+	}
+	if !strings.HasSuffix(footer, "Esc to cancel") || !containsAny(footer, askFooterActions) {
+		return "", false
+	}
+	lines, clipped := trimMoreLinesRows(lines)
+
+	// Typing replaces the free-text placeholder, but changes the footer too.
+	customRow := strings.Contains(footer, "ctrl+g to edit")
+	options, cursor := 0, false
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if askHeaderRe.MatchString(line) {
+			return strings.Join(raw[i:], "\n"), options > 0 && cursor
+		}
+		// The header sits directly below the form's top rule. Untrimmed: a
+		// rule drawn inside an option description is indented.
+		if isSeparatorLine(lines[i]) {
+			return "", false
+		}
+		if m := menuRowRe.FindStringSubmatch(line); m != nil {
+			options++
+			cursor = cursor || strings.HasPrefix(line, "❯")
+			customRow = customRow || strings.HasSuffix(strings.TrimSpace(m[2]), askCustomRowLabel)
+			continue
+		}
+		if strings.HasPrefix(line, "❯") {
+			if AskActionRow(line) == "" {
+				return "", false // composer or an earlier prompt, not part of a form
+			}
+			cursor = true
+		}
+	}
+	return pane, options > 0 && customRow && (cursor || clipped)
+}
+
+// AskActionRow returns "Next" or "Submit" when line is the focused, unnumbered
+// action row below the options of a 2.1.339 multi-select question, else "".
+func AskActionRow(line string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "❯")
+	if rest = strings.TrimSpace(rest); ok && (rest == "Next" || rest == "Submit") {
+		return rest
+	}
+	return ""
+}
+
+// trimMoreLinesRows drops trailing blank and "↑ N more lines" rows and reports
+// whether there were any of the latter.
+func trimMoreLinesRows(lines []string) (trimmed []string, found bool) {
+	n := len(lines)
+	for ; n > 0; n-- {
+		line := strings.TrimSpace(lines[n-1])
+		if moreLinesRe.MatchString(line) {
+			found = true
+		} else if line != "" {
+			break
+		}
+	}
+	return lines[:n], found
+}
+
+func containsAny(s string, substrs []string) bool {
+	for _, sub := range substrs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsPlanDialog reports whether the bottom portion of a Claude TUI pane

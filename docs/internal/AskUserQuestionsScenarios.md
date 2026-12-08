@@ -891,9 +891,86 @@ correctly. The fix distinguishes "decoded, and differs" from "could not
 decode" so an unrecognized prose format is never treated as a confirmed
 mismatch.
 
+## `Ask` Header Layout (Claude Code 2.1.339)
+
+Claude Code 2.1.339 redesigned the form. The version matters here, so it is
+named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
+
+```text
+────────────────────────────────────────────────────────────
+  Ask  First ✔   Second   Submit
+
+  Which option do you pick?
+  ❯ 1. A
+       Description of A.
+    2. B
+       Description of B.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+```
+
+### Layout
+
+- A one-question form has the header `Ask · <header>` and no tab row. In the tab
+  row, `✔` after a name means answered. There is no `✔ Submit` and no arrows.
+- There is a rule above the form and none after the options, so the older
+  "separator after the options" rule does not recognise it.
+- The footer is the last thing on screen. Its action depends on the focused row:
+
+  | Focused row | Footer action |
+  |---|---|
+  | Single-select option, review screen | `Enter to select` |
+  | Single-select custom row | `Enter to submit · ctrl+g to edit in <editor>` |
+  | Multi-select option | `Space to toggle` |
+  | Multi-select custom row | `Enter to confirm · ctrl+g to edit in <editor>` |
+  | Multi-select `Next` / `Submit` row | `Enter to confirm` |
+
+- `↑/↓ to navigate` is dropped when the footer does not fit. At 80 columns this
+  already happens on the custom row. Narrower panes also wrap the footer.
+- Multi-select questions end with an unnumbered `Next` row (`Submit` in a
+  one-question form), which can hold the `❯` cursor.
+- A form taller than the pane loses its top rows, often including the header and
+  the cursor, and shows `↑ N more lines` next to the footer.
+- The `Submit` tab is the review screen: one `<header>:  <answer>` line per
+  question, then `1. Submit answers` and `2. Cancel`.
+- Option previews are gone. The tool rejects the `preview` field with an input
+  validation error and Claude asks again without it, so the preview/notes layout
+  does not occur.
+
+### Keys
+
+- **Single-select:** the option's number, or Enter on it, selects it and moves to
+  the next question. After the last question it moves to the review screen. A
+  one-question form closes at once, with no review screen.
+- **Custom text:** the custom row is a text input as soon as it has focus. Its
+  number moves focus there. Any other character typed on a single-select option
+  row, such as `n`, also goes into it.
+  - Single-select: type, then Enter records the text and moves on.
+  - Multi-select: typing checks the row. Enter moves to `Next`/`Submit`, even
+    when the row is empty, so there must be no "opening" Enter before typing.
+    Down, then Enter, moves on.
+- **Multi-select options:** Space, Enter or the option's number toggles.
+- **Left/Right** switch tabs from an option row, but not from the custom row. In
+  a one-question multi-select form, Right moves to the `Submit` row. On the
+  review screen Right does nothing.
+
+### Automation rules
+
+1. `tuipending.AskHeaderForm` reads up from the footer through the whole pane and
+   requires options, a cursor and the `Ask` header. When the top is cut off, the
+   custom row stands in for the header and `↑ N more lines` for the cursor.
+2. The driver matches question text only inside the form. The user's prompt often
+   repeats the questions and stays visible above it.
+3. After the last answer, the driver presses Enter only on the review screen or a
+   focused `Submit` row. A one-question single-select form has already closed, so
+   another Enter would go to whatever Claude shows next.
+4. If the question text and first option are cut off, the driver cannot identify
+   the question and sends no keys.
+
 ## AskUserQuestion vs. Generic Permission vs. Plan Approval Mutual Exclusion
 
-**Pane shape**: `AskUserQuestion` renders as a tab row
+**Pane shape** (before the `Ask` header layout above): `AskUserQuestion` renders as a tab row
 (`←  ☐ Q1  ☐ Q2  ✔ Submit  →`), a question, numbered options with a `❯`
 cursor, a horizontal-rule separator, and meta-options below the separator
 (`Chat about this`, `Skip interview and plan immediately`, etc.). A generic

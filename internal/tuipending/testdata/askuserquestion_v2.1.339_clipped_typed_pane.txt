@@ -1,0 +1,24 @@
+       expect heavy traffic.
+    2. Managed PostgreSQL service in cloud
+       A cloud provider runs the database for you, handling backups, patching
+       and failover. It copes well with many users writing at once and
+       supports rich queries. You pay a monthly fee, need network access from
+       your application, and take on some dependence on that provider, which
+       can make moving elsewhere later take more effort.
+    3. Self-hosted PostgreSQL on own server
+       You install and run the database yourself on hardware or virtual
+       machines you control. This gives full control over configuration, data
+       location and cost. In return you are responsible for upgrades, security
+       fixes, backups, monitoring and recovery when something breaks, which
+       takes real time and some experience to do well, especially during an
+       outage.
+    4. Plain JSON files on disk
+       Each record or collection is saved as a readable text file. You can
+       inspect and edit data with any editor, and there is nothing to install.
+       However, searching is slow as data grows, two writes at once can
+       corrupt a file, and you must write your own code for checks that a
+       database would normally provide.
+  ❯ 5. x
+ ↑ 9 more lines
+  Enter to submit · ctrl+g to edit in VS Code · Esc to cancel
+
