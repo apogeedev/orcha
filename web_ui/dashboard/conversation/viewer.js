@@ -1406,7 +1406,7 @@ function CompactionBlock({ row }) {
 /* ── ToolCluster ─────────────────────────────────────────────────── */
 
 // ToolCluster groups any 2+ consecutive tool rows into one card. The header
-// reads "Ran N tools" with per-status counts; collapsed it peeks at the first
+// reads "Ran N tools" with per-status counts; collapsed it peeks at the latest
 // tool with a "+N more" hint, expanded it lists every tool as its own
 // collapsed row. Plan blocks, diffs and AskUserQuestion widgets are classified
 // separately and never land here.
@@ -1415,8 +1415,8 @@ function ToolCluster({ views }) {
   const okCount = views.filter(v => v.toolResult && !v.outputIsError).length
   const failCount = views.filter(v => v.outputIsError).length
   const runCount = views.length - okCount - failCount
-  const first = views[0]
-  const firstGlyph = toolGlyph(first)
+  const latest = views[views.length - 1]
+  const latestGlyph = toolGlyph(latest)
   return (
     <div className="cv-message cv-message--tool cv-tool-cluster">
       <div className="cv-message__bullet" aria-hidden />
@@ -1438,10 +1438,10 @@ function ToolCluster({ views }) {
           </div>
         ) : (
           <div className="cv-tool-cluster__peek cv-tool-call__header">
-            <span className={`cv-tool-call__glyph cv-tool-call__glyph--${firstGlyph.cls}`} aria-hidden>{firstGlyph.ch}</span>
-            <span className={`cv-tool-call__verb${first.outputIsError ? ' failed' : ''}`}>{toolVerb(first)}</span>
-            <span className="cv-tool-call__name">{first.toolName || 'tool'}</span>
-            {first.argSummary && <span className="cv-tool-call__summary">{first.argSummary}</span>}
+            <span className={`cv-tool-call__glyph cv-tool-call__glyph--${latestGlyph.cls}`} aria-hidden>{latestGlyph.ch}</span>
+            <span className={`cv-tool-call__verb${latest.outputIsError ? ' failed' : ''}`}>{toolVerb(latest)}</span>
+            <span className="cv-tool-call__name">{latest.toolName || 'tool'}</span>
+            {latest.argSummary && <span className="cv-tool-call__summary">{latest.argSummary}</span>}
             {views.length > 1 && (
               <span className="cv-tool-cluster__more">+{views.length - 1} more</span>
             )}
