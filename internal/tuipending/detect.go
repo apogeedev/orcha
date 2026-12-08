@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -678,9 +679,9 @@ func isAskUserQuestionForm(pane string, block menuBlock) bool {
 	return (block.cursorSeen && block.separatorAfterCursor) || DetectAskHeaderForm(pane)
 }
 
-// askHeaderRe matches the (trimmed) first line of a 2.1.339 question form:
+// askHeaderRe matches the first line of a 2.1.339 question form:
 // "Ask · Choice" for one question, "Ask  First ✔   Second   Submit" for several.
-var askHeaderRe = regexp.MustCompile(`^Ask(?: · |\s{2,})\S`)
+var askHeaderRe = regexp.MustCompile(`^ {0,2}Ask(?: · |\s{2,})\S`)
 
 // moreLinesRe matches the "↑ 9 more lines" row Claude draws at the bottom of
 // the screen when a form is taller than the pane.
@@ -690,8 +691,8 @@ var moreLinesRe = regexp.MustCompile(`^[↑↓] \d+ more lines?$`)
 // depending on which row has focus. Permission dialogs show none of them.
 var askFooterActions = []string{"Enter to select", "Enter to submit", "Enter to confirm", "Space to toggle"}
 
-// askCustomRowLabel is the placeholder of the free-text row.
-const askCustomRowLabel = "Type something else"
+// AskCustomRowLabel is the placeholder of the free-text row.
+const AskCustomRowLabel = "Type something else"
 
 // DetectAskHeaderForm reports whether pane shows a live question form (or its
 // review screen) in the Claude Code 2.1.339 layout:
@@ -719,19 +720,63 @@ const askCustomRowLabel = "Type something else"
 // cut off the top. The free-text row then stands in for the header and the
 // "↑ N more lines" row for the cursor.
 func DetectAskHeaderForm(pane string) bool {
-	_, ok := AskHeaderForm(pane)
+	_, ok := ParseAskForm(pane)
 	return ok
 }
 
-// AskHeaderForm is DetectAskHeaderForm, but also returns the part of pane that
-// belongs to the form: everything from its header down, or all of pane when
-// the header is cut off. Callers that match question text should use it, since
-// the transcript above the form can contain the same text.
-func AskHeaderForm(pane string) (form string, ok bool) {
+// AskForm is a parsed Claude Code 2.1.339 question form or review screen.
+type AskForm struct {
+	// Text is the part of the pane that belongs to the form: everything from
+	// its header down, or the whole pane when the header is cut off. The
+	// transcript above the form often repeats the question text.
+	Text string
+	// Rows are the visible numbered rows, top to bottom. The last row of a
+	// question is its free-text row.
+	Rows []AskRow
+	// Cursor is the number of the focused row. The unnumbered Next/Submit row
+	// counts as one more than the last numbered row. 0 means not visible.
+	Cursor int
+}
+
+// AskRow is one numbered row of an AskForm.
+type AskRow struct {
+	Num     int
+	Label   string // first rendered line, without the checkbox or "answered" mark
+	Checked bool
+}
+
+// Review reports whether the form is on its review screen. A question always
+// has a free-text row after its options, so options that happen to have the
+// same labels do not match.
+func (f AskForm) Review() bool {
+	return len(f.Rows) == 2 && f.Rows[0].Num == 1 &&
+		f.Rows[0].Label == "Submit answers" && f.Rows[1].Label == "Cancel"
+}
+
+// Row returns the visible row with the given number.
+func (f AskForm) Row(num int) (AskRow, bool) {
+	for _, row := range f.Rows {
+		if row.Num == num {
+			return row, true
+		}
+	}
+	return AskRow{}, false
+}
+
+// Rows are recognised by their exact indentation. Descriptions and wrapped
+// labels are indented further, so text in them that looks like a row, a cursor
+// or a header is not mistaken for one.
+var (
+	askRowRe       = regexp.MustCompile(`^  (❯| ) (\d+)\. (?:\[(.)\] )?\s*(.*)$`)
+	askActionRowRe = regexp.MustCompile(`^  ❯\s+(?:Next|Submit)\s*$`)
+)
+
+// ParseAskForm parses the live form DetectAskHeaderForm describes.
+func ParseAskForm(pane string) (form AskForm, ok bool) {
 	raw := strings.Split(pane, "\n")
 	lines, _ := trimMoreLinesRows(raw)
 	if len(lines) == 0 {
-		return "", false
+		return AskForm{}, false
 	}
 	footer := strings.TrimSpace(lines[len(lines)-1])
 	lines = lines[:len(lines)-1]
@@ -741,47 +786,55 @@ func AskHeaderForm(pane string) (form string, ok bool) {
 		lines = lines[:n-1]
 	}
 	if !strings.HasSuffix(footer, "Esc to cancel") || !containsAny(footer, askFooterActions) {
-		return "", false
+		return AskForm{}, false
 	}
 	lines, clipped := trimMoreLinesRows(lines)
 
-	// Typing replaces the free-text placeholder, but changes the footer too.
-	customRow := strings.Contains(footer, "ctrl+g to edit")
-	options, cursor := 0, false
+	header, onAction := false, false
+	form.Text = pane
 	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if askHeaderRe.MatchString(line) {
-			return strings.Join(raw[i:], "\n"), options > 0 && cursor
+		line := lines[i]
+		// The header sits directly below the form's top rule, which can itself
+		// be cut off.
+		if askHeaderRe.MatchString(line) && (i == 0 || isSeparatorLine(lines[i-1])) {
+			header = true
+			form.Text = strings.Join(raw[i:], "\n")
+			break
 		}
-		// The header sits directly below the form's top rule. Untrimmed: a
-		// rule drawn inside an option description is indented.
-		if isSeparatorLine(lines[i]) {
-			return "", false
+		// A rule without the header below it, the composer, or an earlier
+		// prompt: not a form. Inside a form these would be indented.
+		if isSeparatorLine(line) || strings.HasPrefix(line, "❯") {
+			return AskForm{}, false
 		}
-		if m := menuRowRe.FindStringSubmatch(line); m != nil {
-			options++
-			cursor = cursor || strings.HasPrefix(line, "❯")
-			customRow = customRow || strings.HasSuffix(strings.TrimSpace(m[2]), askCustomRowLabel)
-			continue
+		if len(form.Rows) == 0 && askActionRowRe.MatchString(line) {
+			onAction = true
 		}
-		if strings.HasPrefix(line, "❯") {
-			if AskActionRow(line) == "" {
-				return "", false // composer or an earlier prompt, not part of a form
+		// Numbers count down to 1. Anything above row 1 is question text.
+		if m := askRowRe.FindStringSubmatch(line); m != nil {
+			num, err := strconv.Atoi(m[2])
+			if err != nil || (len(form.Rows) > 0 && num != form.Rows[0].Num-1) || num < 1 {
+				continue
 			}
-			cursor = true
+			row := AskRow{Num: num, Label: strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[4]), " ✔")), Checked: m[3] != "" && m[3] != " "}
+			form.Rows = append([]AskRow{row}, form.Rows...)
+			if m[1] == "❯" {
+				form.Cursor = num
+			}
 		}
 	}
-	return pane, options > 0 && customRow && (cursor || clipped)
-}
-
-// AskActionRow returns "Next" or "Submit" when line is the focused, unnumbered
-// action row below the options of a 2.1.339 multi-select question, else "".
-func AskActionRow(line string) string {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "❯")
-	if rest = strings.TrimSpace(rest); ok && (rest == "Next" || rest == "Submit") {
-		return rest
+	if len(form.Rows) == 0 {
+		return AskForm{}, false
 	}
-	return ""
+	last := form.Rows[len(form.Rows)-1]
+	if onAction {
+		form.Cursor = last.Num + 1
+	}
+	if header {
+		return form, form.Cursor > 0
+	}
+	// Typing replaces the free-text placeholder, but changes the footer too.
+	customRow := last.Label == AskCustomRowLabel || strings.Contains(footer, "ctrl+g to edit")
+	return form, customRow && (form.Cursor > 0 || clipped)
 }
 
 // trimMoreLinesRows drops trailing blank and "↑ N more lines" rows and reports

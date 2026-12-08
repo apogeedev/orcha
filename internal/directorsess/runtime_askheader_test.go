@@ -24,8 +24,11 @@ type fakeAskTUI struct {
 	checked []map[int]bool
 	custom  []string
 	closed  bool
+	frozen  bool     // ignores Up and Down
 	keys    []string // everything received; typed text is quoted
 
+	// transcript is shown above the form, and above the composer once it closed.
+	transcript              string
 	reviewEnters, strayKeys int
 }
 
@@ -96,6 +99,7 @@ func (f *fakeAskTUI) press(key string) {
 		f.goTo(f.tab + 1)
 	}
 	switch {
+	case f.frozen && (key == "Down" || key == "Up"):
 	case key == "Down":
 		f.row = min(f.row+1, lastRow)
 	case key == "Up":
@@ -133,7 +137,7 @@ func (f *fakeAskTUI) render() string {
 	for _, spec := range f.specs {
 		b.WriteString("  " + spec.Question + "\n")
 	}
-	b.WriteString("\n────────────────────\n")
+	b.WriteString(f.transcript + "\n────────────────────\n")
 	if f.closed {
 		return b.String() + "❯ \n────────────────────\n  ⏵⏵ bypass permissions on\n"
 	}
@@ -165,6 +169,8 @@ func (f *fakeAskTUI) render() string {
 			if f.checked[f.tab][i] {
 				box = "[✔] "
 			}
+		} else if f.checked[f.tab][i] {
+			label += " ✔"
 		}
 		fmt.Fprintf(&b, "  %s %d. %s%s\n", cursor, i+1, box, label)
 	}
@@ -201,6 +207,38 @@ func (f *fakeAskTUI) answers() [][]string {
 	return out
 }
 
+func newAskRuntime(t *testing.T, tui *fakeAskTUI) *Runtime {
+	t.Helper()
+	rt := NewRuntime(openTestStoreRT(t), tmux.New(tmux.WithRunner(tui.run)), makeRegistry(t), "test-session", t.TempDir(), "", nil)
+	rt.askUserQuestionSubmitDrainTimeout = 50 * time.Millisecond
+	rt.askUserQuestionSubmitPollInterval = 2 * time.Millisecond
+	return rt
+}
+
+// TestAnswerQuestion_AskHeaderFormFailsClosed checks that the driver records
+// nothing when the form is not in a state it can answer from.
+func TestAnswerQuestion_AskHeaderFormFailsClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup  func(*fakeAskTUI)
+		answer AnswerEntry
+	}{
+		"cursor does not move":    {func(f *fakeAskTUI) { f.row, f.frozen = 1, true }, AnswerEntry{SelectedOptions: []string{"A"}}},
+		"other free text present": {func(f *fakeAskTUI) { f.custom[0] = "old" }, AnswerEntry{CustomText: "new"}},
+		"unknown option":          {func(*fakeAskTUI) {}, AnswerEntry{SelectedOptions: []string{"C"}}},
+		"different question":      {func(f *fakeAskTUI) { f.specs = []QuestionSpec{{Question: "Other?", Options: []string{"X", "Y"}}} }, AnswerEntry{SelectedOptions: []string{"A"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			specs := []QuestionSpec{{Question: "Only?", Options: []string{"A", "B"}}}
+			tui := newFakeAskTUI(specs)
+			tc.setup(tui)
+			err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, []AnswerEntry{tc.answer})
+			if err == nil || tui.closed || slices.Contains(tui.keys, "Enter") || slices.Contains(tui.keys, `"new"`) {
+				t.Errorf("err=%v closed=%v keys=%v, want an error and nothing recorded", err, tui.closed, tui.keys)
+			}
+		})
+	}
+}
+
 func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 	ab := func(question string, multi bool) QuestionSpec {
 		return QuestionSpec{Question: question, MultiSelect: multi, Options: []string{"A", "B"}}
@@ -212,13 +250,14 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 		want         [][]string
 		reviewEnters int
 		keys         []string // checked when set
+		setup        func(*fakeAskTUI)
 	}{
 		"four single-select, custom text last": {
 			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false), ab("Third?", false), ab("Fourth?", false)},
 			answers:      []AnswerEntry{pick("A"), pick("A"), pick("A"), {CustomText: "newest on top"}},
 			want:         [][]string{{"A"}, {"A"}, {"A"}, {"newest on top"}},
 			reviewEnters: 1,
-			keys:         []string{"1", "1", "1", "3", `"newest on top"`, "Enter", "Enter"},
+			keys:         []string{"Enter", "Enter", "Enter", "Down", "Down", `"newest on top"`, "Enter", "Enter"},
 		},
 		"custom text in the middle": {
 			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false), ab("Third?", false)},
@@ -248,12 +287,67 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 			answers: []AnswerEntry{pick("A", "B")},
 			want:    [][]string{{"A", "B"}},
 		},
+		"one multi-select question, cursor on option 2": {
+			specs:   []QuestionSpec{ab("Only?", true)},
+			answers: []AnswerEntry{pick("A")},
+			want:    [][]string{{"A"}},
+			setup:   func(f *fakeAskTUI) { f.row = 1 },
+		},
+		"multi-select, cursor on Next and B already checked": {
+			specs:        []QuestionSpec{ab("First?", true), ab("Second?", true)},
+			answers:      []AnswerEntry{pick("A"), pick("B")},
+			want:         [][]string{{"A"}, {"B"}},
+			reviewEnters: 1,
+			setup:        func(f *fakeAskTUI) { f.row, f.checked[0][1], f.checked[1][1] = 3, true, true },
+		},
+		"single-select, cursor on the free-text row": {
+			specs:   []QuestionSpec{ab("Only [ ]?", false)},
+			answers: []AnswerEntry{pick("A")},
+			want:    [][]string{{"A"}},
+			setup:   func(f *fakeAskTUI) { f.row = 2 },
+		},
+		"starts on the free-text row of question 2": {
+			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false)},
+			answers:      []AnswerEntry{pick("B"), pick("A")},
+			want:         [][]string{{"B"}, {"A"}},
+			reviewEnters: 1,
+			setup:        func(f *fakeAskTUI) { f.tab, f.row = 1, 2 },
+		},
+		"retry from the review screen": {
+			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false)},
+			answers:      []AnswerEntry{pick("B"), {CustomText: "mine"}},
+			want:         [][]string{{"B"}, {"mine"}},
+			reviewEnters: 1,
+			setup: func(f *fakeAskTUI) {
+				f.tab, f.custom[1] = 2, "mine"
+				f.checked[0][0], f.checked[1][2] = true, true
+			},
+		},
+		"Submit answers in the question text": {
+			specs:   []QuestionSpec{ab("Should we Submit answers now?", false)},
+			answers: []AnswerEntry{pick("B")},
+			want:    [][]string{{"B"}},
+		},
+		"Submit answers in the transcript": {
+			specs:   []QuestionSpec{ab("Only?", false)},
+			answers: []AnswerEntry{pick("B")},
+			want:    [][]string{{"B"}},
+			keys:    []string{"Down", "Enter"},
+			setup:   func(f *fakeAskTUI) { f.transcript = "\n⏺ Earlier output: Submit answers when finished.\n" },
+		},
+		"options named like the review screen": {
+			specs:        []QuestionSpec{{Question: "First?", Options: []string{"Submit answers", "Cancel"}}, ab("Second?", false)},
+			answers:      []AnswerEntry{pick("Cancel"), pick("A")},
+			want:         [][]string{{"Cancel"}, {"A"}},
+			reviewEnters: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tui := newFakeAskTUI(tc.specs)
-			rt := NewRuntime(openTestStoreRT(t), tmux.New(tmux.WithRunner(tui.run)), makeRegistry(t), "test-session", t.TempDir(), "", nil)
-			rt.askUserQuestionSubmitDrainTimeout = 50 * time.Millisecond
-			rt.askUserQuestionSubmitPollInterval = 2 * time.Millisecond
+			if tc.setup != nil {
+				tc.setup(tui)
+			}
+			rt := newAskRuntime(t, tui)
 			if err := rt.AnswerQuestionInWindow(context.Background(), "win1", tc.specs, tc.answers); err != nil {
 				t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v\n%s", err, tui.keys, tui.render())
 			}
@@ -266,8 +360,8 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 			if tc.keys != nil && !slices.Equal(tui.keys, tc.keys) {
 				t.Errorf("keys = %v, want %v", tui.keys, tc.keys)
 			}
-			if slices.Contains(tui.keys[max(0, len(tui.keys)-tui.strayKeys):], "Enter") {
-				t.Errorf("Enter sent after the form closed; keys %v", tui.keys)
+			if tui.strayKeys != 0 {
+				t.Errorf("%d keys sent after the form closed; keys %v", tui.strayKeys, tui.keys)
 			}
 		})
 	}

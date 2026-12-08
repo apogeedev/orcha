@@ -913,7 +913,7 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
 ### Layout
 
 - A one-question form has the header `Ask · <header>` and no tab row. In the tab
-  row, `✔` after a name means answered. There is no `✔ Submit` and no arrows.
+  row, `✔` after a name means answered. An answered single-select row also ends in `✔`. There is no `✔ Submit` and no arrows.
 - There is a rule above the form and none after the options, so the older
   "separator after the options" rule does not recognise it.
 - The footer is the last thing on screen. Its action depends on the focused row:
@@ -951,22 +951,32 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
     when the row is empty, so there must be no "opening" Enter before typing.
     Down, then Enter, moves on.
 - **Multi-select options:** Space, Enter or the option's number toggles.
+- **Up/Down** move the cursor. Up from the first row wraps to the custom row.
 - **Left/Right** switch tabs from an option row, but not from the custom row. In
   a one-question multi-select form, Right moves to the `Submit` row. On the
   review screen Right does nothing.
 
 ### Automation rules
 
-1. `tuipending.AskHeaderForm` reads up from the footer through the whole pane and
-   requires options, a cursor and the `Ask` header. When the top is cut off, the
-   custom row stands in for the header and `↑ N more lines` for the cursor.
-2. The driver matches question text only inside the form. The user's prompt often
-   repeats the questions and stays visible above it.
-3. After the last answer, the driver presses Enter only on the review screen or a
-   focused `Submit` row. A one-question single-select form has already closed, so
-   another Enter would go to whatever Claude shows next.
-4. If the question text and first option are cut off, the driver cannot identify
-   the question and sends no keys.
+1. `tuipending.ParseAskForm` reads up from the footer through the whole pane and
+   requires options, a cursor and the `Ask` header directly below the top rule.
+   When the top is cut off, the custom row stands in for the header and
+   `↑ N more lines` for the cursor.
+2. Rows and the cursor are recognised by their exact indentation, so similar text
+   in a description or question is ignored. The review screen is recognised by
+   its two rows, never by the words `Submit answers` alone.
+3. This layout has its own driver, `answerAskHeaderForm`. It matches question text
+   only inside the form, because the user's prompt above often repeats it.
+4. The driver reads the cursor, moves it with Up/Down, and presses Enter only once
+   the pane shows it on the intended row. It never assumes the first row.
+5. The user or a failed attempt may have left the form anywhere. The driver first
+   goes back to question 1, then toggles only the multi-select options that
+   differ from the answer. Other text already in the custom row is an error.
+6. The driver sends one Enter on the focused `Submit answers` row, and no key
+   after the form has closed.
+7. If the pane does not show the expected question or row, the driver returns an
+   error and sends nothing more. This includes a form so tall that the question
+   text and first option are cut off.
 
 ## AskUserQuestion vs. Generic Permission vs. Plan Approval Mutual Exclusion
 

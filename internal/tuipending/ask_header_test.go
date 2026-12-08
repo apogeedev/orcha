@@ -46,6 +46,56 @@ func TestAskUserQuestionFormFixtures(t *testing.T) {
 	}
 }
 
+// Text inside the form that looks like a header, cursor, rule or row must not
+// confuse the parser.
+func TestParseAskFormIgnoresLookalikeText(t *testing.T) {
+	pane := readPane(t, "askuserquestion_v2.1.339_one_question")
+	for _, text := range []string{"Ask · Choice appears in the toolbar.", "Ask  First   Submit", "❯ 2. B", "❯ Submit", "────────", "2. B", "❯ prompt"} {
+		for _, anchor := range []string{"       The first option\n", "       The second option\n"} {
+			got := strings.Replace(pane, anchor, "       "+text+"\n"+anchor, 1)
+			form, ok := ParseAskForm(got)
+			if !ok || Classify(got) != PaneClassAskUserQuestion || !DetectAskUserQuestionForm(got) {
+				t.Errorf("%q: form not detected (Classify = %q)", text, Classify(got))
+			}
+			if form.Cursor != 1 || len(form.Rows) != 3 || form.Review() || !strings.HasPrefix(form.Text, "  Ask · Choice\n") {
+				t.Errorf("%q: parsed as %+v", text, form)
+			}
+		}
+		// In the question, text is indented like the header.
+		got := strings.Replace(pane, "  Which option", "  "+text+"\n  Which option", 1)
+		if form, ok := ParseAskForm(got); !ok || form.Cursor != 1 || len(form.Rows) != 3 || !strings.HasPrefix(form.Text, "  Ask · Choice\n") {
+			t.Errorf("%q in the question: parsed as %+v, %v", text, form, ok)
+		}
+	}
+}
+
+func TestParseAskFormRowsAndCursor(t *testing.T) {
+	for name, want := range map[string]struct {
+		rows, cursor int
+		review       bool
+	}{
+		"four_questions":     {3, 1, false},
+		"custom_focus_80col": {3, 3, false},
+		"multiselect":        {4, 1, false},
+		"multiselect_next":   {4, 5, false},
+		"tall":               {5, 1, false},
+		"clipped":            {4, 0, false},
+		"review":             {2, 1, true},
+	} {
+		form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_"+name))
+		if len(form.Rows) != want.rows || form.Cursor != want.cursor || form.Review() != want.review {
+			t.Errorf("%s: parsed as %+v, want %+v", name, form, want)
+		}
+	}
+	form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_multiselect_next"))
+	if red, _ := form.Row(1); red != (AskRow{Num: 1, Label: "Red", Checked: true}) {
+		t.Errorf("row 1 = %+v", red)
+	}
+	if green, _ := form.Row(2); green.Checked {
+		t.Errorf("row 2 = %+v", green)
+	}
+}
+
 func TestAskTallFixtureHeaderOutsideScanWindow(t *testing.T) {
 	for _, line := range lastNonEmptyLines(readPane(t, "askuserquestion_v2.1.339_tall"), bottomScanLines) {
 		if askHeaderRe.MatchString(line) || strings.HasPrefix(line, "❯") {
