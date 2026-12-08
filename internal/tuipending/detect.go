@@ -730,6 +730,11 @@ type AskForm struct {
 	// its header down, or the whole pane when the header is cut off. The
 	// transcript above the form often repeats the question text.
 	Text string
+	// Question is the text between the header and row 1, or what is left of it
+	// when Clipped. It is empty when row 1 is not visible.
+	Question string
+	// Clipped means the header is cut off the top of the pane.
+	Clipped bool
 	// Rows are the visible numbered rows, top to bottom. The last row of a
 	// question is its free-text row.
 	Rows []AskRow
@@ -743,6 +748,11 @@ type AskRow struct {
 	Num     int
 	Label   string // first rendered line, without the checkbox or "answered" mark
 	Checked bool
+	// Text is everything rendered in the row after its checkbox: the label or
+	// typed text, any wrapped lines, and the description. Nothing is stripped
+	// from its end, so a typed "✔" is kept. In a single-select row a final " ✔"
+	// can also be the "answered" mark.
+	Text string
 }
 
 // Review reports whether the form is on its review screen. A question always
@@ -769,6 +779,8 @@ func (f AskForm) Row(num int) (AskRow, bool) {
 var (
 	askRowRe       = regexp.MustCompile(`^  (❯| ) (\d+)\. (?:\[(.)\] )?\s*(.*)$`)
 	askActionRowRe = regexp.MustCompile(`^  ❯\s+(?:Next|Submit)\s*$`)
+	// askActionLineRe also matches the action row without the cursor.
+	askActionLineRe = regexp.MustCompile(`^  (?:❯| ) {4}(?:Next|Submit)\s*$`)
 )
 
 // ParseAskForm parses the live form DetectAskHeaderForm describes.
@@ -791,6 +803,7 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 	lines, clipped := trimMoreLinesRows(lines)
 
 	header, onAction := false, false
+	var below []string // lines between the current one and the row below it
 	form.Text = pane
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
@@ -813,17 +826,41 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 		if m := askRowRe.FindStringSubmatch(line); m != nil {
 			num, err := strconv.Atoi(m[2])
 			if err != nil || (len(form.Rows) > 0 && num != form.Rows[0].Num-1) || num < 1 {
+				below = append([]string{line}, below...)
 				continue
 			}
-			row := AskRow{Num: num, Label: strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m[4]), " ✔")), Checked: m[3] != "" && m[3] != " "}
+			label := strings.TrimSpace(m[4])
+			if m[3] == "" {
+				label = strings.TrimSpace(strings.TrimSuffix(label, " ✔"))
+			} else if len(form.Rows) == 0 {
+				// The action row follows the last row of a multi-select question.
+				for n := len(below); n > 0; n-- {
+					if strings.TrimSpace(below[n-1]) == "" {
+						continue
+					}
+					if askActionLineRe.MatchString(below[n-1]) {
+						below = below[:n-1]
+					}
+					break
+				}
+			}
+			text := strings.TrimSpace(strings.Join(append([]string{m[4]}, below...), "\n"))
+			below = nil
+			row := AskRow{Num: num, Label: label, Checked: m[3] != "" && m[3] != " ", Text: text}
 			form.Rows = append([]AskRow{row}, form.Rows...)
 			if m[1] == "❯" {
 				form.Cursor = num
 			}
+			continue
 		}
+		below = append([]string{line}, below...)
 	}
 	if len(form.Rows) == 0 {
 		return AskForm{}, false
+	}
+	form.Clipped = !header
+	if form.Rows[0].Num == 1 {
+		form.Question = strings.TrimSpace(strings.Join(below, "\n"))
 	}
 	last := form.Rows[len(form.Rows)-1]
 	if onAction {

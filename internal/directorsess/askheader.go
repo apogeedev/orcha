@@ -99,7 +99,7 @@ func (d askFormDriver) answer(ctx context.Context, q int, ans AnswerEntry) error
 			}
 		}
 		if custom {
-			if err := d.typeCustom(ctx, customRow, ans.CustomText); err != nil {
+			if err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect); err != nil {
 				return err
 			}
 		}
@@ -117,7 +117,7 @@ func (d askFormDriver) answer(ctx context.Context, q int, ans AnswerEntry) error
 
 	switch {
 	case custom:
-		if err := d.typeCustom(ctx, customRow, ans.CustomText); err != nil {
+		if err := d.typeCustom(ctx, customRow, ans.CustomText, spec.MultiSelect); err != nil {
 			return err
 		}
 	case len(ans.SelectedOptions) > 0:
@@ -176,7 +176,9 @@ func (d askFormDriver) setChecked(ctx context.Context, num int, want bool) error
 
 // typeCustom focuses the free-text row, which accepts text right away, and
 // types text. Other text already in the row is an error: typing would append.
-func (d askFormDriver) typeCustom(ctx context.Context, num int, text string) error {
+// So is single-select text ending in " ✔", which may be the "answered" mark or
+// part of the text.
+func (d askFormDriver) typeCustom(ctx context.Context, num int, text string, multi bool) error {
 	if err := d.focus(ctx, num); err != nil {
 		return err
 	}
@@ -185,10 +187,12 @@ func (d askFormDriver) typeCustom(ctx context.Context, num int, text string) err
 		return err
 	}
 	row, found := form.Row(num)
+	shown := strings.Join(strings.Fields(row.Text), " ")
+	ambiguous := !multi && strings.HasSuffix(shown, " ✔")
 	switch {
-	case ok && found && row.Label == strings.TrimSpace(text) && text != tuipending.AskCustomRowLabel:
+	case ok && found && !ambiguous && shown == strings.Join(strings.Fields(text), " ") && shown != tuipending.AskCustomRowLabel:
 		return nil // already there from an earlier attempt
-	case !ok || !found || row.Label != tuipending.AskCustomRowLabel:
+	case !ok || !found || shown != tuipending.AskCustomRowLabel:
 		return d.fail(ctx, "an empty free-text row")
 	}
 	if err := d.r.tmux.SendLiteral(ctx, d.r.projectName, d.window, text); err != nil {
@@ -196,7 +200,7 @@ func (d askFormDriver) typeCustom(ctx context.Context, num int, text string) err
 	}
 	return d.wait(ctx, "the typed text", func(form tuipending.AskForm, ok bool) bool {
 		row, found := form.Row(num)
-		return ok && found && (row.Label != tuipending.AskCustomRowLabel || strings.TrimSpace(text) == tuipending.AskCustomRowLabel)
+		return ok && found && withoutSpace(row.Text) == withoutSpace(text)
 	})
 }
 
@@ -232,7 +236,58 @@ func (d askFormDriver) position(form tuipending.AskForm, ok bool) int {
 	case form.Review():
 		return len(d.specs)
 	}
-	return paneActiveAskUserQuestionIndex(form.Text, d.specs)
+	for _, match := range []func(form tuipending.AskForm, question string) bool{askQuestionEqual, askQuestionSimilar} {
+		found := -1
+		for i, spec := range d.specs {
+			if !match(form, spec.Question) || !askOptionsMatch(form, spec.Options) {
+				continue
+			}
+			if found >= 0 {
+				return -1 // ambiguous
+			}
+			found = i
+		}
+		if found >= 0 {
+			return found
+		}
+	}
+	return -1
+}
+
+// withoutSpace makes text comparable regardless of where the pane wrapped it.
+func withoutSpace(s string) string { return strings.Join(strings.Fields(s), "") }
+
+func askQuestionEqual(form tuipending.AskForm, question string) bool {
+	return form.Question != "" && withoutSpace(form.Question) == withoutSpace(question)
+}
+
+// askQuestionSimilar accepts the visible end of a question whose top is cut
+// off, or a long question that only differs after its first
+// askUserQuestionMatchPrefixChars characters.
+func askQuestionSimilar(form tuipending.AskForm, question string) bool {
+	shown, want := withoutSpace(form.Question), withoutSpace(question)
+	if form.Clipped {
+		return shown != "" && strings.HasSuffix(want, shown)
+	}
+	s, w := []rune(shown), []rune(want)
+	const n = askUserQuestionMatchPrefixChars
+	return len(s) >= n && len(w) >= n && slices.Equal(s[:n], w[:n])
+}
+
+// askOptionsMatch reports whether the numbered rows are exactly options plus
+// the free-text row. Labels may wrap and are followed by their description.
+func askOptionsMatch(form tuipending.AskForm, options []string) bool {
+	if len(form.Rows) != len(options)+1 {
+		return false
+	}
+	for i, option := range options {
+		row, ok := form.Row(i + 1)
+		want := withoutSpace(option)
+		if !ok || !strings.HasPrefix(want, withoutSpace(row.Label)) || !strings.HasPrefix(withoutSpace(row.Text), want) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d askFormDriver) waitPosition(ctx context.Context, want int) error {

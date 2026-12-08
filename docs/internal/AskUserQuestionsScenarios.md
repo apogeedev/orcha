@@ -965,13 +965,16 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
 2. Rows and the cursor are recognised by their exact indentation, so similar text
    in a description or question is ignored. The review screen is recognised by
    its two rows, never by the words `Submit answers` alone.
-3. This layout has its own driver, `answerAskHeaderForm`. It matches question text
-   only inside the form, because the user's prompt above often repeats it.
+3. This layout has its own driver, `answerAskHeaderForm`. It identifies
+   a question by the text between the header and row 1 plus all option labels,
+   because the prompt above, or an option, can repeat a question's text.
 4. The driver reads the cursor, moves it with Up/Down, and presses Enter only once
    the pane shows it on the intended row. It never assumes the first row.
 5. The user or a failed attempt may have left the form anywhere. The driver first
    goes back to question 1, then toggles only the multi-select options that
    differ from the answer. Other text already in the custom row is an error.
+   So is single-select custom text ending in ` ✔`, which can be the answered mark
+   or typed text. Typed text must show up in full before it is committed.
 6. The driver sends one Enter on the focused `Submit answers` row, and no key
    after the form has closed.
 7. If the pane does not show the expected question or row, the driver returns an

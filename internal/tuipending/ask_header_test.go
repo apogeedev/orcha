@@ -88,7 +88,7 @@ func TestParseAskFormRowsAndCursor(t *testing.T) {
 		}
 	}
 	form, _ := ParseAskForm(readPane(t, "askuserquestion_v2.1.339_multiselect_next"))
-	if red, _ := form.Row(1); red != (AskRow{Num: 1, Label: "Red", Checked: true}) {
+	if red, _ := form.Row(1); red != (AskRow{Num: 1, Label: "Red", Checked: true, Text: "Red\n           A warm color"}) {
 		t.Errorf("row 1 = %+v", red)
 	}
 	if green, _ := form.Row(2); green.Checked {

@@ -222,10 +222,17 @@ func TestAnswerQuestion_AskHeaderFormFailsClosed(t *testing.T) {
 		setup  func(*fakeAskTUI)
 		answer AnswerEntry
 	}{
-		"cursor does not move":    {func(f *fakeAskTUI) { f.row, f.frozen = 1, true }, AnswerEntry{SelectedOptions: []string{"A"}}},
-		"other free text present": {func(f *fakeAskTUI) { f.custom[0] = "old" }, AnswerEntry{CustomText: "new"}},
-		"unknown option":          {func(*fakeAskTUI) {}, AnswerEntry{SelectedOptions: []string{"C"}}},
-		"different question":      {func(f *fakeAskTUI) { f.specs = []QuestionSpec{{Question: "Other?", Options: []string{"X", "Y"}}} }, AnswerEntry{SelectedOptions: []string{"A"}}},
+		"cursor does not move":     {func(f *fakeAskTUI) { f.row, f.frozen = 1, true }, AnswerEntry{SelectedOptions: []string{"A"}}},
+		"other free text present":  {func(f *fakeAskTUI) { f.custom[0] = "old" }, AnswerEntry{CustomText: "new"}},
+		"answered mark or typed ✔": {func(f *fakeAskTUI) { f.custom[0] = "new ✔" }, AnswerEntry{CustomText: "new"}},
+		"option repeats the question": {func(f *fakeAskTUI) {
+			f.specs = []QuestionSpec{{Question: "Which?", Options: []string{"Only?", "C"}}}
+		}, AnswerEntry{SelectedOptions: []string{"A"}}},
+		"same question, other options": {func(f *fakeAskTUI) {
+			f.specs = []QuestionSpec{{Question: "Only?", Options: []string{"Apple", "B"}}}
+		}, AnswerEntry{SelectedOptions: []string{"A"}}},
+		"unknown option":     {func(*fakeAskTUI) {}, AnswerEntry{SelectedOptions: []string{"C"}}},
+		"different question": {func(f *fakeAskTUI) { f.specs = []QuestionSpec{{Question: "Other?", Options: []string{"X", "Y"}}} }, AnswerEntry{SelectedOptions: []string{"A"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			specs := []QuestionSpec{{Question: "Only?", Options: []string{"A", "B"}}}
@@ -236,6 +243,20 @@ func TestAnswerQuestion_AskHeaderFormFailsClosed(t *testing.T) {
 				t.Errorf("err=%v closed=%v keys=%v, want an error and nothing recorded", err, tui.closed, tui.keys)
 			}
 		})
+	}
+}
+
+// A retry must not take a typed "✔" for the "answered" mark.
+func TestAnswerQuestion_AskHeaderFormKeepsTypedCheckmark(t *testing.T) {
+	specs := []QuestionSpec{{Question: "Only?", MultiSelect: true, Options: []string{"Red", "Blue"}}}
+	for want, ok := range map[string]bool{"Purple": false, "Purple ✔": true} {
+		tui := newFakeAskTUI(specs)
+		tui.custom[0], tui.checked[0][2] = "Purple ✔", true
+		err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs,
+			[]AnswerEntry{{SelectedOptions: []string{"Red"}, CustomText: want}})
+		if (err == nil) != ok || tui.closed != ok {
+			t.Errorf("%q: err=%v closed=%v, want success %v", want, err, tui.closed, ok)
+		}
 	}
 }
 
@@ -314,7 +335,7 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 			setup:        func(f *fakeAskTUI) { f.tab, f.row = 1, 2 },
 		},
 		"retry from the review screen": {
-			specs:        []QuestionSpec{ab("First?", false), ab("Second?", false)},
+			specs:        []QuestionSpec{ab("First?", false), ab("Second?", true)},
 			answers:      []AnswerEntry{pick("B"), {CustomText: "mine"}},
 			want:         [][]string{{"B"}, {"mine"}},
 			reviewEnters: 1,
@@ -322,6 +343,12 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 				f.tab, f.custom[1] = 2, "mine"
 				f.checked[0][0], f.checked[1][2] = true, true
 			},
+		},
+		"option repeats a later question": {
+			specs:        []QuestionSpec{{Question: "Which label?", Options: []string{"Keep this label?", "C"}}, ab("Keep this label?", false)},
+			answers:      []AnswerEntry{pick("C"), pick("A")},
+			want:         [][]string{{"C"}, {"A"}},
+			reviewEnters: 1,
 		},
 		"Submit answers in the question text": {
 			specs:   []QuestionSpec{ab("Should we Submit answers now?", false)},
