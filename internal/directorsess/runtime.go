@@ -444,12 +444,13 @@ func NewRuntime(store *Store, tc *tmux.Client, registry *agentcfg.Registry, proj
 	}
 }
 
-// doAppendMessage persists a session message, using the test override when set.
-func (r *Runtime) doAppendMessage(ctx context.Context, sessionID, msgType string, payload json.RawMessage) (Message, error) {
+// doAppendMessage persists a session message created at the given time, using
+// the test override when set.
+func (r *Runtime) doAppendMessage(ctx context.Context, sessionID, msgType string, payload json.RawMessage, at time.Time) (Message, error) {
 	if r.appendMessageFn != nil {
 		return r.appendMessageFn(ctx, sessionID, msgType, payload)
 	}
-	return r.store.AppendMessage(ctx, sessionID, msgType, payload)
+	return r.store.AppendMessageAt(ctx, sessionID, msgType, payload, at)
 }
 
 // rollbackCapture removes the capture-state row registered for windowID after
@@ -1833,7 +1834,7 @@ func (r *Runtime) Spawn(ctx context.Context, session Session, initialPrompt stri
 		storedText = "Plan Mode\n\n" + initialPrompt
 	}
 	payload, _ := json.Marshal(storedText)
-	if _, err := r.doAppendMessage(ctx, session.ID, "user", json.RawMessage(payload)); err != nil {
+	if _, err := r.doAppendMessage(ctx, session.ID, "user", json.RawMessage(payload), time.Now()); err != nil {
 		directorobs.RecordCaptureFailure(slog.Default(),
 			"director.capture.persist_failed",
 			slog.String("session_id", session.ID),
@@ -2056,6 +2057,9 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 	// Sample captureBaseline BEFORE creating the window so codex's JSONL file
 	// discovery does not reject files written before RegisterWindowCapture returns.
 	captureBaseline := time.Now()
+	// The kickoff row is saved after delivery, so it carries the time just
+	// before it: the launch itself, or the composer send in plan mode.
+	deliveredAt := captureBaseline
 
 	windowID, err := r.tmux.NewWindow(ctx, r.projectName, windowName, r.projectDir, args, directorEnv(session.UserEmail, r.webAddr))
 	if err != nil {
@@ -2128,6 +2132,7 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 		if r.convStore != nil {
 			collabBaseline, collabBaselineErr = r.collabModeBaseline(ctx, convKey)
 		}
+		deliveredAt = time.Now()
 		if err := r.tmux.SendPrompt(ctx, r.projectName, windowID, codexKickoff); err != nil {
 			r.rollbackCapture(ctx, windowID)
 			_ = r.tmux.KillWindow(ctx, r.projectName, windowID)
@@ -2147,7 +2152,7 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 	// Persist the user-visible kickoff (without the preamble) to the store so
 	// the UI can display it, consistent with the Claude path.
 	payload, _ := json.Marshal(initialPrompt)
-	if _, err := r.doAppendMessage(ctx, session.ID, "user", json.RawMessage(payload)); err != nil {
+	if _, err := r.doAppendMessage(ctx, session.ID, "user", json.RawMessage(payload), deliveredAt); err != nil {
 		directorobs.RecordCaptureFailure(slog.Default(),
 			"director.capture.persist_failed",
 			slog.String("session_id", session.ID),
@@ -2225,6 +2230,9 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	// send fails (e.g. the window is already gone), we skip the DB write so
 	// we don't create an orphaned user message for a prompt never delivered.
 	// Codex slash commands such as /status can be handled entirely in the TUI.
+	// The row keeps the time before delivery, so a reply or error that arrives
+	// while delivery is still being verified sorts after its prompt.
+	deliveredAt := time.Now()
 	switch {
 	case isCodex && promptText != "":
 		var verify func(context.Context) (bool, error)
@@ -2260,7 +2268,7 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 		storedText = "Plan Mode\n\n" + promptText
 	}
 	payload, _ := json.Marshal(storedText)
-	if _, err := r.store.AppendMessage(ctx, sessionID, "user", json.RawMessage(payload)); err != nil {
+	if _, err := r.store.AppendMessageAt(ctx, sessionID, "user", json.RawMessage(payload), deliveredAt); err != nil {
 		return fmt.Errorf("directorsess/runtime: append user message: %w", err)
 	}
 

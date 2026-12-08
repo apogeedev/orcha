@@ -5622,7 +5622,7 @@ func TestComputeWindowStatus_NilRuntimeFallback(t *testing.T) {
 	store := openDirectorTestStore(t)
 	sess := newStaleAttentionSession(t, store)
 
-	got, resolved := computeWindowStatus(context.Background(), store, sess, nil, nil, nil)
+	got, resolved, _ := computeWindowStatus(context.Background(), store, sess, nil, nil, nil)
 	if got != "attention" {
 		t.Errorf("windowStatus = %q, want attention (nil runtime must fall back to persisted status)", got)
 	}

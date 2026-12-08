@@ -458,6 +458,15 @@ type directorSessionJSON struct {
 	PendingPrompt             *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 	AskUserQuestionDiagnostic string                    `json:"askUserQuestionDiagnostic,omitempty"`
 	UserEmail                 string                    `json:"userEmail,omitempty"`
+	UsageLimit                *directorUsageLimitJSON   `json:"usageLimit,omitempty"`
+}
+
+// directorUsageLimitJSON describes the provider usage-limit failure a session
+// is stopped on. ID is stable for one failure and differs for the next.
+type directorUsageLimitJSON struct {
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	Message  string `json:"message"`
 }
 
 // askUserQuestionDiagnosticMessage is returned in
@@ -888,14 +897,18 @@ func sanitizeTitle(raw string) string {
 //  4. an AskUserQuestion form visible in the TUI pane (independent of whether
 //     the structured PreToolUse row landed — see askUserQuestionDiagnosticMessage)
 //  5. DetectPendingPrompt (TUI pending prompt)
-//  6. working tmux pane → "running"
+//  6. latest turn failed on a provider usage limit
+//  7. working tmux pane → "running"
+//
+// It also returns that usage-limit failure (nil when there is none), whichever
+// check decided the status.
 //
 // It returns the derived windowStatus alongside the session as read after any
 // self-heal, since a successful reconcile changes the persisted status field
 // that callers also serialize — they must build their JSON from this
 // returned session, not the one passed in, or the response would report
 // windowStatus "active" while status still says "attention".
-func computeWindowStatus(ctx context.Context, store *directorsess.Store, sess directorsess.Session, convStore *conversation.Store, rt DirectorRuntime, mon WorkingMonitor) (string, directorsess.Session) {
+func computeWindowStatus(ctx context.Context, store *directorsess.Store, sess directorsess.Session, convStore *conversation.Store, rt DirectorRuntime, mon WorkingMonitor) (string, directorsess.Session, *directorUsageLimitJSON) {
 	if sess.Status == "attention" && rt != nil {
 		// Self-heal a stale flag before honouring it: a question, plan, or
 		// permission prompt answered directly in the tmux pane never touches
@@ -907,16 +920,17 @@ func computeWindowStatus(ctx context.Context, store *directorsess.Store, sess di
 			}
 		}
 	}
+	usageLimit := directorUsageLimit(ctx, sess, convStore)
 	if sess.Status == "attention" {
-		return "attention", sess
+		return "attention", sess, usageLimit
 	}
 	if convStore != nil {
 		convKey := "director:" + sess.ID
 		if _, pending, err := convStore.FindPendingExitPlanModeID(ctx, convKey); err == nil && pending {
-			return "attention", sess
+			return "attention", sess, usageLimit
 		}
 		if _, pending, err := convStore.FindPendingAskUserQuestionID(ctx, convKey); err == nil && pending {
-			return "attention", sess
+			return "attention", sess, usageLimit
 		}
 	}
 	if rt != nil {
@@ -924,16 +938,38 @@ func computeWindowStatus(ctx context.Context, store *directorsess.Store, sess di
 		// on the user, even when the structured hook row never arrived — a
 		// hook failure must never make the session look idle.
 		if active, err := rt.DetectAskUserQuestionForm(ctx, sess.ID); err == nil && active {
-			return "attention", sess
+			return "attention", sess, usageLimit
 		}
 		if prompt, err := rt.DetectPendingPrompt(ctx, sess.ID); err == nil && prompt != nil {
-			return "attention", sess
+			return "attention", sess, usageLimit
 		}
 	}
-	if directorWorkingStatus(sess, mon).Working {
-		return "running", sess
+	if usageLimit != nil {
+		return "attention", sess, usageLimit
 	}
-	return "", sess
+	if directorWorkingStatus(sess, mon).Working {
+		return "running", sess, usageLimit
+	}
+	return "", sess, usageLimit
+}
+
+// directorUsageLimit returns the usage-limit failure sess is stopped on, or
+// nil. It is derived from the transcript on every read and never persisted:
+// ReconcileAttention would clear a stored status. Closed sessions never report
+// one.
+func directorUsageLimit(ctx context.Context, sess directorsess.Session, convStore *conversation.Store) *directorUsageLimitJSON {
+	if convStore == nil || sess.Status == "closed" {
+		return nil
+	}
+	limit, err := convStore.ActiveUsageLimit(ctx, "director:"+sess.ID)
+	if err != nil || limit == nil {
+		return nil
+	}
+	return &directorUsageLimitJSON{
+		ID:       strconv.FormatInt(limit.Seq, 10),
+		Provider: limit.Provider,
+		Message:  limit.Message,
+	}
 }
 
 func directorListSessionsHandler(store *directorsess.Store, convStore *conversation.Store, rt DirectorRuntime, mon WorkingMonitor, logger *slog.Logger) http.Handler {
@@ -946,9 +982,10 @@ func directorListSessionsHandler(store *directorsess.Store, convStore *conversat
 		}
 		out := make([]directorSessionJSON, 0, len(sessions))
 		for _, s := range sessions {
-			windowStatus, resolved := computeWindowStatus(r.Context(), store, s, convStore, rt, mon)
+			windowStatus, resolved, usageLimit := computeWindowStatus(r.Context(), store, s, convStore, rt, mon)
 			j := toDirectorSessionJSON(resolved)
 			j.WindowStatus = windowStatus
+			j.UsageLimit = usageLimit
 			out = append(out, j)
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -970,9 +1007,10 @@ func directorGetSessionHandler(store *directorsess.Store, convStore *conversatio
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
 		}
-		windowStatus, resolved := computeWindowStatus(r.Context(), store, sess, convStore, rt, mon)
+		windowStatus, resolved, usageLimit := computeWindowStatus(r.Context(), store, sess, convStore, rt, mon)
 		out := toDirectorSessionJSON(resolved)
 		out.WindowStatus = windowStatus
+		out.UsageLimit = usageLimit
 		if prompt, pErr := rt.DetectPendingPrompt(r.Context(), id); pErr == nil {
 			out.PendingPrompt = prompt
 		}
@@ -1134,13 +1172,14 @@ func directorGetMessagesHandler(store *directorsess.Store, convStore *conversati
 		// dirStore entries written by Spawn/SendPrompt. Tool call and result
 		// rows are included so the dashboard can render interactive widgets
 		// like ExitPlanMode and AskUserQuestion, which live in tool_call rows.
+		// runtime_error rows show why a turn failed.
 		if convStore != nil {
 			convKey := "director:" + id
 			convMsgs, _, convErr := convStore.ListMessages(r.Context(), convKey, 0, 10000)
 			if convErr == nil {
 				for _, m := range convMsgs {
 					switch m.Role {
-					case "assistant", "tool_call", "tool_result":
+					case "assistant", "tool_call", "tool_result", conversation.RoleRuntimeError:
 					default:
 						continue
 					}

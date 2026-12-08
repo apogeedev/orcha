@@ -2552,7 +2552,13 @@ function PinnedAskQuestion({ sessionId, toolUseId, rowId, questions, onAnswered,
   );
 }
 
-function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount }) {
+// usageAtLimit reports whether a provider's quota is used up. Usage that is
+// missing (not loaded, fetch failed, null window) counts as not at the limit.
+function usageAtLimit(providerUsage) {
+  return [providerUsage?.fiveHour, providerUsage?.sevenDay].some(v => typeof v === 'number' && v >= 100);
+}
+
+function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount, usage }) {
   const [session, setSession] = React.useState(null);
   const allConfigs = useDirectorConfigs();
   const [sessionPlanMode, setSessionPlanMode] = React.useState(true);
@@ -2585,6 +2591,15 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
   const [reminderNotDelivered, setReminderNotDelivered] = React.useState(false);
   const [resendReminderInflight, setResendReminderInflight] = React.useState(false);
   const [pendingQuestion, setPendingQuestion] = React.useState(null);
+  // questionWaiting stays true for a question the user only dismissed from
+  // view: its form is still open in the TUI.
+  const [questionWaiting, setQuestionWaiting] = React.useState(false);
+  // Usage-limit Continue state per session id: { inflight, sentId, errorId,
+  // error }. Keyed by session because this view is reused across sessions and
+  // usageLimit ids are only unique within one. The ref is the synchronous
+  // double-click guard.
+  const [continueStates, setContinueStates] = React.useState({});
+  const continueInflightRef = React.useRef(new Set());
   const [mobileAskSheetHeight, setMobileAskSheetHeight] = React.useState(0);
   const [answeredMap, setAnsweredMap] = React.useState(() => new Map());
   const dismissedIdsRef = React.useRef(new Set());
@@ -2633,6 +2648,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     setPlanDecideError(null);
     setReminderNotDelivered(false);
     setPendingQuestion(null);
+    setQuestionWaiting(false);
     dismissedIdsRef.current = new Set();
     planModeRef.current = null;
     lastServerPlanModeRef.current = null;
@@ -2760,6 +2776,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       if (rowId != null) resolvedRowIds.add(rowId);
     }
     for (const rowId of resolvedRowIds) dismissedIdsRef.current.delete(rowId);
+    setQuestionWaiting(foundQuestion !== null);
     if (foundQuestion !== null && dismissedIdsRef.current.has(foundQuestion.rowId)) {
       foundQuestion = null;
     }
@@ -2911,6 +2928,34 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     }
   }
 
+  // handleContinue resumes a turn that stopped on the provider's usage limit.
+  // It sends "go on" instead of the failed prompt, which the CLI already has,
+  // and leaves the composer's draft and attachments alone.
+  async function handleContinue() {
+    if (!usageLimit || continueDisabled || continueInflightRef.current.has(sessionId)) return;
+    const limitId = usageLimit.id;
+    const update = patch => setContinueStates(prev => ({ ...prev, [sessionId]: { ...prev[sessionId], ...patch } }));
+    continueInflightRef.current.add(sessionId);
+    update({ inflight: true, error: null });
+    try {
+      const resp = await fetch(`/api/director/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'go on', plan_mode: sessionPlanMode }),
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.error || ('HTTP ' + resp.status));
+      }
+      update({ sentId: limitId });
+    } catch (e) {
+      update({ errorId: limitId, error: e.message || 'failed to continue' });
+    } finally {
+      continueInflightRef.current.delete(sessionId);
+      update({ inflight: false });
+    }
+  }
+
   // handleSetPlanMode drives the director tmux pane into/out of plan mode
   // immediately on click, rather than deferring the transition to the next
   // message send. The pill updates optimistically; on failure it reverts and
@@ -2986,7 +3031,8 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     }
   }
 
-  const canSendMessage = (prompt.trim() || attach.attachments.some(a => a.id)) && !sending && !attach.anyUploading;
+  const continueState = continueStates[sessionId] || {};
+  const canSendMessage = (prompt.trim() || attach.attachments.some(a => a.id)) && !sending && !continueState.inflight && !attach.anyUploading;
   const awaitingInput = permissionData != null || unresolvedPlan || pendingQuestion != null || session?.pendingPrompt != null || session?.status === 'attention' || session?.windowStatus === 'attention' || session?.askUserQuestionDiagnostic != null;
   const actuallyWorking = working?.active === true;
   // Keep the desktop derivation unchanged. `status: active` is persisted for
@@ -3003,6 +3049,18 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
   const statusLabel = derivedStatus ? DIR_STATUS_LABEL[derivedStatus] : null;
   const statusStyle = derivedStatus ? DIR_STATUS_STYLE[derivedStatus] : null;
   const showBanner = session?.status === 'attention' && permissionData != null;
+
+  const usageLimit = session?.usageLimit && session.usageLimit.id !== continueState.sentId ? session.usageLimit : null;
+  const usageLimitProvider = usageLimit?.provider === 'codex' ? 'Codex' : 'Claude';
+  const usageLimitMessage = usageLimit ? window.orchaSanitizeRuntimeErrorMessage(usageLimit.message) : '';
+  const quotaUsedUp = usageLimit != null && usageAtLimit(usage?.[usageLimit.provider]);
+  // Text plus Enter could answer an open prompt, so Continue waits for those.
+  // awaitingInput and windowStatus are not used here: the limit itself sets
+  // them. permissionData alone is not either: it outlives the decision.
+  const promptWaiting = showBanner || unresolvedPlan || questionWaiting
+    || session?.pendingPrompt != null || session?.askUserQuestionDiagnostic != null;
+  const continueDisabled = quotaUsedUp || promptWaiting || continueState.inflight === true
+    || sending || planModeInflight || planDecideInflight;
 
   React.useEffect(() => {
     if (!isMobile || derivedStatus === 'attention') setFloatingFaded(false);
@@ -3276,6 +3334,55 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
           {planDecideError && (
             <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 4 }}>
               {planDecideError}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Usage-limit banner: the latest turn stopped on the provider's quota. On
+          mobile the padding keeps it clear of the floating controls. */}
+      {usageLimit && (
+        <div
+          data-testid="director-usage-limit-banner"
+          style={{
+            flexShrink: 0,
+            background: 'var(--bg-panel)', borderBottom: '1px solid var(--rule)',
+            padding: isMobile ? 'calc(env(safe-area-inset-top, 0px) + 60px) 16px 10px 62px' : '10px 16px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{
+              fontFamily: 'JetBrains Mono, monospace', fontSize: 10, fontWeight: 600,
+              color: 'var(--warn)', background: 'var(--warn-bg)',
+              borderRadius: 9999, padding: '2px 8px',
+            }}>{usageLimitProvider} usage limit reached</span>
+            {usageLimitMessage && (
+              <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--fg)', minWidth: 0, overflowWrap: 'anywhere' }}>
+                {usageLimitMessage}
+              </div>
+            )}
+            <div style={{ flex: 1 }} />
+            <button
+              data-testid="director-usage-limit-continue"
+              disabled={continueDisabled}
+              onClick={handleContinue}
+              title={quotaUsedUp ? `${usageLimitProvider} usage is still at 100%`
+                : promptWaiting ? 'Answer the waiting prompt first'
+                : 'Send "go on" to resume'}
+              style={{
+                fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
+                borderRadius: 4, padding: '4px 12px',
+                cursor: continueDisabled ? 'not-allowed' : 'pointer',
+                opacity: continueDisabled ? 0.6 : 1,
+                background: continueDisabled ? 'var(--rule-strong)' : 'var(--accent)',
+                color: 'var(--fg-on-fill)', border: 'none',
+                transition: 'opacity 0.12s',
+              }}
+            >Continue</button>
+          </div>
+          {continueState.error && continueState.errorId === usageLimit.id && (
+            <div style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: 'var(--bad)', marginTop: 4 }}>
+              {continueState.error}
             </div>
           )}
         </div>
@@ -3986,7 +4093,7 @@ function App() {
         <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
           {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetRuntime={handleSetRuntime} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
           {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
-          {directorSessionMatch   && <DirectorSessionView sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
+          {directorSessionMatch   && <DirectorSessionView usage={usage} sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
           {activeAgent             && <AgentView agent={activeAgent} />}
           {archivedMatch           && <ArchivedAgentView cardId={archivedMatch[1]} title={archivedTab?.title} />}
         </div>

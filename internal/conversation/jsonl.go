@@ -303,6 +303,7 @@ func claudeJSONLProbe(path, cwd string) (cwdMatch bool, firstTs time.Time) {
 //	TOOL[<name>] <one-line args>\n
 //	RESULT: <text, truncated>\n\n
 //	THINKING: <text>\n\n
+//	ERROR[claude rate_limit] <status>: <text>\n\n
 //
 // Unknown / housekeeping events (system, attachment, file-history-snapshot,
 // last-prompt, permission-mode, queue-operation, ai-title, summary, …) are
@@ -345,6 +346,10 @@ type jsonlContentBlock struct {
 }
 
 func renderJSONLEvent(b *strings.Builder, line []byte) {
+	if limit, ok := claudeRateLimitError(line); ok {
+		b.WriteString(limit.rendered())
+		return
+	}
 	var evt jsonlEvent
 	if err := json.Unmarshal(line, &evt); err != nil {
 		return
@@ -549,6 +554,15 @@ func claudeLineToEvent(line []byte) (MessageEvent, bool) {
 		if parsed, err := time.Parse(time.RFC3339Nano, tsProbe.Timestamp); err == nil {
 			ts = parsed.UTC()
 		}
+	}
+
+	if limit, ok := claudeRateLimitError(line); ok {
+		return MessageEvent{
+			Role:         RoleRuntimeError,
+			PayloadJSON:  limit.json(),
+			RenderedText: rendered,
+			Ts:           ts,
+		}, true
 	}
 
 	var evt jsonlEvent

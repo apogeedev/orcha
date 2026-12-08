@@ -10,6 +10,11 @@
 
 const POLL_INTERVAL_MS = 1500
 
+// Rows re-read behind the cursor on each Director poll. A Director row can be
+// inserted a few places before the end: a prompt is saved only after delivery
+// is verified, with the time it was sent.
+const DIRECTOR_TAIL_OVERLAP = 50
+
 /* ── Runtime detection ───────────────────────────────────────────── */
 
 // isOpencodePayload identifies payloads that came from the opencode SQLite
@@ -21,7 +26,9 @@ function isOpencodePayload(payload) {
   if (t === 'tool' && payload.callID != null && payload.state != null) return true
   if (t === 'tool_result' && payload.callID != null) return true
   if (t === 'opencode_todo' && Array.isArray(payload.items)) return true
-  if (t === 'patch' || t === 'compaction' || t === 'runtime_error') return true
+  if (t === 'patch' || t === 'compaction') return true
+  // Codex and Claude runtime errors name their runtime; opencode rows do not.
+  if (t === 'runtime_error') return !payload.runtime || payload.runtime === 'opencode'
   // opencode text/reasoning parts: {"type":"text","text":"..."} with no message wrapper
   if ((t === 'text' || t === 'reasoning') && typeof payload.text === 'string' && !payload.message) return true
   // opencode session_meta has version + directory; codex session_meta does not
@@ -34,6 +41,7 @@ function detectRuntime(payload) {
   const t = payload.type
   if (t === 'user' || t === 'assistant') return 'claude'
   if (isOpencodePayload(payload)) return 'opencode'
+  if (t === 'runtime_error') return payload.runtime
   if (t === 'session_meta' || t === 'response_item' || t === 'turn_context' || t === 'event_msg') return 'codex'
   return 'unknown'
 }
@@ -476,6 +484,12 @@ function upsertMessages(prev, incoming) {
   return next
 }
 
+// bySeq orders Director rows the way the server does, so a row inserted before
+// ones already in view lands in its place instead of at the end.
+function bySeq(rows) {
+  return rows.slice().sort((a, b) => a.seq - b.seq)
+}
+
 /* ── useMessages hook ────────────────────────────────────────────── */
 
 function useMessages(cardId, messagesUrl) {
@@ -509,7 +523,8 @@ function useMessages(cardId, messagesUrl) {
 
     async function tick() {
       try {
-        const resp = await fetchMessages(cardId, lastSeqRef.current, 1000, ctrl.signal, messagesUrl)
+        const since = messagesUrl ? Math.max(0, lastSeqRef.current - DIRECTOR_TAIL_OVERLAP) : lastSeqRef.current
+        const resp = await fetchMessages(cardId, since, 1000, ctrl.signal, messagesUrl)
         if (cancelled) return
         if (resp.messages.length > 0) {
           sawAnyRef.current = true
@@ -528,13 +543,13 @@ function useMessages(cardId, messagesUrl) {
         // content, or a synthetic id rewritten to the real one once the JSONL
         // transcript catches up — is picked up even though its positional seq
         // falls below the incremental cursor tracked above. upsertMessages
-        // merges by stable rowId, so this never duplicates rows; it only
-        // refreshes ones already in view. The bd-card (non-Director) path is
+        // merges by stable rowId, so this never duplicates rows; it refreshes
+        // ones already in view, and bySeq then restores the server's order. The bd-card (non-Director) path is
         // unaffected: it keeps using only the incremental append-tail poll.
         if (messagesUrl) {
           const full = await fetchMessages(cardId, 0, 1000, ctrl.signal, messagesUrl)
           if (cancelled) return
-          setMessages(prev => upsertMessages(prev, full.messages))
+          setMessages(prev => bySeq(upsertMessages(prev, full.messages)))
         }
         setTotalCount(resp.total_count)
         setWorking(resp.working ?? null)
@@ -1329,8 +1344,11 @@ function sanitizeRuntimeErrorMessage(value) {
   return message
 }
 
+const RUNTIME_LABELS = { codex: 'Codex', claude: 'Claude' }
+
 function RuntimeErrorBlock({ row }) {
   const payload = row.payload || {}
+  const runtime = RUNTIME_LABELS[payload.runtime] || 'OpenCode'
   const name = oneLine(typeof payload.name === 'string' ? payload.name : 'Runtime error', 100)
   const status = Number.isFinite(payload.statusCode) ? `status ${payload.statusCode}` : ''
   const message = sanitizeRuntimeErrorMessage(payload.message)
@@ -1338,7 +1356,7 @@ function RuntimeErrorBlock({ row }) {
     <div className="cv-message cv-message--runtime-error" role="alert">
       <div className="cv-message__bullet" aria-hidden />
       <div className="cv-message__body">
-        <div className="cv-runtime-error__title">OpenCode failed{status ? ` · ${status}` : ''}</div>
+        <div className="cv-runtime-error__title">{runtime} failed{status ? ` · ${status}` : ''}</div>
         <div className="cv-runtime-error__name">{name}</div>
         {message && <div className="cv-runtime-error__message">{message}</div>}
       </div>
@@ -1641,4 +1659,8 @@ function InlineConversationViewer({ cardId, showReasoning, dark, messagesUrl, ex
 }
 
 
-Object.assign(window, { InlineConversationViewer, orchaConversationMessageKey: messageKey })
+Object.assign(window, {
+  InlineConversationViewer,
+  orchaConversationMessageKey: messageKey,
+  orchaSanitizeRuntimeErrorMessage: sanitizeRuntimeErrorMessage,
+})

@@ -6,8 +6,11 @@ import "time"
 const DirectorCardID = "__director__"
 
 // RoleRuntimeError is the message role carrying a structured runtime failure
-// reported by the agent runtime itself (currently opencode message-level
-// provider errors). Consumers classify off the payload, never the rendering.
+// reported by the agent runtime itself: opencode message-level provider
+// errors, failed Codex turns, and Claude usage-limit errors. Consumers
+// classify off the payload, never the rendering. Codex and Claude rows leave
+// SourceID empty, which keeps them out of opencode recovery (see
+// UnhandledEventsByRole).
 const RoleRuntimeError = "runtime_error"
 
 // RoleTurnFinish is the message role carrying a normal assistant-turn-ended
@@ -40,7 +43,8 @@ type Capture struct {
 // MessageEvent is one structured event parsed from a JSONL line, ready to be
 // persisted in the messages table alongside the existing raw_history blob.
 type MessageEvent struct {
-	// Role is one of: user | assistant | tool_call | tool_result | reasoning | session_meta
+	// Role is one of: user | assistant | tool_call | tool_result | reasoning | session_meta |
+	// collaboration_mode | runtime_error, plus the opencode-only roles.
 	Role string
 	// ToolName is set for tool_call and tool_result events; empty otherwise.
 	ToolName string
@@ -49,7 +53,8 @@ type MessageEvent struct {
 	//   - tool_result events: the ID of the call whose result this is
 	// Used by AppendMessages to resolve tool_result.ToolName from the matching tool_call.
 	ToolCallID string
-	// PayloadJSON is the raw JSONL line for full-fidelity storage.
+	// PayloadJSON is the raw JSONL line for full-fidelity storage, or a
+	// normalized payload for plan and runtime_error rows.
 	PayloadJSON string
 	// RenderedText is the same plain-text snippet that goes into raw_history.
 	RenderedText string

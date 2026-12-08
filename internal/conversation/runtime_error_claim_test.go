@@ -235,3 +235,26 @@ func TestUnhandledEventsByRoleAndClaimHandledEventGeneralizeAcrossRoles(t *testi
 		t.Fatalf("other-role rows = %+v, want none", other)
 	}
 }
+
+// TestUnhandledRuntimeErrorsSkipsCodexAndClaudeRows keeps Codex and Claude
+// failures out of opencode recovery, which reads the same role and can see
+// them after a card switches runtime.
+func TestUnhandledRuntimeErrorsSkipsCodexAndClaudeRows(t *testing.T) {
+	s, _ := openTestStore(t)
+	ctx := context.Background()
+	seedRuntimeErrors(t, s, "c-1", "oc:msgerr:m1")
+	events := append(parseCodexEvents([]byte(codexLimitLine)), parseClaudeEvents([]byte(claudeLimitLine))...)
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want 2", len(events))
+	}
+	if err := s.AppendMessages(ctx, "c-1", "@c-1", "", events, 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.UnhandledRuntimeErrors(ctx, "c-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].SourceID != "oc:msgerr:m1" {
+		t.Fatalf("rows = %+v, want only the opencode row", rows)
+	}
+}

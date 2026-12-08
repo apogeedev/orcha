@@ -296,6 +296,10 @@ func renderCodexEvent(line []byte, out *strings.Builder) {
 		}
 		renderCodexResponseItem(item, out)
 	case "event_msg":
+		if taskErr, ok := codexTaskError(ev.Payload); ok {
+			out.WriteString(taskErr.rendered())
+			return
+		}
 		var msg codexEventMessage
 		if json.Unmarshal(ev.Payload, &msg) != nil || msg.Type != "item_completed" || msg.Item.Type != "Plan" {
 			return
@@ -465,6 +469,10 @@ func codexLineToEvent(line []byte) (MessageEvent, bool) {
 
 	role, toolName, toolCallID := codexRoleFromEvent(top)
 	payloadJSON := string(line)
+	if role == RoleRuntimeError {
+		taskErr, _ := codexTaskError(top.Payload)
+		payloadJSON = taskErr.json()
+	}
 	if role == "tool_call" && toolName == "ExitPlanMode" {
 		var msg codexEventMessage
 		if json.Unmarshal(top.Payload, &msg) != nil {
@@ -578,6 +586,9 @@ func codexRoleFromEvent(top codexTopLevel) (role, toolName, toolCallID string) {
 			return "assistant", "", ""
 		}
 	case "event_msg":
+		if _, ok := codexTaskError(top.Payload); ok {
+			return RoleRuntimeError, "", ""
+		}
 		var msg codexEventMessage
 		if json.Unmarshal(top.Payload, &msg) == nil && msg.Type == "item_completed" && msg.Item.Type == "Plan" && msg.Item.ID != "" {
 			return "tool_call", "ExitPlanMode", "codex-plan-" + msg.Item.ID

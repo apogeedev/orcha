@@ -351,7 +351,13 @@ func (s *Store) Close(ctx context.Context, id string) error {
 // MAX(seq)+1 per session, starting at 1. Returns ErrSessionNotFound if the
 // session does not exist (FK constraint).
 func (s *Store) AppendMessage(ctx context.Context, sessionID string, msgType string, payload json.RawMessage) (Message, error) {
-	now := time.Now().UTC()
+	return s.AppendMessageAt(ctx, sessionID, msgType, payload, time.Now())
+}
+
+// AppendMessageAt is AppendMessage with an explicit creation time, for rows
+// saved after the event they describe.
+func (s *Store) AppendMessageAt(ctx context.Context, sessionID string, msgType string, payload json.RawMessage, at time.Time) (Message, error) {
+	at = at.UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Message{}, err
@@ -367,7 +373,7 @@ func (s *Store) AppendMessage(ctx context.Context, sessionID string, msgType str
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO messages (session_id, seq, type, payload, created_at) VALUES (?, ?, ?, ?, ?)`,
-		sessionID, seq, msgType, string(payload), now); err != nil {
+		sessionID, seq, msgType, string(payload), at); err != nil {
 		return Message{}, fmt.Errorf("directorsess: append message: %w", err)
 	}
 
@@ -379,7 +385,7 @@ func (s *Store) AppendMessage(ctx context.Context, sessionID string, msgType str
 		Seq:       seq,
 		Type:      msgType,
 		Payload:   payload,
-		CreatedAt: now,
+		CreatedAt: at,
 	}, nil
 }
 
