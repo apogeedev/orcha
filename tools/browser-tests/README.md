@@ -58,6 +58,16 @@ TEST_CLAUDE_QUESTIONS=1 bash tests/director_four_questions_e2e.sh   # from the r
 
 Set `ORCHA_BIN` to test a pre-built orcha binary.
 
+## Live Codex question test
+
+`director-codex-questions-live.spec.js` answers real Codex `request_user_input`
+forms and is skipped unless opted in. Run it through its harness (needs an
+authenticated `codex`; `ORCHA_BIN` works as above):
+
+```bash
+TEST_CODEX_QUESTIONS=1 bash tests/director_codex_questions_e2e.sh   # from the repo root
+```
+
 ## Notes
 
 - No Go module dependencies are added; this directory is JS-only.
