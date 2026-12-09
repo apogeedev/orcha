@@ -11,8 +11,27 @@ import (
 	"orcha/internal/tuipending"
 )
 
-// askFormTimeout bounds each wait for the form to react to a key.
-const askFormTimeout = 5 * time.Second
+const (
+	// askFormTimeout bounds each wait for the form to react to a key.
+	askFormTimeout = 5 * time.Second
+	// askAnswerWindowHeight is tall enough that a long multi-question form is
+	// not clipped at the top. In a ~24-line pane only its last rows show, and
+	// the question cannot be identified.
+	askAnswerWindowHeight = 100
+)
+
+// ErrQuestionFormState reports that the question form in the pane did not show
+// what the driver expected, e.g. an unknown or ambiguous question. Nothing more
+// is sent after it, and a retry is safe because the driver restarts from
+// wherever the form is.
+//
+// Its text is the start of the message askFormDriver.fail wraps it in.
+var ErrQuestionFormState = errors.New("directorsess/runtime: question form")
+
+// windowGrower can enlarge a tmux window for the duration of an answer.
+type windowGrower interface {
+	GrowWindow(ctx context.Context, session, window string, height int) (restore func(), err error)
+}
 
 // askFormDriver answers one Claude Code 2.1.339+ question form. See "Ask Header
 // Layout" in docs/internal/AskUserQuestionsScenarios.md for the keys.
@@ -36,6 +55,15 @@ func (r *Runtime) answerAskHeaderForm(ctx context.Context, window string, specs 
 				return fmt.Errorf("directorsess/runtime: question %d has no option %q", i+1, label)
 			}
 		}
+	}
+	// A clipped form cannot be identified, so grow before looking at it. All
+	// driving, including closing the form, happens at the larger size.
+	if g, ok := r.tmux.(windowGrower); ok {
+		restore, err := g.GrowWindow(ctx, r.projectName, window, askAnswerWindowHeight)
+		if err != nil {
+			return fmt.Errorf("directorsess/runtime: enlarge question window: %w", err)
+		}
+		defer restore()
 	}
 	d := askFormDriver{r: r, window: window, specs: specs}
 	if err := d.rewind(ctx); err != nil {
@@ -387,5 +415,5 @@ func (d askFormDriver) fail(ctx context.Context, want string) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("directorsess/runtime: question form does not show %s; pane: %s", want, sanitizeAskUserQuestionPaneExcerpt(pane))
+	return fmt.Errorf("%w does not show %s; pane: %s", ErrQuestionFormState, want, sanitizeAskUserQuestionPaneExcerpt(pane))
 }

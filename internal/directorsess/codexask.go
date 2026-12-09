@@ -30,7 +30,7 @@ type codexTmux interface {
 	// PasteText is used instead of typing: Codex guesses that fast typing is a
 	// paste and can then take the Enter that follows as a newline.
 	PasteText(ctx context.Context, session, window, text string) error
-	GrowWindow(ctx context.Context, session, window string, height int) (restore func(), err error)
+	windowGrower
 }
 
 // codexAskDriver answers one Codex request_user_input form. Like

@@ -2,16 +2,19 @@ package directorsess
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"orcha/internal/tmux"
+	"orcha/internal/tuipending"
 )
 
 // fakeAskTUI reproduces how the Claude Code 2.1.339 question form looks and
@@ -24,9 +27,11 @@ type fakeAskTUI struct {
 	checked []map[int]bool
 	custom  []string
 	closed  bool
-	frozen  bool     // ignores Up and Down
-	height  int      // pane height; 0 means unlimited
-	keys    []string // everything received; typed text is quoted
+	frozen  bool                // ignores Up and Down
+	height  int                 // pane height; 0 means unlimited
+	keys    []string            // everything received; typed text is quoted
+	resizes []int               // heights from resize-window, in order
+	descs   map[string][]string // description lines drawn under an option
 
 	// transcript is shown above the form, and above the composer once it closed.
 	transcript              string
@@ -47,6 +52,18 @@ func (f *fakeAskTUI) run(_ context.Context, args ...string) ([]byte, error) {
 	switch args[0] {
 	case "capture-pane":
 		return []byte(f.render()), nil
+	case "display-message":
+		if f.height == 0 {
+			return []byte("24\n"), nil
+		}
+		return []byte(fmt.Sprintf("%d\n", f.height)), nil
+	case "resize-window":
+		h, err := strconv.Atoi(args[slices.Index(args, "-y")+1])
+		if err != nil {
+			return nil, err
+		}
+		f.height = h
+		f.resizes = append(f.resizes, h)
 	case "send-keys":
 		if text, ok := extractSendKeysText(args); ok {
 			f.keys = append(f.keys, fmt.Sprintf("%q", text))
@@ -203,6 +220,11 @@ func (f *fakeAskTUI) renderAll() string {
 			label += " ✔"
 		}
 		fmt.Fprintf(&b, "  %s %d. %s%s\n", cursor, i+1, box, label)
+		if i < len(spec.Options) {
+			for _, line := range f.descs[spec.Options[i]] {
+				b.WriteString("       " + line + "\n")
+			}
+		}
 	}
 	footer := "Enter to select"
 	if spec.MultiSelect {
@@ -297,7 +319,8 @@ func TestAnswerQuestion_AskHeaderFormKeepsTypedCheckmark(t *testing.T) {
 }
 
 func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
-	long := strings.TrimSpace(strings.Repeat("some long text ", 100)) // 25 lines in the form
+	// Over 100 lines in the form, so it is taller than the enlarged window.
+	long := strings.TrimSpace(strings.Repeat("some long text ", 450))
 	ab := func(question string, multi bool) QuestionSpec {
 		return QuestionSpec{Question: question, MultiSelect: multi, Options: []string{"A", "B"}}
 	}
@@ -467,5 +490,140 @@ func TestDetectPendingPrompt_AskHeaderForm(t *testing.T) {
 		if prompt, err := rt.DetectPendingPrompt(context.Background(), sess.ID); err != nil || prompt != nil {
 			t.Errorf("%s: DetectPendingPrompt = %+v, %v; want nil, nil", form, prompt, err)
 		}
+	}
+}
+
+// clippedAskTUI returns a fake showing a long three-question form in a pane so
+// short that only the last numbered row, "↑ N more lines" and the footer of the
+// first question are visible, as in bdd orcha-534g4i.
+func clippedAskTUI(t *testing.T, specs []QuestionSpec) *fakeAskTUI {
+	t.Helper()
+	tui := newFakeAskTUI(specs)
+	tui.descs = map[string][]string{}
+	for _, spec := range specs {
+		for _, option := range spec.Options {
+			tui.descs[option] = []string{
+				"A longer explanation of what choosing " + option + " means for the",
+				"project, which takes several lines in the form and pushes the",
+				"question and the first options off the top of a short pane.",
+			}
+		}
+	}
+	tui.height = 3
+	form, ok := tuipending.ParseAskForm(tui.render())
+	if !ok || !form.Clipped || len(form.Rows) != 1 {
+		t.Fatalf("precondition: ParseAskForm = ok %v, clipped %v, %d rows; want a clipped form with one row\n%s",
+			ok, form.Clipped, len(form.Rows), tui.render())
+	}
+	return tui
+}
+
+func clippedAskSpecs() []QuestionSpec {
+	q := func(topic string) QuestionSpec {
+		return QuestionSpec{
+			Question: "Which approach should we take for the " + topic + " part of the project, considering cost, effort, maintenance and how the team works today?",
+			Options:  []string{topic + " option one", topic + " option two", topic + " option three"},
+		}
+	}
+	return []QuestionSpec{q("storage"), q("deployment"), q("testing")}
+}
+
+// TestAnswerQuestion_AskHeaderFormClipped covers bdd orcha-534g4i: a form
+// clipped at the top cannot be identified, so the window is enlarged first and
+// put back afterwards.
+func TestAnswerQuestion_AskHeaderFormClipped(t *testing.T) {
+	specs := clippedAskSpecs()
+	tui := clippedAskTUI(t, specs)
+	answers := make([]AnswerEntry, len(specs))
+	var want [][]string
+	for i, spec := range specs {
+		answers[i] = AnswerEntry{SelectedOptions: []string{spec.Options[0]}}
+		want = append(want, []string{spec.Options[0]})
+	}
+	if err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, answers); err != nil {
+		t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v", err, tui.keys)
+	}
+	if got := tui.answers(); !reflect.DeepEqual(got, want) {
+		t.Errorf("recorded %v, want %v", got, want)
+	}
+	if !tui.closed || tui.reviewEnters != 1 || tui.strayKeys != 0 {
+		t.Errorf("closed=%v reviewEnters=%d strayKeys=%d, want true, 1, 0", tui.closed, tui.reviewEnters, tui.strayKeys)
+	}
+	if !slices.Equal(tui.resizes, []int{askAnswerWindowHeight, 3}) || tui.height != 3 {
+		t.Errorf("resizes=%v height=%d, want [%d 3] and back at 3", tui.resizes, tui.height, askAnswerWindowHeight)
+	}
+}
+
+// TestAnswerQuestion_AskHeaderFormClippedFailsClosed checks that a form that
+// cannot be identified even when enlarged gets no keys and a recoverable error.
+func TestAnswerQuestion_AskHeaderFormClippedFailsClosed(t *testing.T) {
+	for name, submit := range map[string]func([]QuestionSpec) []QuestionSpec{
+		"other questions": func([]QuestionSpec) []QuestionSpec {
+			return []QuestionSpec{
+				{Question: "Unrelated first question?", Options: []string{"X", "Y"}},
+				{Question: "Unrelated second question?", Options: []string{"X", "Y"}},
+				{Question: "Unrelated third question?", Options: []string{"X", "Y"}},
+			}
+		},
+		"two specs match": func(shown []QuestionSpec) []QuestionSpec {
+			return []QuestionSpec{shown[0], shown[0], shown[2]}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shown := clippedAskSpecs()
+			tui := clippedAskTUI(t, shown)
+			specs := submit(shown)
+			answers := make([]AnswerEntry, len(specs))
+			for i, spec := range specs {
+				answers[i] = AnswerEntry{SelectedOptions: []string{spec.Options[0]}}
+			}
+			err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, answers)
+			if !errors.Is(err, ErrQuestionFormState) {
+				t.Errorf("err = %v, want ErrQuestionFormState", err)
+			}
+			if len(tui.keys) != 0 || tui.closed {
+				t.Errorf("keys=%v closed=%v, want no keys", tui.keys, tui.closed)
+			}
+			if !slices.Equal(tui.resizes, []int{askAnswerWindowHeight, 3}) || tui.height != 3 {
+				t.Errorf("resizes=%v height=%d, want [%d 3] and back at 3", tui.resizes, tui.height, askAnswerWindowHeight)
+			}
+		})
+	}
+}
+
+// TestAnswerQuestion_AskHeaderFormWithoutGrow checks that a tmux client
+// without GrowWindow still answers at the current size.
+func TestAnswerQuestion_AskHeaderFormWithoutGrow(t *testing.T) {
+	specs := []QuestionSpec{{Question: "First?", Options: []string{"A", "B"}}, {Question: "Second?", Options: []string{"A", "B"}}}
+	tui := newFakeAskTUI(specs)
+	rt := newAskRuntime(t, tui)
+	rt.tmux = struct{ directorTmux }{rt.tmux}
+	answers := []AnswerEntry{{SelectedOptions: []string{"B"}}, {SelectedOptions: []string{"A"}}}
+	if err := rt.AnswerQuestionInWindow(context.Background(), "win1", specs, answers); err != nil {
+		t.Fatalf("AnswerQuestionInWindow: %v", err)
+	}
+	if got := tui.answers(); !reflect.DeepEqual(got, [][]string{{"B"}, {"A"}}) || !tui.closed || len(tui.resizes) != 0 {
+		t.Errorf("recorded %v closed=%v resizes=%v, want [[B] [A]], true, none", got, tui.closed, tui.resizes)
+	}
+}
+
+// TestAnswerQuestion_AskHeaderFormGrowFails checks that no keys are sent when
+// the window cannot be enlarged.
+func TestAnswerQuestion_AskHeaderFormGrowFails(t *testing.T) {
+	specs := []QuestionSpec{{Question: "Only?", Options: []string{"A", "B"}}}
+	tui := newFakeAskTUI(specs)
+	rt := newAskRuntime(t, tui)
+	rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "display-message" {
+			return nil, errors.New("no such window")
+		}
+		return tui.run(ctx, args...)
+	}))
+	err := rt.AnswerQuestionInWindow(context.Background(), "win1", specs, []AnswerEntry{{SelectedOptions: []string{"A"}}})
+	if err == nil || !strings.Contains(err.Error(), "enlarge question window") {
+		t.Errorf("err = %v, want an enlarge error", err)
+	}
+	if len(tui.keys) != 0 || tui.closed {
+		t.Errorf("keys=%v closed=%v, want no keys", tui.keys, tui.closed)
 	}
 }

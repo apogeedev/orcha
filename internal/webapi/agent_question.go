@@ -110,6 +110,8 @@ func AgentAnswerQuestionHandler(tmuxClient AgentQuestionTmux, driver AgentQuesti
 			status := http.StatusInternalServerError
 			if errors.Is(err, directorsess.ErrAskUserQuestionCustomTextRowUnavailable) {
 				status = http.StatusUnprocessableEntity
+			} else if errors.Is(err, directorsess.ErrQuestionFormState) {
+				status = http.StatusConflict
 			}
 			writeJSONError(w, status, err)
 			return

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,10 +35,14 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 type fakeQuestionDriver struct {
 	windows []string
 	onDrive func()
+	err     error
 }
 
 func (f *fakeQuestionDriver) AnswerQuestionInWindow(_ context.Context, window string, _ []directorsess.QuestionSpec, _ []directorsess.AnswerEntry) error {
 	f.windows = append(f.windows, window)
+	if f.err != nil {
+		return f.err
+	}
 	if f.onDrive != nil {
 		f.onDrive()
 	}
@@ -48,11 +54,18 @@ func TestAgentAnswerQuestion(t *testing.T) {
 	tests := []struct {
 		name, window, requestID, pane string
 		want                          int
+		driverErr                     error
 	}{
-		{"happy path", "orcha:1", "toolu_new", agentAUQPane, http.StatusNoContent},
-		{"stale request id", "orcha:1", "toolu_old", agentAUQPane, http.StatusConflict},
-		{"no form on screen", "orcha:1", "toolu_new", "idle", http.StatusConflict},
-		{"unknown window", "orcha:9", "toolu_new", agentAUQPane, http.StatusNotFound},
+		{"happy path", "orcha:1", "toolu_new", agentAUQPane, http.StatusNoContent, nil},
+		{"stale request id", "orcha:1", "toolu_old", agentAUQPane, http.StatusConflict, nil},
+		{"no form on screen", "orcha:1", "toolu_new", "idle", http.StatusConflict, nil},
+		{"unknown window", "orcha:9", "toolu_new", agentAUQPane, http.StatusNotFound, nil},
+		{"form not identified", "orcha:1", "toolu_new", agentAUQPane, http.StatusConflict,
+			fmt.Errorf("%w does not show a known question", directorsess.ErrQuestionFormState)},
+		{"custom text row unavailable", "orcha:1", "toolu_new", agentAUQPane, http.StatusUnprocessableEntity,
+			directorsess.ErrAskUserQuestionCustomTextRowUnavailable},
+		{"driver infra error", "orcha:1", "toolu_new", agentAUQPane, http.StatusInternalServerError,
+			errors.New("tmux: capture-pane failed")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +92,7 @@ func TestAgentAnswerQuestion(t *testing.T) {
 				windows:  []tmux.Window{{ID: "@7", Index: 1, Name: "[programmer] orcha-c1 task"}},
 				captured: map[string]string{"@7": tc.pane},
 			}
-			driver := &fakeQuestionDriver{onDrive: func() {
+			driver := &fakeQuestionDriver{err: tc.driverErr, onDrive: func() {
 				add("tool_result", pending, `{"message":{"content":[{"type":"tool_result","tool_use_id":"`+pending+`","content":"ok"}]},"toolUseResult":{"answers":{"":"A"}}}`)
 			}}
 			mux := http.NewServeMux()
@@ -93,7 +106,7 @@ func TestAgentAnswerQuestion(t *testing.T) {
 			if rr.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body=%s", rr.Code, tc.want, rr.Body.String())
 			}
-			if tc.want == http.StatusNoContent {
+			if tc.want == http.StatusNoContent || tc.driverErr != nil {
 				if len(driver.windows) != 1 || driver.windows[0] != "@7" {
 					t.Errorf("driven windows = %v, want [@7]", driver.windows)
 				}

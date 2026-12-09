@@ -1729,6 +1729,12 @@ func directorAnswerQuestionHandler(store *directorsess.Store, convStore *convers
 				writeJSONError(w, http.StatusUnprocessableEntity, err)
 				return
 			}
+			// The form was not in a state the driver could answer from; the
+			// user can retry once it is.
+			if errors.Is(err, directorsess.ErrQuestionFormState) {
+				writeJSONError(w, http.StatusConflict, err)
+				return
+			}
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
 		}

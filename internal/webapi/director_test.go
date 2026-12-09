@@ -4204,6 +4204,38 @@ func TestDirectorAnswerQuestion_RuntimeUnsupportedInputReturns422(t *testing.T) 
 	}
 }
 
+// TestDirectorAnswerQuestion_FormStateReturns409 covers bdd orcha-534g4i: a
+// question form the runtime cannot identify (e.g. clipped, or unrelated to
+// the submitted questions) is a recoverable conflict, not a server error.
+func TestDirectorAnswerQuestion_FormStateReturns409(t *testing.T) {
+	t.Parallel()
+	store := openDirectorTestStore(t)
+	reg := defaultTestRegistry(t)
+	rt := newStubRuntime(store)
+	rt.answerErr = fmt.Errorf("%w does not show a known question; pane: ...", directorsess.ErrQuestionFormState)
+	mux := buildDirectorMux(reg, store, rt)
+
+	sess, err := store.Create(context.Background(), "claude", false, "test", "@2.1.339")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	body := `{"request_id":"toolu_clipped","questions":[{"multiSelect":false,"options":["Opt A"]}],"answers":[{"selectedOptions":["Opt A"],"customText":""}]}`
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/director/sessions/"+sess.ID+"/answer-question",
+		strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409; body: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "does not show a known question") {
+		t.Errorf("body = %s, want the runtime's message", rr.Body.String())
+	}
+}
+
 // TestDirectorAnswerQuestion_RuntimeInfraErrorStill500 covers bd
 // orcha-dkk3s2 acceptance #8: genuine infrastructure failures from
 // AnswerQuestion (e.g. tmux capture failure) must still return 500.
