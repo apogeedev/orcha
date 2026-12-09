@@ -2191,6 +2191,13 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 	}
 	agent, agentFound := r.registry.Get(sess.AgentName)
 	isCodex := agentFound && agent.Family == agentcfg.FamilyCodex
+	if !agentFound || agent.Family == agentcfg.FamilyClaude {
+		// Claude's usage-limit menu swallows typed text; close it first so the
+		// prompt (e.g. the usage-limit Continue button's) reaches the composer.
+		if err := r.dismissClaudeQuotaMenu(ctx, sess.TmuxWindow); err != nil {
+			return err
+		}
+	}
 	if planMode {
 		transitioning := !sess.PlanMode
 		runtimeName := agentruntime.Claude
@@ -2276,6 +2283,41 @@ func (r *Runtime) SendPrompt(ctx context.Context, sessionID, text string, planMo
 		return fmt.Errorf("directorsess/runtime: update last activity: %w", err)
 	}
 	return nil
+}
+
+// quotaMenuDismissTimeout bounds how long SendPrompt waits for Claude's
+// usage-limit menu to close after Escape.
+const quotaMenuDismissTimeout = 3 * time.Second
+
+// dismissClaudeQuotaMenu sends Escape when the pane shows Claude's
+// /rate-limit-options menu and waits until the composer is idle. It is a
+// no-op when the menu is not visible or the pane cannot be read.
+func (r *Runtime) dismissClaudeQuotaMenu(ctx context.Context, window string) error {
+	if window == "" {
+		return nil
+	}
+	pane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+	if err != nil || !tuipending.DetectClaudeQuotaMenu(pane) {
+		return nil
+	}
+	if err := r.tmux.SendKey(ctx, r.projectName, window, "Escape"); err != nil {
+		return fmt.Errorf("directorsess/runtime: dismiss usage-limit menu: %w", err)
+	}
+	deadline := time.Now().Add(quotaMenuDismissTimeout)
+	for {
+		pane, err := r.tmux.CapturePane(ctx, r.projectName, window, pendingPromptCaptureLines)
+		if err == nil && !tuipending.DetectClaudeQuotaMenu(pane) && tuipending.ClaudeComposerIdle(pane) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("directorsess/runtime: Claude usage-limit menu did not close")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(planModeVerifyPollInterval):
+		}
+	}
 }
 
 func isCodexSlashCommand(prompt string) bool {

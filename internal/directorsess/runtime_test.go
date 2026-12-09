@@ -2322,9 +2322,10 @@ func TestSendPrompt_PlanModePrefix(t *testing.T) {
 func TestSendPrompt_PlanMode_Transition_BTabBeforeText(t *testing.T) {
 	store := openTestStoreRT(t)
 	fr := newFakeRunner(map[string]string{"send-keys": ""})
-	// First capture shows no plan mode footer; second (after BTab) shows "plan mode on".
+	// First capture is SendPrompt's usage-limit-menu check; second shows no
+	// plan mode footer; third (after BTab) shows "plan mode on".
 	fr.seqResp = map[string][]string{
-		"capture-pane": {"no footer yet", "footer shift+tab to cycle  plan mode on"},
+		"capture-pane": {"no footer yet", "no footer yet", "footer shift+tab to cycle  plan mode on"},
 	}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
