@@ -95,22 +95,24 @@ func askUserQuestionPane(t *testing.T) string {
 	return string(b)
 }
 
-// A rate-limit banner left in scrollback must not recycle a window whose
-// visible screen still shows a question; it is acted on once that clears.
+// A structured Claude usage limit must not recycle a window whose visible
+// screen still shows a question; it is acted on once that clears. Quoted limit
+// text in the scrollback is never the signal.
 func TestPendingInputOutranksScrollbackRateLimit(t *testing.T) {
-	h := newHarness(t, nil)
-	w, supervise := inputWatch(t, h, "claude")
+	f := newClaudeLimitFixture(t)
+	h, w := f.h, f.w
 	auq := askUserQuestionPane(t)
+	f.appendRows(claudeLimitRow(t, "You've hit your limit"))
 	h.tmux.panes[w.window] = "You've hit your limit\n" + auq
 	h.tmux.visible[w.window] = auq
 
-	supervise()
+	f.supervise()
 	if len(h.tmux.killed) != 0 || h.d.backoffActive(agentruntime.Claude) {
 		t.Fatalf("pending dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
 	}
 
 	h.tmux.visible[w.window] = "idle\n"
-	supervise()
+	f.supervise()
 	if len(h.tmux.killed) != 1 || !h.d.backoffActive(agentruntime.Claude) {
 		t.Fatalf("cleared dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
 	}

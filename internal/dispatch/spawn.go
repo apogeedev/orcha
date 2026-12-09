@@ -1099,25 +1099,28 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 
+	// A Claude worker with a conversation store is judged on its transcript
+	// alone: pane text is untrusted because agents routinely print source,
+	// tests and logs that quote the limit dialog.
+	structuredClaude := w.agent != nil && w.agent.Family == agentcfg.FamilyClaude && d.cfg.UsageLimits != nil
+	if structuredClaude {
+		if status, ok := d.claimClaudeUsageLimit(ctx, c.ID); ok {
+			d.recycleRateLimited(ctx, c, w, status)
+			return
+		}
+	}
+
 	state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, w.window, defaultReadyCaptureLines)
 	if err != nil {
 		return // window vanished; pruneWorkers handles it next pass
 	}
 	now := d.now()
 
-	if status, ok := detectRuntimeRateLimit(w.agent.Family, state.Pane, now); ok {
-		runtimeName := familyRuntime(w.agent.Family)
-		d.excuseWorkerExit(c.ID)
-		d.setBackoff(runtimeName, status.NextRetry)
-		d.logger.Warn("worker.rate_limited",
-			slog.String("card", c.ID),
-			slog.String("runtime", string(runtimeName)),
-			slog.Time("retry_at", status.NextRetry),
-		)
-		d.noteBestEffort(ctx, c.ID, "orcha: "+string(runtimeName)+" rate limit detected; window recycled, work resumes after the limit resets")
-		d.killWindow(ctx, w.window)
-		d.removeWorker(c.ID)
-		return
+	if !structuredClaude {
+		if status, ok := detectRuntimeRateLimit(w.agent.Family, state.Pane, now); ok {
+			d.recycleRateLimited(ctx, c, w, status)
+			return
+		}
 	}
 
 	if state.Pane != w.lastPane || w.lastPaneChange.IsZero() {
@@ -1137,6 +1140,22 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		slog.Duration("stale_for", now.Sub(w.lastPaneChange)),
 	)
 	d.noteBestEffort(ctx, c.ID, fmt.Sprintf("orcha-watchdog: no pane activity for %s; window recycled", now.Sub(w.lastPaneChange).Round(time.Minute)))
+	d.killWindow(ctx, w.window)
+	d.removeWorker(c.ID)
+}
+
+// recycleRateLimited excuses the worker exit, backs the runtime off until the
+// limit resets, and recycles the window.
+func (d *Dispatcher) recycleRateLimited(ctx context.Context, c bdd.Card, w *worker, status runtimeRateLimitStatus) {
+	runtimeName := familyRuntime(w.agent.Family)
+	d.excuseWorkerExit(c.ID)
+	d.setBackoff(runtimeName, status.NextRetry)
+	d.logger.Warn("worker.rate_limited",
+		slog.String("card", c.ID),
+		slog.String("runtime", string(runtimeName)),
+		slog.Time("retry_at", status.NextRetry),
+	)
+	d.noteBestEffort(ctx, c.ID, "orcha: "+string(runtimeName)+" rate limit detected; window recycled, work resumes after the limit resets")
 	d.killWindow(ctx, w.window)
 	d.removeWorker(c.ID)
 }

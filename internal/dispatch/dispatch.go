@@ -153,6 +153,12 @@ type Config struct {
 	// OpenCode provider-failure recovery. Defaults to ConversationStore.
 	RuntimeErrors RuntimeErrorStore
 
+	// UsageLimits supplies the structured usage-limit evidence that decides
+	// whether a supervised Claude worker is rate limited. Defaults to
+	// ConversationStore. When nil, supervision falls back to the
+	// bottom-anchored pane matcher.
+	UsageLimits UsageLimitStore
+
 	// TurnFinishEvents supplies the turn_finish events used to detect a
 	// normal-stop-on-an-incomplete-card shape for OpenCode continuation.
 	// Defaults to ConversationStore.
@@ -292,6 +298,15 @@ type RuntimeErrorStore interface {
 	ClaimRuntimeError(ctx context.Context, cardID, sourceID string, at time.Time) (bool, error)
 }
 
+// UsageLimitStore exposes the usage-limit failure a card's conversation is
+// currently stopped on, plus the durable exactly-once claim that keeps one
+// limit row from recycling a worker twice (repeat passes, a resumed worker
+// before its first new turn is ingested, or a daemon restart).
+type UsageLimitStore interface {
+	ActiveUsageLimit(ctx context.Context, cardID string) (*conversation.UsageLimit, error)
+	ClaimHandledEvent(ctx context.Context, cardID, sourceID string, at time.Time) (bool, error)
+}
+
 // TurnFinishStore exposes the generic unhandled-event claim API scoped to
 // turn_finish events (conversation.RoleTurnFinish), with the same
 // exactly-once claim semantics as RuntimeErrorStore. LatestEventByRole
@@ -421,6 +436,9 @@ func New(cfg Config, store Store, classifier Classifier, discoverer RoleDiscover
 	}
 	if cfg.RuntimeErrors == nil && cfg.ConversationStore != nil {
 		cfg.RuntimeErrors = cfg.ConversationStore
+	}
+	if cfg.UsageLimits == nil && cfg.ConversationStore != nil {
+		cfg.UsageLimits = cfg.ConversationStore
 	}
 	if cfg.TurnFinishEvents == nil && cfg.ConversationStore != nil {
 		cfg.TurnFinishEvents = cfg.ConversationStore

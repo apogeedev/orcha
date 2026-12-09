@@ -1,7 +1,9 @@
 package dispatch
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -13,7 +15,16 @@ import (
 const defaultClaudeRateLimitFallback = 30 * time.Minute
 const defaultCodexRateLimitFallback = 30 * time.Minute
 
-var claudeRateLimitResetPattern = regexp.MustCompile(`(?i)\bresets?\s+([A-Za-z]{3,9}\s+\d{1,2}(?:[,\s]+\d{4})?\s+at\s+\d{1,2}(?::\d{2})?\s*[ap]m)(?:\s+\(([^)]+)\))?`)
+// claudePaneLimitTailLines is how many trailing non-blank pane lines the
+// Claude limit matcher looks at. A live limit dialog sits at the bottom of the
+// screen; the same phrase further up is scrollback (a --resume replay, or tool
+// output that printed quota-related source, tests or logs) and is ignored.
+const claudePaneLimitTailLines = 10
+
+// claudeRateLimitResetPattern matches the reset clause of a Claude limit
+// message, with or without a date: "resets Jan 2 at 3pm (Zone)" or
+// "resets 3:30pm (Zone)".
+var claudeRateLimitResetPattern = regexp.MustCompile(`(?i)\bresets?\s+((?:[A-Za-z]{3,9}\s+\d{1,2}(?:[,\s]+\d{4})?\s+at\s+)?\d{1,2}(?::\d{2})?\s*[ap]m)(?:\s+\(([^)]+)\))?`)
 
 // hasBareClaudeLimitPhrase reports whether pane contains the bare phrase
 // "you hit your limit" outside of the forward-looking conditional "if you hit
@@ -64,21 +75,48 @@ func detectRuntimeRateLimit(family agentcfg.Family, pane string, now time.Time) 
 	}
 }
 
+// detectClaudeRateLimit is the pane-text Claude limit matcher. It is used at
+// bootstrap and as the supervision fallback when no conversation store is
+// configured; a supervised worker with a store is judged from its transcript
+// instead (see Dispatcher.handleClaudeUsageLimit). Only the trailing
+// claudePaneLimitTailLines non-blank lines count.
 func detectClaudeRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, bool) {
-	normalized := strings.ToLower(pane)
+	tail := trailingNonBlankLines(pane, claudePaneLimitTailLines)
+	normalized := strings.ToLower(tail)
 	if !strings.Contains(normalized, "you've hit your limit") &&
 		!strings.Contains(normalized, "/rate-limit-options") &&
 		!hasBareClaudeLimitPhrase(normalized) {
 		return runtimeRateLimitStatus{}, false
 	}
+	return claudeRateLimitStatus(tail, now), true
+}
 
+// trailingNonBlankLines returns the last n non-blank lines of s, in order.
+func trailingNonBlankLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	kept := make([]string, 0, n)
+	for i := len(lines) - 1; i >= 0 && len(kept) < n; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			kept = append(kept, lines[i])
+		}
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return strings.Join(kept, "\n")
+}
+
+// claudeRateLimitStatus derives the retry time for a detected Claude limit
+// from the limit text (a pane tail or a transcript message): the parsed reset
+// time when there is one, else now + defaultClaudeRateLimitFallback.
+func claudeRateLimitStatus(text string, now time.Time) runtimeRateLimitStatus {
 	status := runtimeRateLimitStatus{
 		NextRetry: now.Add(defaultClaudeRateLimitFallback),
 	}
 
-	matches := claudeRateLimitResetPattern.FindStringSubmatch(pane)
+	matches := claudeRateLimitResetPattern.FindStringSubmatch(text)
 	if len(matches) == 0 {
-		return status, true
+		return status
 	}
 
 	rawReset := strings.TrimSpace(matches[1])
@@ -91,12 +129,12 @@ func detectClaudeRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, 
 	resetAt, err := parseClaudeRateLimitResetTimestamp(matches[1], timezone, now)
 	if err != nil {
 		status.ParseErr = err
-		return status, true
+		return status
 	}
 
 	status.ResetAt = resetAt
 	status.NextRetry = resetAt
-	return status, true
+	return status
 }
 
 func detectCodexRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, bool) {
@@ -141,6 +179,12 @@ func parseClaudeRateLimitResetTimestamp(raw, timezone string, reference time.Tim
 			parts = append(parts, field)
 		}
 	}
+	timeOnly := len(parts) == 1
+	if timeOnly {
+		// "resets 3:30pm": the next occurrence of that wall-clock time.
+		day := reference.In(location)
+		parts = []string{day.Format("Jan"), fmt.Sprintf("%d", day.Day()), parts[0]}
+	}
 	if len(parts) != 3 && len(parts) != 4 {
 		return time.Time{}, fmt.Errorf("unexpected reset timestamp %q", raw)
 	}
@@ -177,11 +221,47 @@ func parseClaudeRateLimitResetTimestamp(raw, timezone string, reference time.Tim
 		return time.Time{}, fmt.Errorf("parse reset timestamp %q: %w", raw, err)
 	}
 
-	if !explicitYear && !parsed.After(reference.In(location)) {
+	if timeOnly && !parsed.After(reference.In(location)) {
+		parsed = parsed.AddDate(0, 0, 1)
+	} else if !explicitYear && !parsed.After(reference.In(location)) {
 		parsed = parsed.AddDate(1, 0, 0)
 	}
 	if !parsed.After(reference) {
 		return time.Time{}, fmt.Errorf("parsed reset time %s is not in the future", parsed.Format(time.RFC3339))
 	}
 	return parsed, nil
+}
+
+// claudeUsageLimitClaimPrefix namespaces the durable claim for a Claude
+// usage-limit row in handled_runtime_errors.
+const claudeUsageLimitClaimPrefix = "claude-usage-limit:"
+
+// claimClaudeUsageLimit reports whether cardID's conversation is currently
+// stopped on a Claude usage limit that no earlier pass (or earlier daemon)
+// has acted on, and claims it. The retry time comes from the row's message.
+// A query or claim error is logged and treated as no limit for this pass; the
+// pane is deliberately not consulted instead.
+func (d *Dispatcher) claimClaudeUsageLimit(ctx context.Context, cardID string) (runtimeRateLimitStatus, bool) {
+	store := d.cfg.UsageLimits
+	if store == nil {
+		return runtimeRateLimitStatus{}, false
+	}
+	limit, err := store.ActiveUsageLimit(ctx, cardID)
+	if err != nil {
+		d.logger.Warn("claude.usage_limit.query_failed", slog.String("card", cardID), slog.Any("err", err))
+		return runtimeRateLimitStatus{}, false
+	}
+	if limit == nil || limit.Provider != "claude" {
+		return runtimeRateLimitStatus{}, false
+	}
+	now := d.now()
+	claimed, err := store.ClaimHandledEvent(ctx, cardID, fmt.Sprintf("%s%d", claudeUsageLimitClaimPrefix, limit.Seq), now)
+	if err != nil {
+		d.logger.Warn("claude.usage_limit.claim_failed", slog.String("card", cardID), slog.Int64("seq", limit.Seq), slog.Any("err", err))
+		return runtimeRateLimitStatus{}, false
+	}
+	if !claimed {
+		return runtimeRateLimitStatus{}, false
+	}
+	return claudeRateLimitStatus(limit.Message, now), true
 }

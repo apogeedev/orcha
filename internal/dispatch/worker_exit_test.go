@@ -108,7 +108,8 @@ func TestRateLimitedBootstrapDoesNotCountAsWorkerExit(t *testing.T) {
 	h := newHarness(t, nil)
 	h.tmux.onSpawn = func(string) {
 		for id := range h.tmux.windows {
-			h.tmux.panes[id] = "You've hit your limit"
+			// Older output above; the live dialog sits at the bottom.
+			h.tmux.panes[id] = strings.Repeat("earlier output\n", 30) + "You've hit your limit · resets 3pm (UTC)\n\n  /rate-limit-options\n"
 		}
 	}
 	impl := h.newImpl("Rate limited")
