@@ -32,6 +32,7 @@ type fakeAskTUI struct {
 	keys    []string            // everything received; typed text is quoted
 	resizes []int               // heights from resize-window, in order
 	descs   map[string][]string // description lines drawn under an option
+	gutter  bool                // Claude Code 2.1.340: every question line starts with "│ "
 
 	// transcript is shown above the form, and above the composer once it closed.
 	transcript              string
@@ -161,6 +162,25 @@ func (f *fakeAskTUI) render() string {
 	return strings.Join(lines, "\n") + fmt.Sprintf("\n ↑ %d more lines\n%s\n", cut, footer)
 }
 
+// questionLines draws the question as the form does: 2.1.340 wraps it and
+// prefixes every line with a gutter.
+func (f *fakeAskTUI) questionLines(question string) string {
+	if !f.gutter {
+		return "  " + question + "\n"
+	}
+	var b strings.Builder
+	line := ""
+	for _, word := range strings.Fields(question) {
+		if line != "" && len(line)+1+len(word) > 74 {
+			b.WriteString("  │ " + line + "\n")
+			line = ""
+		}
+		line = strings.TrimSpace(line + " " + word)
+	}
+	b.WriteString("  │ " + line + "\n")
+	return b.String()
+}
+
 // wrapTyped wraps typed text like the real form: continuation lines are indented.
 func wrapTyped(text, indent string) string {
 	var lines []string
@@ -197,7 +217,7 @@ func (f *fakeAskTUI) renderAll() string {
 		return b.String() + "\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel\n"
 	}
 	spec := f.specs[f.tab]
-	b.WriteString("  " + spec.Question + "\n")
+	b.WriteString(f.questionLines(spec.Question))
 	custom := f.custom[f.tab]
 	if custom == "" {
 		custom = "Type something else"
@@ -625,5 +645,56 @@ func TestAnswerQuestion_AskHeaderFormGrowFails(t *testing.T) {
 	}
 	if len(tui.keys) != 0 || tui.closed {
 		t.Errorf("keys=%v closed=%v, want no keys", tui.keys, tui.closed)
+	}
+}
+
+const gutterQuestion = "Your team keeps customer records for a small web application and must decide where to store them. Some data is written by many users at once, so which storage approach would you choose for the first release?"
+
+// Claude Code 2.1.340 prefixes the question lines with "│". The answer must
+// still be typed (bdd orcha-4brjby).
+func TestAnswerQuestion_AskHeaderFormGutter(t *testing.T) {
+	specs := []QuestionSpec{{Question: gutterQuestion, Options: []string{"Managed service", "Self-hosted", "Plain files"}}}
+	for name, tc := range map[string]struct {
+		answer AnswerEntry
+		want   [][]string
+	}{
+		"custom Other text": {AnswerEntry{CustomText: "Something else entirely"}, [][]string{{"Something else entirely"}}},
+		"numbered option":   {AnswerEntry{SelectedOptions: []string{"Self-hosted"}}, [][]string{{"Self-hosted"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tui := newFakeAskTUI(specs)
+			tui.gutter = true
+			if !strings.Contains(tui.render(), "  │ ") {
+				t.Fatalf("precondition: no gutter in\n%s", tui.render())
+			}
+			if err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, []AnswerEntry{tc.answer}); err != nil {
+				t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v", err, tui.keys)
+			}
+			if got := tui.answers(); !reflect.DeepEqual(got, tc.want) || !tui.closed {
+				t.Errorf("recorded %v closed=%v, want %v and closed", got, tui.closed, tc.want)
+			}
+		})
+	}
+}
+
+// A gutter form whose question differs from the spec still fails closed.
+func TestAnswerQuestion_AskHeaderFormGutterFailsClosed(t *testing.T) {
+	shown := []QuestionSpec{{Question: gutterQuestion, Options: []string{"Managed service", "Self-hosted"}}}
+	specs := []QuestionSpec{{Question: "Where should the application run once the first release is ready for customers?", Options: []string{"Managed service", "Self-hosted"}}}
+	for name, answer := range map[string]AnswerEntry{
+		"custom text": {CustomText: "typed answer"},
+		"option":      {SelectedOptions: []string{"Self-hosted"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tui := newFakeAskTUI(shown)
+			tui.gutter = true
+			err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, []AnswerEntry{answer})
+			if !errors.Is(err, ErrQuestionFormState) {
+				t.Errorf("err = %v, want ErrQuestionFormState", err)
+			}
+			if len(tui.keys) != 0 || tui.closed {
+				t.Errorf("keys=%v closed=%v, want no keys", tui.keys, tui.closed)
+			}
+		})
 	}
 }

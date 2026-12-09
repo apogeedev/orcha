@@ -1,0 +1,24 @@
+  which storage approach would you choose for the first release?', three
+  options Managed service, Self-hosted, Plain files, each with a one-sentence
+  description.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Choice
+
+  │ Your team keeps customer records for a small web application and must
+  │ decide where to store them. Some data is written by many users at once,
+  │ some is rarely changed, and the team has limited time for operations work,
+  │ so which storage approach would you choose for the first release?
+  ❯ 1. Managed service
+       Use a hosted database where the provider handles backups, scaling and
+       patching, so the team spends little time on operations.
+    2. Self-hosted
+       Run your own database server, which gives full control but requires the
+       team to handle maintenance, backups and upgrades.
+    3. Plain files
+       Store records in files on disk, which is simple to start with but
+       handles many users writing at once poorly.
+    4. Type something else
+
+  ↑/↓ to navigate · Enter to select · Esc to cancel
+

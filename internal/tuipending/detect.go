@@ -925,7 +925,7 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 		return form, form.Tail != ""
 	}
 	if form.Rows[0].Num == 1 {
-		form.Question = strings.TrimSpace(strings.Join(below, "\n"))
+		form.Question = strings.TrimSpace(strings.Join(stripAskGutter(below), "\n"))
 	}
 	last := form.Rows[len(form.Rows)-1]
 	if form.OnAction {
@@ -941,6 +941,34 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 	// Typing replaces the free-text placeholder, but changes the footer too.
 	customRow := last.Label == AskCustomRowLabel || typing
 	return form, customRow && (form.Cursor > 0 || clipped)
+}
+
+// askGutterRe is the prefix Claude Code 2.1.340 puts on every question line:
+// optional indentation, "│", and at most one space.
+var askGutterRe = regexp.MustCompile(`^\s*│ ?`)
+
+// stripAskGutter removes the question gutter, but only when every non-blank
+// line carries it. A question that merely contains "│", or starts with it on
+// one line, is left as it is.
+func stripAskGutter(lines []string) []string {
+	found := false
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !askGutterRe.MatchString(line) {
+			return lines
+		}
+		found = true
+	}
+	if !found {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = askGutterRe.ReplaceAllString(line, "")
+	}
+	return out
 }
 
 // trimActionRow drops the Next/Submit row, and blank lines after it, from the

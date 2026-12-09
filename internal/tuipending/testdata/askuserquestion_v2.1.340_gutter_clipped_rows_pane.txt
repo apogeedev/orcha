@@ -1,0 +1,15 @@
+
+  │ Your team keeps customer records for a small web application and must
+  │ decide where to store them. Some data is written by many users at once,
+  │ some is rarely changed, and the team has limited time for operations work,
+  │ so which storage approach would you choose for the first release?
+  ↑ 2. Self-hosted
+       Run your own database server, which gives full control but means the
+       team handles setup, upgrades and backups.
+    3. Plain files
+       Store records in files on disk, which is simplest to start but handles
+       many users writing at once poorly.
+  ❯ 4. Type something else
+ ↑ 2 more lines
+  Enter to submit · ctrl+g to edit in VS Code · Esc to cancel
+

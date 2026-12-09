@@ -1,0 +1,24 @@
+  Question 1 header Storage, text 'Your team keeps customer records for a small
+  web application, and some data is written by many users at once, so which
+  storage approach would you choose for the first release?' with options
+  Managed and Hosted, each with a one-sentence description. Question 2 header
+  Hosting, text 'Where should the application run once the first release is
+  ready for customers?' with options Cloud and Office, each with a one-sentence
+  description.
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask  Storage   Hosting   Submit
+
+  │ Your team keeps customer records for a small web application, and some
+  │ data is written by many users at once, so which storage approach would you
+  │ choose for the first release?
+  ❯ 1. Managed
+       Use a managed database service where the provider handles backups,
+       patching and scaling for you.
+    2. Hosted
+       Run a database you install and maintain yourself on a rented server,
+       with full control but more operations work.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+

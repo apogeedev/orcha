@@ -912,6 +912,12 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
 
 ### Layout
 
+- Claude Code 2.1.340 starts every line of the wrapped question with a `│`
+  gutter (`  │ Question text...`). Option rows, descriptions, the tab row and the
+  review screen have none. `tuipending.ParseAskForm` strips the gutter, so
+  `AskForm.Question` is plain text, also when the header is clipped. It only
+  strips when every non-blank question line carries it, so a question that
+  contains `│` itself is left alone. Captures: `*_v2.1.340_*`.
 - A one-question form has the header `Ask · <header>` and no tab row. In the tab
   row, `✔` after a name means answered. An answered single-select row also ends in `✔`. There is no `✔ Submit` and no arrows.
 - There is a rule above the form and none after the options, so the older

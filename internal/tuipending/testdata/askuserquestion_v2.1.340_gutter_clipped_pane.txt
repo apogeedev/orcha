@@ -1,0 +1,16 @@
+  │ decide where to store them. Some data is written by many users at once,
+  │ some is rarely changed, and the team has limited time for operations work,
+  │ so which storage approach would you choose for the first release?
+    1. Managed service
+       Use a hosted database where the provider handles backups, scaling and
+       patching, so the team can focus on the app.
+    2. Self-hosted
+       Run your own database server, which gives full control but means the
+       team handles setup, upgrades and backups.
+    3. Plain files
+       Store records in files on disk, which is simplest to start but handles
+       many users writing at once poorly.
+  ❯ 4. Type something else
+ ↑ 4 more lines
+  Enter to submit · ctrl+g to edit in VS Code · Esc to cancel
+

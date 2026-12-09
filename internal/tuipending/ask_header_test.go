@@ -19,20 +19,25 @@ const claudeIdleComposer = "\n────────────\n❯ \n──
 
 func TestAskUserQuestionFormFixtures(t *testing.T) {
 	for name, headerLayout := range map[string]bool{
-		"askuserquestion_v2.1.220":                    false, // separator layout
-		"askuserquestion_v2.1.339_four_questions":     true,
-		"askuserquestion_v2.1.339_one_question":       true,
-		"askuserquestion_v2.1.339_tall":               true, // header and cursor above the 20-line window
-		"askuserquestion_v2.1.339_clipped":            true, // header and cursor off the pane
-		"askuserquestion_v2.1.339_clipped_typed":      true, // typed text replaces "Type something else"
-		"askuserquestion_v2.1.339_multiselect":        true, // "Space to toggle" footer
-		"askuserquestion_v2.1.339_multiselect_next":   true, // cursor on the unnumbered Next row
-		"askuserquestion_v2.1.339_custom_focus_80col": true, // footer without "↑/↓ to navigate"
-		"askuserquestion_v2.1.339_narrow":             true, // footer wrapped onto two lines
-		"askuserquestion_v2.1.339_review":             true,
-		"askuserquestion_v2.1.339_review_clipped":     true, // long answers push the header off the pane
-		"askuserquestion_v2.1.339_typed_tail":         true, // typed text pushes its own row off the pane
-		"askuserquestion_v2.1.339_typed_tail_next":    true, // same, cursor on Next
+		"askuserquestion_v2.1.220":                      false, // separator layout
+		"askuserquestion_v2.1.339_four_questions":       true,
+		"askuserquestion_v2.1.339_one_question":         true,
+		"askuserquestion_v2.1.339_tall":                 true, // header and cursor above the 20-line window
+		"askuserquestion_v2.1.339_clipped":              true, // header and cursor off the pane
+		"askuserquestion_v2.1.339_clipped_typed":        true, // typed text replaces "Type something else"
+		"askuserquestion_v2.1.339_multiselect":          true, // "Space to toggle" footer
+		"askuserquestion_v2.1.339_multiselect_next":     true, // cursor on the unnumbered Next row
+		"askuserquestion_v2.1.339_custom_focus_80col":   true, // footer without "↑/↓ to navigate"
+		"askuserquestion_v2.1.339_narrow":               true, // footer wrapped onto two lines
+		"askuserquestion_v2.1.339_review":               true,
+		"askuserquestion_v2.1.339_review_clipped":       true, // long answers push the header off the pane
+		"askuserquestion_v2.1.339_typed_tail":           true, // typed text pushes its own row off the pane
+		"askuserquestion_v2.1.339_typed_tail_next":      true, // same, cursor on Next
+		"askuserquestion_v2.1.340_gutter_full":          true, // question lines start with "│"
+		"askuserquestion_v2.1.340_gutter_clipped":       true,
+		"askuserquestion_v2.1.340_gutter_two_questions": true,
+		"askuserquestion_v2.1.340_gutter_clipped_rows":  true,
+		"askuserquestion_v2.1.340_review":               true,
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := readPane(t, name)
@@ -138,6 +143,67 @@ func TestAskHeaderFormRequiresLiveForm(t *testing.T) {
 	for _, body := range []string{"", "Pick a theme\n❯ 1. Dark\n  2. Light", "Ask · Choice\n\nNo options here"} {
 		if DetectAskHeaderForm(body + footer) {
 			t.Errorf("matched %q", body)
+		}
+	}
+}
+
+// Claude Code 2.1.340 prefixes each question line with a "│" gutter; the
+// parser must return the plain question text.
+func TestParseAskFormStripsQuestionGutter(t *testing.T) {
+	const full = "Your team keeps customer records for a small web application and must decide where to store them. " +
+		"Some data is written by many users at once, some is rarely changed, and the team has limited time for operations work, " +
+		"so which storage approach would you choose for the first release?"
+	const twoQuestions = "Your team keeps customer records for a small web application, and some data is written by many users at once, " +
+		"so which storage approach would you choose for the first release?"
+	nospace := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	for name, want := range map[string]struct {
+		question     string
+		suffix       bool // question is only the visible end
+		rows, cursor int
+		clipped      bool
+	}{
+		"gutter_full":          {full, false, 4, 1, false},
+		"gutter_clipped":       {"decide where to store them. Some data is written by many users at once, some is rarely changed, and the team has limited time for operations work, so which storage approach would you choose for the first release?", true, 4, 4, true},
+		"gutter_two_questions": {twoQuestions, false, 3, 1, false},
+	} {
+		form, ok := ParseAskForm(readPane(t, "askuserquestion_v2.1.340_"+name))
+		if !ok {
+			t.Errorf("%s: not parsed", name)
+			continue
+		}
+		if strings.Contains(form.Question, "│") {
+			t.Errorf("%s: Question keeps the gutter: %q", name, form.Question)
+		}
+		got, wantQ := nospace(form.Question), nospace(want.question)
+		if got != wantQ || (want.suffix && !strings.HasSuffix(nospace(full), got)) {
+			t.Errorf("%s: Question = %q, want %q", name, got, wantQ)
+		}
+		if len(form.Rows) != want.rows || form.Cursor != want.cursor || form.Clipped != want.clipped {
+			t.Errorf("%s: rows=%d cursor=%d clipped=%v, want %d, %d, %v", name, len(form.Rows), form.Cursor, form.Clipped, want.rows, want.cursor, want.clipped)
+		}
+	}
+	// Rows hidden above the viewport: the question is not attributed to row 1.
+	if form, ok := ParseAskForm(readPane(t, "askuserquestion_v2.1.340_gutter_clipped_rows")); !ok || form.Question != "" || len(form.Rows) != 2 || form.Cursor != 4 || !form.Clipped {
+		t.Errorf("clipped_rows: parsed as %+v, %v", form, ok)
+	}
+	form, ok := ParseAskForm(readPane(t, "askuserquestion_v2.1.340_review"))
+	if !ok || !form.Review() || form.Cursor != 1 {
+		t.Errorf("review: parsed as %+v, %v", form, ok)
+	}
+}
+
+// Text that only looks like a gutter is left alone.
+func TestParseAskFormKeepsNonGutterBars(t *testing.T) {
+	pane := readPane(t, "askuserquestion_v2.1.339_one_question")
+	for name, question := range map[string]string{
+		"bar mid-line":         "  Pick a | b │ c?",
+		"bar on one line":      "  │ first line\n  second line",
+		"bar on the last line": "  first line\n  │ second line",
+	} {
+		got := strings.Replace(pane, "  Which option do you pick?", question, 1)
+		form, ok := ParseAskForm(got)
+		if !ok || form.Question != strings.TrimSpace(question) {
+			t.Errorf("%s: Question = %q (ok %v), want %q", name, form.Question, ok, strings.TrimSpace(question))
 		}
 	}
 }
