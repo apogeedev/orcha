@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"orcha/internal/agentcfg"
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
+	"orcha/internal/tmux"
 	"orcha/internal/tuipending"
 
 	"github.com/viq111/bdd"
@@ -70,17 +72,33 @@ func (d *Dispatcher) superviseClaudeQuota(ctx context.Context, c bdd.Card, w *wo
 	}
 	d.mu.Unlock()
 
+	// Unknown usage (or usage still at the limit) keeps the wait going;
+	// usage known to be below 100% lets the continuation go out.
+	pct, usageKnown := 0, false
+	if d.cfg.Usage != nil {
+		pct, usageKnown = d.cfg.Usage.Usage(ctx, agentcfg.FamilyClaude)
+	}
+	freed := usageKnown && pct < 100
+
 	// Fresh launches keep using the fallback chain while Claude is limited.
 	// The reset is resolved once per wait: re-parsing the same yearless reset
 	// on a later pass, after it has passed, would roll it into next year.
 	retry := now.Add(defaultClaudeRateLimitFallback)
-	if newWait && !continued {
+	switch {
+	case continued:
+		// This limit is over; never rearm the backoff for it.
+	case newWait:
 		if state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, w.window, defaultReadyCaptureLines); err == nil {
 			if status, ok := detectClaudeRateLimit(state.Pane, now); ok && status.NextRetry.After(now) &&
 				status.NextRetry.Sub(now) <= maxClaudeQuotaReset {
 				retry = status.NextRetry
 			}
 		}
+		d.setBackoff(agentruntime.Claude, retry)
+	case !freed && !d.backoffActive(agentruntime.Claude):
+		// The wait outlived its deadline and usage is not known to be free:
+		// keep a bounded backoff so fresh launches still follow the fallback
+		// chain, without re-parsing the (now stale) displayed reset.
 		d.setBackoff(agentruntime.Claude, retry)
 	}
 
@@ -89,7 +107,9 @@ func (d *Dispatcher) superviseClaudeQuota(ctx context.Context, c bdd.Card, w *wo
 		d.noteBestEffort(ctx, c.ID, quotaWaitNote)
 	}
 
-	d.continueAfterQuota(ctx, c, w, menu)
+	if freed {
+		d.continueAfterQuota(ctx, c, w, pct)
+	}
 	return true
 }
 
@@ -111,15 +131,8 @@ func (d *Dispatcher) activeClaudeUsageLimit(ctx context.Context, cardID string) 
 }
 
 // continueAfterQuota sends the single continuation for the active limit once
-// Claude usage is known to be below 100%. Unknown usage keeps waiting.
-func (d *Dispatcher) continueAfterQuota(ctx context.Context, c bdd.Card, w *worker, menu bool) {
-	if d.cfg.Usage == nil {
-		return
-	}
-	pct, ok := d.cfg.Usage.Usage(ctx, agentcfg.FamilyClaude)
-	if !ok || pct >= 100 {
-		return
-	}
+// Claude usage is known to be below 100% (pct).
+func (d *Dispatcher) continueAfterQuota(ctx context.Context, c bdd.Card, w *worker, pct int) {
 	// Re-check right before acting: nil means a user turn already followed
 	// the limit, so the session has moved on without us.
 	limit := d.activeClaudeUsageLimit(ctx, c.ID)
@@ -133,7 +146,14 @@ func (d *Dispatcher) continueAfterQuota(ctx context.Context, c bdd.Card, w *work
 		return
 	}
 
-	if menu && !d.dismissQuotaMenu(ctx, w) {
+	// Every pass works from a fresh pane sample, not the supervision
+	// snapshot: the menu is closed first, and an earlier pass may have
+	// closed it without the composer coming back yet.
+	pane, err := d.tmux.CapturePane(ctx, d.cfg.Session, w.window, 0)
+	if err != nil {
+		return
+	}
+	if tuipending.DetectClaudeQuotaMenu(pane) && !d.dismissQuotaMenu(ctx, w) {
 		d.logger.Warn("worker.quota_menu_stuck", slog.String("card", c.ID), slog.String("window", w.window))
 		return
 	}
@@ -144,15 +164,39 @@ func (d *Dispatcher) continueAfterQuota(ctx context.Context, c bdd.Card, w *work
 		d.logger.Info("worker.quota_continue_skipped", slog.String("card", c.ID), slog.Int64("seq", limit.Seq))
 		return
 	}
-	if err := d.sendPrompt(ctx, w, strings.TrimSpace(c.Worktree), quotaContinuePrompt); err != nil {
+	// A last fresh sample right before typing: the composer must be idle and
+	// empty, so live human input (a draft, a new prompt) takes precedence.
+	if pane, err = d.tmux.CapturePane(ctx, d.cfg.Session, w.window, 0); err != nil || !quotaComposerReady(pane) {
+		d.logger.Info("worker.quota_composer_not_ready", slog.String("card", c.ID), slog.Int64("seq", limit.Seq))
+		return
+	}
+	err = d.sendPrompt(ctx, w, strings.TrimSpace(c.Worktree), quotaContinuePrompt)
+	if err != nil && errors.Is(err, tmux.ErrPromptNotSubmitted) {
+		// Enter was never pressed: nothing reached Claude, retry next pass.
 		d.logger.Warn("worker.quota_continue_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return
 	}
+	// From here the continuation may have reached Claude, even when its
+	// verification failed: never send a second one for this limit.
 	d.mu.Lock()
 	w.quotaContinueSentFor = limit.Seq
 	d.mu.Unlock()
-	d.logger.Info("worker.quota_continued", slog.String("card", c.ID), slog.Int64("seq", limit.Seq), slog.Int("usage_pct", pct))
+	if err != nil {
+		d.logger.Warn("worker.quota_continue_unverified", slog.String("card", c.ID), slog.Int64("seq", limit.Seq), slog.Any("err", err))
+	} else {
+		d.logger.Info("worker.quota_continued", slog.String("card", c.ID), slog.Int64("seq", limit.Seq), slog.Int("usage_pct", pct))
+	}
 	d.noteBestEffort(ctx, c.ID, quotaContinueNote)
+}
+
+// quotaComposerReady reports whether pane shows Claude's composer idle and
+// empty with no usage-limit menu over it, so the continuation can be typed.
+func quotaComposerReady(pane string) bool {
+	if tuipending.DetectClaudeQuotaMenu(pane) || !tuipending.ClaudeComposerIdle(pane) {
+		return false
+	}
+	text, _ := tuipending.ClaudeComposerContent(pane)
+	return text == ""
 }
 
 // dismissQuotaMenu sends Escape to close Claude's usage-limit menu and waits
@@ -166,7 +210,7 @@ func (d *Dispatcher) dismissQuotaMenu(ctx context.Context, w *worker) bool {
 	deadline := time.Now().Add(quotaEscapeTimeout)
 	for {
 		pane, err := d.tmux.CapturePane(ctx, d.cfg.Session, w.window, 0)
-		if err == nil && !tuipending.DetectClaudeQuotaMenu(pane) && tuipending.ClaudeComposerIdle(pane) {
+		if err == nil && quotaComposerReady(pane) {
 			return true
 		}
 		if time.Now().After(deadline) {

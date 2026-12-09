@@ -3598,11 +3598,13 @@ function AgentView({ agent, usage }) {
     idle:      'var(--fg-faint)',
   };
   const statusTint = { attention: 'bad', input: 'warn', quota: 'warn' }[agent.status];
-  // A live prompt (permission, AskUserQuestion) always wins: the daemon waits
-  // for a human then, so the answer controls must stay visible. The
-  // auto-continuation banner is only for Claude quota waits.
-  const waitingForQuota = !agent.pendingPrompt &&
-    (agent.status === 'quota' || agent.usageLimit?.provider === 'claude');
+  // Only a live Claude quota wait gets the auto-continuation banner. The API
+  // reports one as status 'quota' (Claude runtime, quota menu or active
+  // Claude limit, no human input pending). Input always wins, including an
+  // AskUserQuestion form that has no pendingPrompt, and a card-level
+  // usageLimit alone (e.g. left over under a Codex fallback) never does.
+  const waitingForQuota = agent.status === 'quota' && agent.runtime === 'claude' &&
+    !agent.pendingPrompt;
 
   const paneIssue = {
     id: agent.id,

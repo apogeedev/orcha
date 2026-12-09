@@ -1918,3 +1918,55 @@ func TestSendPromptVerifiedRespectsContextCancelDuringRetry(t *testing.T) {
 		t.Fatalf("Enter sends = %d, want 1 (cancel before first retry Enter)", enterCount)
 	}
 }
+
+// ErrPromptNotSubmitted marks only failures before Enter was pressed; a
+// failure after it (e.g. verification) may follow a delivered turn.
+func TestSendPromptNotSubmittedMarksPreEnterFailures(t *testing.T) {
+	t.Parallel()
+
+	keysErr := errors.New("no such pane")
+	for _, tc := range []struct {
+		name      string
+		failOn    string // "text" or "enter"
+		verify    func(context.Context) (bool, error)
+		verified  bool
+		submitted bool
+	}{
+		{name: "plain text send fails", failOn: "text"},
+		{name: "plain enter fails", failOn: "enter"},
+		{name: "verified text send fails", failOn: "text", verified: true},
+		{name: "verified enter fails", failOn: "enter", verified: true},
+		{
+			name:      "verified verifier fails after enter",
+			verified:  true,
+			verify:    func(context.Context) (bool, error) { return false, errors.New("jsonl: read failed") },
+			submitted: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner := func(_ context.Context, args ...string) ([]byte, error) {
+				if args[0] != "send-keys" {
+					return nil, nil
+				}
+				if enter := lastArg(args) == "Enter"; (enter && tc.failOn == "enter") || (!enter && tc.failOn == "text") {
+					return nil, keysErr
+				}
+				return nil, nil
+			}
+			client := New(WithRunner(runner))
+			var err error
+			if tc.verified {
+				err = client.SendPromptVerified(context.Background(), "sess", "win", "go on", tc.verify)
+			} else {
+				err = client.SendPrompt(context.Background(), "sess", "win", "go on")
+			}
+			if err == nil {
+				t.Fatal("error = nil, want a failure")
+			}
+			if got := errors.Is(err, ErrPromptNotSubmitted); got == tc.submitted {
+				t.Fatalf("errors.Is(%v, ErrPromptNotSubmitted) = %v, want %v", err, got, !tc.submitted)
+			}
+		})
+	}
+}

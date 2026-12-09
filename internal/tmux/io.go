@@ -79,6 +79,17 @@ const (
 
 var promptBufferSeq atomic.Uint64
 
+// ErrPromptNotSubmitted marks a SendPrompt / SendPromptVerified failure that
+// happened before Enter was pressed, so the runtime cannot have received the
+// prompt as a turn. Any other error from those calls may follow a submission
+// that already reached the runtime: a caller that must not send a prompt
+// twice treats it as possibly delivered.
+var ErrPromptNotSubmitted = errors.New("tmux: prompt not submitted")
+
+func notSubmitted(err error) error {
+	return fmt.Errorf("%w: %w", ErrPromptNotSubmitted, err)
+}
+
 // SendPrompt delivers a prompt to the given window and presses Enter.
 //
 // The prompt is sent as a literal string: tmux does not interpret shell
@@ -86,10 +97,10 @@ var promptBufferSeq atomic.Uint64
 // through `tmux load-buffer` to sidestep argv limits.
 func (c *Client) SendPrompt(ctx context.Context, session, window, prompt string) error {
 	if err := validateName(session); err != nil {
-		return err
+		return notSubmitted(err)
 	}
 	if strings.TrimSpace(window) == "" {
-		return errors.New("tmux: window name is required")
+		return notSubmitted(errors.New("tmux: window name is required"))
 	}
 
 	target := windowTarget(session, window)
@@ -105,10 +116,10 @@ func (c *Client) SendPrompt(ctx context.Context, session, window, prompt string)
 
 	if len(prompt) > inlinePromptThreshold {
 		if err := c.sendViaBuffer(ctx, target, prompt); err != nil {
-			return err
+			return notSubmitted(err)
 		}
 		if err := c.waitForPasteRendered(ctx, target, pasteNeedleN(prompt, effectiveMax), nil); err != nil {
-			return err
+			return notSubmitted(err)
 		}
 		// Give Claude's terminal parser time to process \e[201~ and exit
 		// bracketed-paste mode before \r arrives; without this Enter can be
@@ -116,12 +127,12 @@ func (c *Client) SendPrompt(ctx context.Context, session, window, prompt string)
 		time.Sleep(sendPromptPasteSettleDelay)
 	} else if prompt != "" {
 		if _, err := c.run(ctx, "send-keys", "-t", target, "-l", "--", prompt); err != nil {
-			return fmt.Errorf("send-keys to %s: %w", target, err)
+			return notSubmitted(fmt.Errorf("send-keys to %s: %w", target, err))
 		}
 	}
 
 	if _, err := c.run(ctx, "send-keys", "-t", target, "Enter"); err != nil {
-		return fmt.Errorf("send Enter to %s: %w", target, err)
+		return notSubmitted(fmt.Errorf("send Enter to %s: %w", target, err))
 	}
 
 	// Empty-prompt ("press Enter only") skips verification — there is nothing
@@ -511,10 +522,10 @@ func (c *Client) SendCodexPromptVerified(ctx context.Context, session, window, p
 
 func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error), codex bool) error {
 	if err := validateName(session); err != nil {
-		return err
+		return notSubmitted(err)
 	}
 	if strings.TrimSpace(window) == "" {
-		return errors.New("tmux: window name is required")
+		return notSubmitted(errors.New("tmux: window name is required"))
 	}
 
 	target := windowTarget(session, window)
@@ -523,7 +534,7 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 	if codex && verify != nil && prompt != "" {
 		pane, err := c.CapturePane(ctx, session, window, sendPromptCaptureLines)
 		if err != nil {
-			return err
+			return notSubmitted(err)
 		}
 		codexTurnActive = codexBusyComposer(pane, c.cursorRow(ctx, target))
 	}
@@ -531,11 +542,11 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 	buffered := len(prompt) > inlinePromptThreshold || (codex && strings.ContainsAny(prompt, "\r\n"))
 	if buffered {
 		if err := c.sendViaBuffer(ctx, target, prompt); err != nil {
-			return err
+			return notSubmitted(err)
 		}
 	} else if prompt != "" {
 		if _, err := c.run(ctx, "send-keys", "-t", target, "-l", "--", prompt); err != nil {
-			return fmt.Errorf("send-keys to %s: %w", target, err)
+			return notSubmitted(fmt.Errorf("send-keys to %s: %w", target, err))
 		}
 	}
 	if buffered || (codex && verify == nil && prompt != "") {
@@ -546,13 +557,13 @@ func (c *Client) sendPromptVerified(ctx context.Context, session, window, prompt
 			}
 		}
 		if err := c.waitForPasteRendered(ctx, target, pasteNeedle(prompt), draftVisible); err != nil {
-			return err
+			return notSubmitted(err)
 		}
 		time.Sleep(sendPromptPasteSettleDelay)
 	}
 
 	if _, err := c.run(ctx, "send-keys", "-t", target, "Enter"); err != nil {
-		return fmt.Errorf("send Enter to %s: %w", target, err)
+		return notSubmitted(fmt.Errorf("send Enter to %s: %w", target, err))
 	}
 
 	// The empty-prompt ("press Enter only") path skips verification entirely

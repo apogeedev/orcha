@@ -44,7 +44,11 @@ type stubTmux struct {
 	killed   []string
 	keys     map[string][]string      // window ID → named keys sent
 	onKey    func(window, key string) // runs with s.mu held
-	onSpawn  func(cardID string)
+	// onVerifiedSend, when set, decides SendPromptVerified's result. An
+	// error not wrapping tmux.ErrPromptNotSubmitted still records the
+	// prompt: Enter was pressed before verification failed.
+	onVerifiedSend func() error
+	onSpawn        func(cardID string)
 }
 
 func newStubTmux() *stubTmux {
@@ -140,7 +144,17 @@ func (s *stubTmux) SendPrompt(_ context.Context, _ string, window, prompt string
 }
 
 func (s *stubTmux) SendPromptVerified(ctx context.Context, session, window, prompt string, _ func(context.Context) (bool, error)) error {
-	return s.SendPrompt(ctx, session, window, prompt)
+	if s.onVerifiedSend == nil {
+		return s.SendPrompt(ctx, session, window, prompt)
+	}
+	err := s.onVerifiedSend()
+	if errors.Is(err, tmux.ErrPromptNotSubmitted) {
+		return err
+	}
+	if sendErr := s.SendPrompt(ctx, session, window, prompt); sendErr != nil {
+		return sendErr
+	}
+	return err
 }
 
 func (s *stubTmux) KillWindow(_ context.Context, _ string, window string) error {

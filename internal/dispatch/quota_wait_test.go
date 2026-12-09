@@ -2,6 +2,8 @@ package dispatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"orcha/internal/agentcfg"
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
+	"orcha/internal/tmux"
 )
 
 // claudeQuotaMenuPane is Claude's /rate-limit-options menu at the bottom of a
@@ -56,6 +59,7 @@ type quotaHarness struct {
 	supervise func()
 	usage     *fakeUsage
 	limits    *fakeUsageLimits
+	worktree  string // card worktree passed to supervision (verified sends need one)
 }
 
 func newQuotaHarness(t *testing.T, usage *fakeUsage, withUsage bool) *quotaHarness {
@@ -69,8 +73,21 @@ func newQuotaHarness(t *testing.T, usage *fakeUsage, withUsage bool) *quotaHarne
 			c.Usage = usage
 		}
 	})
-	w, supervise := inputWatch(t, h, "claude")
-	return &quotaHarness{harness: h, w: w, supervise: supervise, usage: usage, limits: limits}
+	c := h.newImpl("waits on quota", "role:programmer", "runtime:claude")
+	w := &worker{
+		cardID: c.ID,
+		window: h.tmux.addWindow("[programmer] " + c.ID),
+		agent:  h.d.agentForRuntime("claude"),
+		kind:   workerImplementer,
+	}
+	h.d.trackWorker(w)
+	q := &quotaHarness{harness: h, w: w, usage: usage, limits: limits}
+	q.supervise = func() {
+		card := *c
+		card.Worktree = q.worktree
+		h.d.superviseWorker(h.ctx, card, w)
+	}
+	return q
 }
 
 func (q *quotaHarness) setPane(pane string) {
@@ -315,18 +332,133 @@ func TestQuotaWaitBackoffNotRearmedAcrossReset(t *testing.T) {
 	}
 
 	q.advance(3 * time.Minute) // past the displayed reset, same Seq
+	crossed := q.d.now()
 	q.supervise()
+	// Still at 100%: the wait keeps a bounded fallback backoff, never the
+	// displayed reset rolled into next year.
+	if got, max := q.claudeBackoff(), crossed.Add(defaultClaudeRateLimitFallback); got.After(max) {
+		t.Fatalf("backoff = %v after crossing the reset, want <= %v", got, max)
+	}
 	q.usage.set(agentcfg.FamilyClaude, 99)
 	q.supervise()
 	if _, prompts := q.sent(); len(prompts) != 1 {
 		t.Fatalf("prompts = %v, want one continuation", prompts)
 	}
-	// The sent turn is not ingested yet: the same Seq is still active.
+	continuedBackoff := q.claudeBackoff()
+	// The sent turn is not ingested yet: the same Seq is still active, and
+	// usage reads unknown again. The continued limit never rearms backoff.
 	q.setPane(quotaMenuPaneResetting(resetAt))
+	q.usage.set(agentcfg.FamilyClaude, 100)
 	q.waitManyPasses()
 
-	if got := q.claudeBackoff(); got.After(resetAt) {
-		t.Fatalf("backoff = %v after crossing the reset, want <= %v", got, resetAt)
+	if got := q.claudeBackoff(); !got.Equal(continuedBackoff) {
+		t.Fatalf("backoff = %v after continuation, want unchanged %v", got, continuedBackoff)
+	}
+}
+
+// A wait that outlives its fallback deadline while usage stays unknown keeps
+// a bounded backoff, so fresh launches still follow the fallback chain.
+func TestQuotaWaitUnknownUsageKeepsBackoff(t *testing.T) {
+	q := newQuotaHarness(t, &fakeUsage{pct: map[agentcfg.Family]int{}}, true)
+	q.setPane(claudeReadyPane) // limit record only, no reset text
+	q.limits.set(claudeLimit(16))
+
+	q.supervise()
+	if !q.d.backoffActive(agentruntime.Claude) {
+		t.Fatal("Claude backoff not set when the wait began")
+	}
+	q.advance(defaultClaudeRateLimitFallback + time.Minute)
+	if q.d.backoffActive(agentruntime.Claude) {
+		t.Fatal("precondition: the first backoff should have expired")
+	}
+	q.supervise()
+	if !q.d.backoffActive(agentruntime.Claude) {
+		t.Fatal("Claude backoff inactive while the wait persists with unknown usage")
+	}
+	if got, max := q.claudeBackoff(), q.d.now().Add(defaultClaudeRateLimitFallback); got.After(max) {
+		t.Fatalf("backoff = %v, want bounded by %v", got, max)
+	}
+	q.assertKept(t)
+	if _, prompts := q.sent(); len(prompts) != 0 {
+		t.Fatalf("prompts = %v, want none while usage is unknown", prompts)
+	}
+}
+
+// Escape can close the menu before the composer is back. Later passes must
+// keep waiting for an idle composer instead of typing into the bare pane.
+func TestQuotaWaitMenuGoneComposerNotReady(t *testing.T) {
+	const unready = "⏺ Working on the change.\n  ⎿  You've hit your limit\n"
+	q := newQuotaHarness(t, claudeAt(99), true)
+	q.setPane(claudeQuotaMenuPane)
+	q.limits.set(claudeLimit(17))
+	q.tmux.onKey = func(window, key string) {
+		if key == "Escape" {
+			q.tmux.panes[window] = unready
+		}
+	}
+
+	q.supervise() // Escape, then times out waiting for the composer
+	q.supervise()
+	q.supervise()
+	if keys, prompts := q.sent(); len(keys) != 1 || len(prompts) != 0 {
+		t.Fatalf("keys = %v, prompts = %v, want one Escape and no prompt", keys, prompts)
+	}
+
+	// A human starts typing once the composer shows: their draft wins.
+	q.setPane("Claude Code v2.0\n❯ fix the test first")
+	q.supervise()
+	if _, prompts := q.sent(); len(prompts) != 0 {
+		t.Fatalf("prompts = %v, want none over a human draft", prompts)
+	}
+
+	q.setPane(claudeReadyPane)
+	q.supervise()
+	q.supervise()
+	if keys, prompts := q.sent(); len(keys) != 1 || len(prompts) != 1 || prompts[0] != "go on" {
+		t.Fatalf("keys = %v, prompts = %v, want one Escape and one \"go on\"", keys, prompts)
+	}
+}
+
+// A verified send that pressed Enter but then failed verification may have
+// reached Claude: the same Seq never gets a second continuation. A failure
+// before Enter is retried on a later pass.
+func TestQuotaWaitVerifiedSendErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		err          error
+		wantAttempts int
+	}{
+		{"failed after submission", errors.New("tmux: prompt: claude did not record a user turn"), 1},
+		{"failed before submission", fmt.Errorf("%w: send-keys failed", tmux.ErrPromptNotSubmitted), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newQuotaHarness(t, claudeAt(99), true)
+			q.d.cfg.SendVerifiedPrompts = true
+			q.worktree = t.TempDir()
+			q.setPane(claudeReadyPane)
+			q.limits.set(claudeLimit(18))
+			attempts := 0
+			q.tmux.onVerifiedSend = func() error {
+				attempts++
+				if attempts == 1 {
+					return tc.err
+				}
+				return nil
+			}
+
+			q.supervise()
+			q.supervise()
+			q.supervise()
+
+			if attempts != tc.wantAttempts {
+				t.Fatalf("send attempts = %d, want %d", attempts, tc.wantAttempts)
+			}
+			// Either way Claude got exactly one submitted "go on".
+			if _, prompts := q.sent(); len(prompts) != 1 || prompts[0] != "go on" {
+				t.Fatalf("submitted prompts = %v, want one \"go on\"", prompts)
+			}
+			q.assertKept(t)
+		})
 	}
 }
 
