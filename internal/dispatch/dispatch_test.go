@@ -42,6 +42,8 @@ type stubTmux struct {
 	kickoffs map[string]string           // card ID → kickoff prompt passed to SpawnAgent
 	cwds     map[string]string           // card ID → spawn cwd
 	killed   []string
+	keys     map[string][]string      // window ID → named keys sent
+	onKey    func(window, key string) // runs with s.mu held
 	onSpawn  func(cardID string)
 }
 
@@ -53,6 +55,7 @@ func newStubTmux() *stubTmux {
 		visible:  make(map[string]string),
 		capErrs:  make(map[string]error),
 		prompts:  make(map[string][]string),
+		keys:     make(map[string][]string),
 		kickoffs: make(map[string]string),
 		cwds:     make(map[string]string),
 	}
@@ -152,6 +155,19 @@ func (s *stubTmux) KillWindow(_ context.Context, _ string, window string) error 
 }
 
 func (s *stubTmux) StopPipePane(context.Context, string, string) error { return nil }
+
+func (s *stubTmux) SendKey(_ context.Context, _ string, window, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.windows[window]; !ok {
+		return tmux.ErrWindowNotFound
+	}
+	s.keys[window] = append(s.keys[window], key)
+	if s.onKey != nil {
+		s.onKey(window, key)
+	}
+	return nil
+}
 
 func (s *stubTmux) windowCount() int {
 	s.mu.Lock()

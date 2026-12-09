@@ -104,6 +104,8 @@ type TmuxClient interface {
 	SendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error
 	KillWindow(ctx context.Context, session, window string) error
 	StopPipePane(ctx context.Context, session, window string) error
+	// SendKey sends one named tmux key (e.g. "Escape"), not literal text.
+	SendKey(ctx context.Context, session, window, key string) error
 }
 
 // WorktreeManager allocates and reclaims per-card git worktrees.
@@ -153,10 +155,9 @@ type Config struct {
 	// OpenCode provider-failure recovery. Defaults to ConversationStore.
 	RuntimeErrors RuntimeErrorStore
 
-	// UsageLimits supplies the structured usage-limit evidence that decides
-	// whether a supervised Claude worker is rate limited. Defaults to
-	// ConversationStore. When nil, supervision falls back to the
-	// bottom-anchored pane matcher.
+	// UsageLimits reports the usage-limit failure a card's conversation is
+	// stopped on; it drives the Claude quota wait. Defaults to
+	// ConversationStore.
 	UsageLimits UsageLimitStore
 
 	// TurnFinishEvents supplies the turn_finish events used to detect a
@@ -217,6 +218,15 @@ type worker struct {
 
 	lastPane       string
 	lastPaneChange time.Time
+
+	// Claude quota wait (see quota_wait.go). quotaWaiting is true while the
+	// worker is in a noted wait; quotaNotedSeq is the usage-limit Seq the
+	// wait note was written for (0 when only the menu was seen).
+	// quotaContinueSentFor is the Seq the "go on" continuation was sent for,
+	// so one limit is never continued twice.
+	quotaWaiting         bool
+	quotaNotedSeq        int64
+	quotaContinueSentFor int64
 }
 
 // resumeKind identifies why an implementation re-enters in_progress.
@@ -298,13 +308,10 @@ type RuntimeErrorStore interface {
 	ClaimRuntimeError(ctx context.Context, cardID, sourceID string, at time.Time) (bool, error)
 }
 
-// UsageLimitStore exposes the usage-limit failure a card's conversation is
-// currently stopped on, plus the durable exactly-once claim that keeps one
-// limit row from recycling a worker twice (repeat passes, a resumed worker
-// before its first new turn is ingested, or a daemon restart).
+// UsageLimitStore reports the usage-limit failure a card's conversation is
+// stopped on, or nil once a later user turn has moved past it.
 type UsageLimitStore interface {
 	ActiveUsageLimit(ctx context.Context, cardID string) (*conversation.UsageLimit, error)
-	ClaimHandledEvent(ctx context.Context, cardID, sourceID string, at time.Time) (bool, error)
 }
 
 // TurnFinishStore exposes the generic unhandled-event claim API scoped to

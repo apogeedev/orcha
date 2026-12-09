@@ -1071,13 +1071,14 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 
 // superviseWorker samples the worker's pane for rate-limit dialogs and
 // stuck-pane staleness (the watchdog). Recycling only kills the window; the
-// card's durable state drives what happens next.
+// card's durable state drives what happens next. A Claude worker on its usage
+// limit is never recycled: it waits for quota and is continued in place.
 func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker) {
 	// The visible pane is sampled before any branch that can recycle the
 	// window. A worker waiting on a human is never recycled, whatever the
 	// scrollback or structured events say; those are acted on once the prompt
 	// clears. A failed capture is unknown, so recycling waits for a good sample.
-	pending, err := d.awaitingInput(ctx, w)
+	visible, pending, err := d.awaitingInput(ctx, w)
 	if err != nil {
 		d.logger.Warn("worker.capture_failed", slog.String("card", c.ID), slog.String("window", w.window), slog.Any("err", err))
 		return
@@ -1092,22 +1093,17 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 
+	// A Claude worker stopped on its usage limit keeps its window, session
+	// and claim, and is continued once quota frees up (quota_wait.go).
+	if familyRuntime(w.agent.Family) == agentruntime.Claude && d.superviseClaudeQuota(ctx, c, w, visible) {
+		return
+	}
+
 	// Structured OpenCode provider errors are stronger evidence than anything
 	// the pane can show, and they are checked first: a rate-limited or
 	// misconfigured window often keeps a perfectly fresh-looking pane.
 	if d.handleOpencodeRuntimeErrors(ctx, c.ID, w) {
 		return
-	}
-
-	// A Claude worker with a conversation store is judged on its transcript
-	// alone: pane text is untrusted because agents routinely print source,
-	// tests and logs that quote the limit dialog.
-	structuredClaude := w.agent != nil && w.agent.Family == agentcfg.FamilyClaude && d.cfg.UsageLimits != nil
-	if structuredClaude {
-		if status, ok := d.claimClaudeUsageLimit(ctx, c.ID); ok {
-			d.recycleRateLimited(ctx, c, w, status)
-			return
-		}
 	}
 
 	state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, w.window, defaultReadyCaptureLines)
@@ -1116,7 +1112,8 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 	}
 	now := d.now()
 
-	if !structuredClaude {
+	// Claude quota waits above use a live menu or structured transcript event.
+	if w.agent.Family != agentcfg.FamilyClaude {
 		if status, ok := detectRuntimeRateLimit(w.agent.Family, state.Pane, now); ok {
 			d.recycleRateLimited(ctx, c, w, status)
 			return
@@ -1163,7 +1160,8 @@ func (d *Dispatcher) recycleRateLimited(ctx context.Context, c bdd.Card, w *work
 // awaitingInput reports whether the worker's visible pane shows a dialog
 // waiting on a human. It captures the pane the way the dashboard does (visible
 // screen only, styled for OpenCode) so both reach the same answer.
-func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) (bool, error) {
+// It also returns the captured visible pane.
+func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) (string, bool, error) {
 	runtimeName := familyRuntime(w.agent.Family)
 	capture := d.tmux.CapturePane
 	if runtimeName == agentruntime.Opencode {
@@ -1171,9 +1169,9 @@ func (d *Dispatcher) awaitingInput(ctx context.Context, w *worker) (bool, error)
 	}
 	pane, err := capture(ctx, d.cfg.Session, w.window, 0)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return tuipending.AwaitingInput(runtimeName, pane), nil
+	return pane, tuipending.AwaitingInput(runtimeName, pane), nil
 }
 
 func (d *Dispatcher) noteBestEffort(ctx context.Context, cardID, body string) {

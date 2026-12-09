@@ -95,9 +95,8 @@ func askUserQuestionPane(t *testing.T) string {
 	return string(b)
 }
 
-// A structured Claude usage limit must not recycle a window whose visible
-// screen still shows a question; it is acted on once that clears. Quoted limit
-// text in the scrollback is never the signal.
+// Live input takes precedence over a structured Claude quota limit. Once
+// the prompt clears, the worker waits for quota and keeps its window.
 func TestPendingInputOutranksScrollbackRateLimit(t *testing.T) {
 	f := newClaudeLimitFixture(t)
 	h, w := f.h, f.w
@@ -113,8 +112,8 @@ func TestPendingInputOutranksScrollbackRateLimit(t *testing.T) {
 
 	h.tmux.visible[w.window] = "idle\n"
 	f.supervise()
-	if len(h.tmux.killed) != 1 || !h.d.backoffActive(agentruntime.Claude) {
-		t.Fatalf("cleared dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
+	if len(h.tmux.killed) != 0 || h.d.getWorker(w.cardID) != w || !h.d.backoffActive(agentruntime.Claude) {
+		t.Fatalf("cleared dialog: killed = %v, worker kept = %v, backoff = %v", h.tmux.killed, h.d.getWorker(w.cardID) == w, h.d.backoffActive(agentruntime.Claude))
 	}
 }
 

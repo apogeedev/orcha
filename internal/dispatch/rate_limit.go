@@ -1,9 +1,7 @@
 package dispatch
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -243,38 +241,4 @@ func parseClaudeRateLimitResetTimestamp(raw, timezone string, reference time.Tim
 		return time.Time{}, fmt.Errorf("parsed reset time %s is not in the future", parsed.Format(time.RFC3339))
 	}
 	return parsed, nil
-}
-
-// claudeUsageLimitClaimPrefix namespaces the durable claim for a Claude
-// usage-limit row in handled_runtime_errors.
-const claudeUsageLimitClaimPrefix = "claude-usage-limit:"
-
-// claimClaudeUsageLimit reports whether cardID's conversation is currently
-// stopped on a Claude usage limit that no earlier pass (or earlier daemon)
-// has acted on, and claims it. The retry time comes from the row's message.
-// A query or claim error is logged and treated as no limit for this pass; the
-// pane is deliberately not consulted instead.
-func (d *Dispatcher) claimClaudeUsageLimit(ctx context.Context, cardID string) (runtimeRateLimitStatus, bool) {
-	store := d.cfg.UsageLimits
-	if store == nil {
-		return runtimeRateLimitStatus{}, false
-	}
-	limit, err := store.ActiveUsageLimit(ctx, cardID)
-	if err != nil {
-		d.logger.Warn("claude.usage_limit.query_failed", slog.String("card", cardID), slog.Any("err", err))
-		return runtimeRateLimitStatus{}, false
-	}
-	if limit == nil || limit.Provider != "claude" {
-		return runtimeRateLimitStatus{}, false
-	}
-	now := d.now()
-	claimed, err := store.ClaimHandledEvent(ctx, cardID, fmt.Sprintf("%s%d", claudeUsageLimitClaimPrefix, limit.Seq), now)
-	if err != nil {
-		d.logger.Warn("claude.usage_limit.claim_failed", slog.String("card", cardID), slog.Int64("seq", limit.Seq), slog.Any("err", err))
-		return runtimeRateLimitStatus{}, false
-	}
-	if !claimed {
-		return runtimeRateLimitStatus{}, false
-	}
-	return claudeRateLimitStatus(limit.Message, limit.Ts, now), true
 }
