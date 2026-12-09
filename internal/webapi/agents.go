@@ -96,6 +96,32 @@ type Agent struct {
 	Status         string                    `json:"status"`
 	Window         string                    `json:"window"`
 	PendingPrompt  *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
+	// UsageLimit is the provider usage-limit failure the card's conversation
+	// is stopped on (same shape as a director session's usageLimit).
+	UsageLimit *directorUsageLimitJSON `json:"usageLimit,omitempty"`
+}
+
+// UsageLimitSource reports the usage-limit failure a card's conversation is
+// stopped on, or nil. *conversation.Store implements it.
+type UsageLimitSource interface {
+	ActiveUsageLimit(ctx context.Context, cardID string) (*conversation.UsageLimit, error)
+}
+
+// AgentsOption configures AgentsHandler.
+type AgentsOption func(*agentsOptions)
+
+type agentsOptions struct {
+	usageLimits UsageLimitSource
+}
+
+// WithUsageLimits wires the conversation store that fills Agent.UsageLimit.
+// A nil store leaves the field unset.
+func WithUsageLimits(store *conversation.Store) AgentsOption {
+	return func(o *agentsOptions) {
+		if store != nil {
+			o.usageLimits = store
+		}
+	}
 }
 
 // PaneOutput is the body returned by the agent and director output endpoints.
@@ -115,12 +141,16 @@ type NoAssignments struct{}
 func (NoAssignments) Load(context.Context) ([]AgentAssignment, error) { return nil, nil }
 
 // AgentsHandler returns an http.Handler for GET /api/agents.
-func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger *slog.Logger) http.Handler {
+func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger *slog.Logger, opts ...AgentsOption) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(noopWriter{}, nil))
 	}
+	var o agentsOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resp, err := buildAgents(r.Context(), tmuxClient, session, lister)
+		resp, err := buildAgents(r.Context(), tmuxClient, session, lister, o.usageLimits)
 		if err != nil {
 			logger.Warn("api.agents.error", "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -499,7 +529,8 @@ func sendKeySequence(ctx context.Context, sender AgentPromptSender, session, win
 // update. The worktree field additionally lets agentStatus
 // catch a window whose parsed issue ID maps to a card the daemon no longer
 // considers real in-flight work (see agentStatus).
-func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lister Lister) ([]Agent, error) {
+// usageLimits may be nil.
+func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lister Lister, usageLimits UsageLimitSource) ([]Agent, error) {
 	if tmuxClient == nil {
 		return nil, errors.New("webapi: tmux client is required")
 	}
@@ -563,10 +594,12 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		}
 		var pendingPrompt *tuipending.PendingPrompt
 		awaitingInput := false
+		quotaMenu := false
 		switch runtimeName {
 		case string(agentruntime.Claude):
 			if pane, pErr := tmuxClient.CapturePane(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
 				awaitingInput = tuipending.AwaitingInput(agentruntime.Claude, pane)
+				quotaMenu = tuipending.DetectClaudeQuotaMenu(pane)
 				// An unnumbered arrow-select startup chooser takes precedence
 				// over the numbered path, matching AgentAnswerPromptHandler's
 				// detection order — role agents hit the identical startup
@@ -590,9 +623,26 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 				pendingPrompt = tuipending.DetectOpencode(pane)
 			}
 		}
-		// UI-only marker derived from the live pane; review and attention win.
-		if awaitingInput && status == "running" {
+		var usageLimit *directorUsageLimitJSON
+		if usageLimits != nil && issueID != "" {
+			if limit, lErr := usageLimits.ActiveUsageLimit(ctx, issueID); lErr == nil && limit != nil {
+				usageLimit = &directorUsageLimitJSON{
+					ID:       strconv.FormatInt(limit.Seq, 10),
+					Provider: limit.Provider,
+					Message:  limit.Message,
+				}
+			}
+		}
+		// UI-only markers derived from the live pane; review and attention
+		// win. A Claude worker on its usage limit waits for quota, not for a
+		// human: the daemon continues it (dispatch quota_wait.go), and it
+		// treats an active Claude limit record the same as the visible menu.
+		claudeLimit := usageLimit != nil && usageLimit.Provider == string(agentruntime.Claude)
+		switch {
+		case awaitingInput && status == "running":
 			status = "input"
+		case runtimeName == string(agentruntime.Claude) && (quotaMenu || claudeLimit) && status == "running":
+			status = "quota"
 		}
 		agents = append(agents, Agent{
 			Fallback:       fallback,
@@ -608,6 +658,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			Status:         status,
 			Window:         displayWindow,
 			PendingPrompt:  pendingPrompt,
+			UsageLimit:     usageLimit,
 		})
 	}
 	slices.SortFunc(agents, func(a, b Agent) int {

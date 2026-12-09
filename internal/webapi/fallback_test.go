@@ -54,7 +54,7 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 			check("status", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.FallbackFor, i.Fallback)
 
 			windows := &fakeTmuxClient{windows: []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-a", Path: "/tmp/wt"}}}
-			agents, err := buildAgents(context.Background(), windows, "orcha", lister)
+			agents, err := buildAgents(context.Background(), windows, "orcha", lister, nil)
 			if err != nil || len(agents) != 1 {
 				t.Fatalf("buildAgents = %+v, %v", agents, err)
 			}

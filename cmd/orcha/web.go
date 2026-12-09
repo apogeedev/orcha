@@ -60,7 +60,7 @@ func startWebServer(listener net.Listener, store *conversation.Store, trackerSto
 	mux.Handle("GET /api/runtimes", webapi.RuntimesHandler(registry, logger))
 	mux.Handle("/api/attachment/", webapi.AttachmentHandler(trackerStore, logger))
 	mux.Handle("/api/agents/search", buildAgentSearchHandler(trackerStore, issueLabels, logger))
-	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, registry, issueLabels, tmuxSession, logger))
+	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, store, registry, issueLabels, tmuxSession, logger))
 	agentLocks := &webapi.AgentWindowLocks{}
 	mux.Handle("POST /api/agents/{name}/answer-prompt", webapi.AgentAnswerPromptHandler(tmux.New(), tmuxSession, agentLocks, logger))
 	// Card workers have no director session: this runtime only drives keystrokes.
@@ -158,9 +158,9 @@ func buildIssueRuntimeHandler(store *trackerstore.Store, registry *agentcfg.Regi
 	return webapi.IssueRuntimeHandler(registry, lister, logger)
 }
 
-func buildAgentsHandler(store *trackerstore.Store, registry *agentcfg.Registry, issueLabels []string, tmuxSession string, logger *slog.Logger) http.Handler {
+func buildAgentsHandler(store *trackerstore.Store, convStore *conversation.Store, registry *agentcfg.Registry, issueLabels []string, tmuxSession string, logger *slog.Logger) http.Handler {
 	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels, Registry: registry}
-	return webapi.AgentsHandler(tmux.New(), tmuxSession, lister, logger)
+	return webapi.AgentsHandler(tmux.New(), tmuxSession, lister, logger, webapi.WithUsageLimits(convStore))
 }
 
 func buildAgentSearchHandler(store *trackerstore.Store, issueLabels []string, logger *slog.Logger) http.Handler {

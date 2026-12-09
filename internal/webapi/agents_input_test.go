@@ -27,7 +27,7 @@ func TestBuildAgentsInputStatus(t *testing.T) {
 		}
 		record := Record{ID: "orcha-123", Status: tt.cardStatus, Assignee: "claude-1", Worktree: "/work/orcha-123", Labels: []string{"role:programmer", "runtime:claude"}}
 		lister := &fakeLister{inFlight: []Record{record}}
-		agents, err := buildAgents(context.Background(), tmuxClient, "orcha", lister)
+		agents, err := buildAgents(context.Background(), tmuxClient, "orcha", lister, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
