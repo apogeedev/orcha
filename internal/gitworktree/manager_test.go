@@ -17,7 +17,7 @@ func TestSanitizeIssueID(t *testing.T) {
 	t.Parallel()
 
 	// Valid inputs must be returned verbatim (no transformation).
-	for _, id := range []string{"", "orcha-abc", "game_studio-2r9", "abc-123_def", "A-Z", "MixedCase"} {
+	for _, id := range []string{"", "orcha-abc", "demo_project-2r9", "abc-123_def", "A-Z", "MixedCase"} {
 		got, err := sanitizeIssueID(id)
 		if err != nil {
 			t.Errorf("sanitizeIssueID(%q) error = %v, want nil", id, err)
@@ -50,7 +50,7 @@ func TestAcquirePreservesUnderscoreIssueID(t *testing.T) {
 
 	lease, err := manager.Acquire(context.Background(), Spec{
 		Role:    "programmer",
-		IssueID: "game_studio-2r9",
+		IssueID: "demo_project-2r9",
 		Title:   "[programmer] some task",
 	})
 	if err != nil {
@@ -58,7 +58,7 @@ func TestAcquirePreservesUnderscoreIssueID(t *testing.T) {
 	}
 	defer manager.Release(lease)
 
-	const wantID = "game_studio-2r9"
+	const wantID = "demo_project-2r9"
 	if lease.IssueID != wantID {
 		t.Errorf("Acquire() lease.IssueID = %q, want %q", lease.IssueID, wantID)
 	}

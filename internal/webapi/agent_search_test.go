@@ -177,10 +177,10 @@ func searchTime(offset int) time.Time {
 	return time.Date(2026, 5, 2, 12, 0, offset, 0, time.UTC)
 }
 
-func TestAgentSearchBareIDOcpPrefix(t *testing.T) {
+func TestAgentSearchBareIDDemoPrefix(t *testing.T) {
 	t.Parallel()
 	closed := []Record{
-		closedSearchRecord("ocp-042", "[qa] ocp numeric id", 1),
+		closedSearchRecord("demo-042", "[qa] demo numeric id", 1),
 	}
 	rr := serveAgentSearch(t, &fakeLister{closed: closed}, "/api/agents/search?q=042")
 	if rr.Code != http.StatusOK {
@@ -188,7 +188,7 @@ func TestAgentSearchBareIDOcpPrefix(t *testing.T) {
 	}
 	resp := decodeAgentSearchResponse(t, rr)
 	ids := agentSearchResultIDs(resp.Results)
-	if len(ids) != 1 || ids[0] != "ocp-042" {
-		t.Fatalf("ids = %#v, want [\"ocp-042\"] (bare-ID strip works for non-orcha prefix)", ids)
+	if len(ids) != 1 || ids[0] != "demo-042" {
+		t.Fatalf("ids = %#v, want [\"demo-042\"] (bare-ID strip works for non-orcha prefix)", ids)
 	}
 }

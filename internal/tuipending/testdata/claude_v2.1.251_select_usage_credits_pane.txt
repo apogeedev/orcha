@@ -1,6 +1,6 @@
      ▐▛███▛█   Claude Code v2.1.251
     ▝▜██████▀  Fable 5 with medium effort · Claude Pro
-      ▝▝ ▝▝    ~/claude/orcha
+      ▝▝ ▝▝    ~/code/demo
 
 
     ❯ Investigate why the daemon missed this session and fix

@@ -203,8 +203,8 @@ func TestSanitizeCwdForClaude(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"/Users/v/tests/.orcha/work/x", "-Users-v-tests--orcha-work-x"},
-		{"/Users/test/game_studio/work_tree", "-Users-test-game-studio-work-tree"},
+		{"/Users/test/tests/.orcha/work/x", "-Users-test-tests--orcha-work-x"},
+		{"/Users/test/demo_project/work_tree", "-Users-test-demo-project-work-tree"},
 	}
 	for _, tc := range cases {
 		got := sanitizeCwdForClaude(tc.in)
@@ -785,12 +785,12 @@ func TestDrainClaudeJSONLStaleSentinelClaimsTranscriptInsideGraceWindow(t *testi
 // claudeAdapter.Discover can fall back to capture.StartedAt.
 func TestParseClaudeJSONLSentinelLegacyFormat(t *testing.T) {
 	t.Parallel()
-	cwd, baseline, ok := ParseClaudeJSONLSentinel("claude-jsonl:/Users/v/work")
+	cwd, baseline, ok := ParseClaudeJSONLSentinel("claude-jsonl:/Users/test/work")
 	if !ok {
 		t.Fatal("legacy sentinel not parsed")
 	}
-	if cwd != "/Users/v/work" {
-		t.Fatalf("cwd = %q, want /Users/v/work", cwd)
+	if cwd != "/Users/test/work" {
+		t.Fatalf("cwd = %q, want /Users/test/work", cwd)
 	}
 	if !baseline.IsZero() {
 		t.Fatalf("legacy sentinel produced non-zero baseline %v", baseline)
@@ -804,7 +804,7 @@ func TestIsClaudeJSONLPath(t *testing.T) {
 		want bool
 	}{
 		{"claude-jsonl:/tmp/work", true},
-		{"/Users/v/.claude/projects/abc/foo.jsonl", true},
+		{"/Users/test/.claude/projects/abc/foo.jsonl", true},
 		{"/tmp/orcha/logs/at42.log", false},
 		{"", false},
 	}
