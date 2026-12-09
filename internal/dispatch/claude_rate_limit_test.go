@@ -153,18 +153,15 @@ func (f *claudeLimitFixture) assertNotRecycled(t *testing.T, what string) {
 	}
 }
 
-func (f *claudeLimitFixture) assertRecycled(t *testing.T, what string) {
+func (f *claudeLimitFixture) assertWaiting(t *testing.T, what string) {
 	t.Helper()
-	if !f.recycled() || f.h.d.getWorker(f.cardID) != nil {
-		t.Fatalf("%s: worker not recycled (killed = %v)", what, f.h.tmux.killed)
+	if f.recycled() || f.h.d.getWorker(f.cardID) != f.w {
+		t.Fatalf("%s: worker recycled (killed = %v)", what, f.h.tmux.killed)
 	}
 	if !f.h.d.backoffActive(agentruntime.Claude) {
 		t.Fatalf("%s: no Claude backoff", what)
 	}
-	if !strings.Contains(f.logs.String(), "worker.rate_limited") {
-		t.Fatalf("%s: worker.rate_limited not logged", what)
-	}
-	if note := f.h.lastNote(f.cardID); !strings.Contains(note, "claude rate limit detected") {
+	if note := f.h.lastNote(f.cardID); !strings.Contains(note, "waiting for quota") {
 		t.Fatalf("%s: last note = %q", what, note)
 	}
 }
@@ -188,16 +185,16 @@ func TestClaudePaneLimitTextIgnoredWithStore(t *testing.T) {
 	f.assertNotRecycled(t, "user prompt newest")
 }
 
-// Criteria 2 and 3 (fallback): a Claude limit row recycles whatever the pane
-// shows, with a 30-minute backoff when the message has no reset time.
-func TestClaudeUsageLimitRowRecycles(t *testing.T) {
+// A structured limit stops the worker in place even without a visible menu.
+// Without a reset time, fresh launches use the fallback backoff.
+func TestClaudeUsageLimitRowWaitsInPlace(t *testing.T) {
 	f := newClaudeLimitFixture(t)
 	f.appendRows(row("user", `{"type":"user","message":{"role":"user","content":"hello"}}`), claudeLimitRow(t, "You've hit your limit"))
 	f.h.tmux.panes[f.w.window] = "plain output, nothing about limits\n"
 	detected := f.h.d.now()
 
 	f.supervise()
-	f.assertRecycled(t, "limit row")
+	f.assertWaiting(t, "limit row")
 	if got, want := f.backoffUntil(), detected.Add(defaultClaudeRateLimitFallback); !got.Equal(want) {
 		t.Fatalf("backoff until = %s, want %s", got, want)
 	}
@@ -217,45 +214,28 @@ func TestClaudeUsageLimitRowResetTime(t *testing.T) {
 	f.appendRows(claudeLimitRow(t, "You've hit your limit · resets 3:30pm (America/New_York)"))
 
 	f.supervise()
-	f.assertRecycled(t, "limit row with reset")
+	f.assertWaiting(t, "limit row with reset")
 	if got, want := f.backoffUntil(), time.Date(2026, 3, 10, 15, 30, 0, 0, loc); !got.Equal(want) {
 		t.Fatalf("backoff until = %s, want %s", got, want)
 	}
 }
 
-// Criterion 4: one limit row recycles at most once, across passes, a fresh
-// worker on the same card, and a new Dispatcher over the same store.
-func TestClaudeUsageLimitRowRecyclesOnce(t *testing.T) {
+func TestClaudeUsageLimitRowWaitsOncePerSequence(t *testing.T) {
 	f := newClaudeLimitFixture(t)
 	f.appendRows(claudeLimitRow(t, "You've hit your limit"))
 	f.supervise()
-	f.assertRecycled(t, "first pass")
-
-	// Backoff expires; the card is resumed in a new window before the new
-	// session writes anything.
-	f.h.advance(2 * defaultClaudeRateLimitFallback)
-	f.logs = &syncBuffer{}
-	f.h.d.logger = slog.New(slog.NewTextHandler(f.logs, nil))
-	f.spawn()
+	f.assertWaiting(t, "first pass")
 	f.supervise()
-	f.supervise()
-	f.assertNotRecycled(t, "fresh worker, same row")
-
-	// Daemon restart: a new Dispatcher over the same store.
-	d2, err := New(f.h.d.cfg, f.h.store, f.h.classifier, StaticRoles{{Tag: "programmer"}}, f.h.tmux, f.h.worktrees, slog.New(slog.NewTextHandler(f.logs, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d2.trackWorker(f.w)
-	f.supervisedBy(d2)
-	if f.recycled() || d2.getWorker(f.cardID) == nil || d2.backoffActive(agentruntime.Claude) || f.rateLimitedLogs() != 0 {
-		t.Fatal("restarted dispatcher recycled on an already handled limit row")
+	if got := strings.Count(f.logs.String(), "worker.quota_waiting"); got != 1 {
+		t.Fatalf("waits for the first limit = %d, want 1", got)
 	}
 
-	// A second, newer limit is a new failure and does recycle.
 	f.appendRows(row("user", `{"type":"user","message":{"role":"user","content":"continue"}}`), claudeLimitRow(t, "You've hit your limit"))
 	f.supervise()
-	f.assertRecycled(t, "new limit row")
+	f.assertWaiting(t, "new limit row")
+	if got := strings.Count(f.logs.String(), "worker.quota_waiting"); got != 2 {
+		t.Fatalf("waits across distinct limits = %d, want 2", got)
+	}
 }
 
 // Criterion 5: newer conversation rows mean the limit is over.
@@ -283,11 +263,7 @@ func (failingUsageLimits) ActiveUsageLimit(context.Context, string) (*conversati
 	return nil, errors.New("db locked")
 }
 
-func (failingUsageLimits) ClaimHandledEvent(context.Context, string, string, time.Time) (bool, error) {
-	return false, errors.New("unexpected claim")
-}
-
-// A failed query is no limit for this pass, and the pane is not consulted.
+// A failed query and bare limit text do not establish a quota wait.
 func TestClaudeUsageLimitQueryErrorDoesNotFallBackToPane(t *testing.T) {
 	h := newHarness(t, func(cfg *Config) { cfg.UsageLimits = failingUsageLimits{} })
 	w, supervise := inputWatch(t, h, "claude")
@@ -298,20 +274,20 @@ func TestClaudeUsageLimitQueryErrorDoesNotFallBackToPane(t *testing.T) {
 	}
 }
 
-// Criterion 7: without a store, supervision uses the bottom-anchored matcher.
-func TestClaudeSupervisionWithoutStoreUsesBottomAnchoredPane(t *testing.T) {
+// Without a store, only an active quota menu establishes a wait.
+func TestClaudeSupervisionWithoutStoreRequiresLiveQuotaMenu(t *testing.T) {
 	h := newHarness(t, nil)
 	w, supervise := inputWatch(t, h, "claude")
-	h.tmux.panes[w.window] = quotedLimitPane + strings.Repeat("later output\n", claudePaneLimitTailLines)
+	h.tmux.panes[w.window] = quotedLimitPane
 	supervise()
 	if len(h.tmux.killed) != 0 || h.d.backoffActive(agentruntime.Claude) {
-		t.Fatalf("scrolled-off phrase: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
+		t.Fatalf("quoted phrase: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
 	}
 
-	h.tmux.panes[w.window] = strings.Repeat("earlier output\n", 30) + "You've hit your limit · resets 3pm (UTC)\n\n  /rate-limit-options\n\n"
+	h.tmux.panes[w.window] = claudeQuotaMenuPane
 	supervise()
-	if len(h.tmux.killed) != 1 || !h.d.backoffActive(agentruntime.Claude) {
-		t.Fatalf("live dialog: killed = %v, backoff = %v", h.tmux.killed, h.d.backoffActive(agentruntime.Claude))
+	if len(h.tmux.killed) != 0 || h.d.getWorker(w.cardID) != w || !h.d.backoffActive(agentruntime.Claude) {
+		t.Fatalf("live quota menu: killed = %v, worker kept = %v, backoff = %v", h.tmux.killed, h.d.getWorker(w.cardID) == w, h.d.backoffActive(agentruntime.Claude))
 	}
 }
 
@@ -373,12 +349,13 @@ func TestClaudeUsageLimitRowResetResolvedFromEventTime(t *testing.T) {
 		name      string
 		eventAt   time.Time
 		now       time.Time
-		wantUntil time.Time // zero: no backoff left in force
+		wantUntil time.Time
 	}{
 		{
-			name:    "delayed past the reset",
-			eventAt: time.Date(2026, 3, 10, 15, 29, 55, 0, loc),
-			now:     time.Date(2026, 3, 10, 15, 30, 1, 0, loc),
+			name:      "delayed past the reset",
+			eventAt:   time.Date(2026, 3, 10, 15, 29, 55, 0, loc),
+			now:       time.Date(2026, 3, 10, 15, 30, 1, 0, loc),
+			wantUntil: time.Date(2026, 3, 10, 15, 30, 1, 0, loc).Add(defaultClaudeRateLimitFallback),
 		},
 		{
 			name:      "delayed, reset still ahead",
@@ -404,22 +381,8 @@ func TestClaudeUsageLimitRowResetResolvedFromEventTime(t *testing.T) {
 			f.appendRows(ev)
 
 			f.supervise()
-			if !f.recycled() || f.h.d.getWorker(f.cardID) != nil {
-				t.Fatalf("worker not recycled (killed = %v)", f.h.tmux.killed)
-			}
-			if f.rateLimitedLogs() != 1 {
-				t.Fatalf("worker.rate_limited logged %d times, want 1", f.rateLimitedLogs())
-			}
+			f.assertWaiting(t, "limit with transcript reset")
 			got := f.backoffUntil()
-			if tc.wantUntil.IsZero() {
-				if got.After(tc.now) {
-					t.Fatalf("backoff until = %s, want none after %s", got, tc.now)
-				}
-				if f.h.d.backoffActive(agentruntime.Claude) {
-					t.Fatal("Claude backoff still active for an expired reset")
-				}
-				return
-			}
 			if !got.Equal(tc.wantUntil) {
 				t.Fatalf("backoff until = %s, want %s", got, tc.wantUntil)
 			}

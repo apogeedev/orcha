@@ -112,8 +112,8 @@ func trailingNonBlankLines(s string, n int) string {
 // event time for a stored row. A reset without a full date ("resets 3:30pm")
 // is resolved relative to observedAt, so a row read after ingestion or
 // polling delay still maps to the reset it advertised rather than to the next
-// day. A reset already behind now yields NextRetry = now: the worker is still
-// recycled, but no backoff is left in force.
+// day. An elapsed reset yields NextRetry = now and preserves the original
+// advertised time in ResetAt.
 func claudeRateLimitStatus(text string, observedAt, now time.Time) runtimeRateLimitStatus {
 	status := runtimeRateLimitStatus{
 		NextRetry: now.Add(defaultClaudeRateLimitFallback),

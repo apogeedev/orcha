@@ -88,11 +88,16 @@ func (d *Dispatcher) superviseClaudeQuota(ctx context.Context, c bdd.Card, w *wo
 	case continued:
 		// This limit is over; never rearm the backoff for it.
 	case newWait:
-		if state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, w.window, defaultReadyCaptureLines); err == nil {
-			if status, ok := detectClaudeRateLimit(state.Pane, now); ok && status.NextRetry.After(now) &&
-				status.NextRetry.Sub(now) <= maxClaudeQuotaReset {
-				retry = status.NextRetry
-			}
+		var resetAt time.Time
+		if limit != nil {
+			resetAt = claudeRateLimitStatus(limit.Message, limit.Ts, now).ResetAt
+		}
+		if resetAt.IsZero() && menu {
+			status, _ := detectClaudeRateLimit(visible, now)
+			resetAt = status.ResetAt
+		}
+		if resetAt.After(now) && resetAt.Sub(now) <= maxClaudeQuotaReset {
+			retry = resetAt
 		}
 		d.setBackoff(agentruntime.Claude, retry)
 	case !freed && !d.backoffActive(agentruntime.Claude):
