@@ -101,7 +101,54 @@ const (
 	// (e.g. Claude Code's "now uses usage credits" model-switch dialog) is
 	// detected.
 	PaneClassSelect PaneClass = "select"
+	// PaneClassQuota means Claude's usage-limit menu (/rate-limit-options:
+	// "Stop and wait for limit to reset", "Wait here, then continue
+	// automatically", "Add funds…", "Upgrade your plan") is the current
+	// cursor-bearing menu. It is not a tool permission prompt and does not
+	// wait on a human: orcha continues the session once quota frees up.
+	PaneClassQuota PaneClass = "quota"
 )
+
+// quotaMenuLabelMarkers are lower-cased substrings of Claude's usage-limit
+// menu option labels. A block counts as the quota menu only when at least
+// quotaMenuMinMatches of its option labels contain one of them.
+var quotaMenuLabelMarkers = []string{
+	"stop and wait for limit to reset",
+	"wait here",
+	"continue automatically",
+	"usage credits",
+	"add funds",
+	"upgrade your plan",
+}
+
+const quotaMenuMinMatches = 2
+
+// isQuotaMenuBlock reports whether the current cursor-bearing numbered block
+// is Claude's usage-limit menu. It reads only the block's option labels, so
+// rate-limit text left in scrollback ("You've hit your limit",
+// "/rate-limit-options") can never classify a pane as quota on its own.
+func isQuotaMenuBlock(block menuBlock) bool {
+	if !block.cursorSeen || len(block.options) < quotaMenuMinMatches {
+		return false
+	}
+	matches := 0
+	for _, opt := range block.options {
+		label := strings.ToLower(opt.Label)
+		for _, marker := range quotaMenuLabelMarkers {
+			if strings.Contains(label, marker) {
+				matches++
+				break
+			}
+		}
+	}
+	return matches >= quotaMenuMinMatches
+}
+
+// DetectClaudeQuotaMenu reports whether a Claude pane currently shows the
+// usage-limit menu (Classify == PaneClassQuota).
+func DetectClaudeQuotaMenu(pane string) bool {
+	return Classify(pane) == PaneClassQuota
+}
 
 // menuBlock is the result of scanning a pane's bottom lines for a
 // numbered-option dialog block. It is the shared parse shared by DetectClaude,
@@ -217,9 +264,12 @@ func isPlanDialogLines(lines []string, block menuBlock) bool {
 // single, mutually exclusive dialog state it shows. Precedence order:
 //  1. PaneClassPlan — the ExitPlanMode plan-approval dialog.
 //  2. PaneClassSelect — an unnumbered, arrow-selected startup chooser.
-//  3. PaneClassAskUserQuestion — a question form (see isAskUserQuestionForm).
-//  4. PaneClassPermission — any other cursor-bearing numbered option block.
-//  5. PaneClassNone — no dialog detected.
+//  3. PaneClassQuota — Claude's usage-limit menu, identified only from the
+//     option labels of the current cursor-bearing block (see
+//     isQuotaMenuBlock), never from rate-limit text in scrollback.
+//  4. PaneClassAskUserQuestion — a question form (see isAskUserQuestionForm).
+//  5. PaneClassPermission — any other cursor-bearing numbered option block.
+//  6. PaneClassNone — no dialog detected.
 //
 // Only Claude-family panes are supported. For other runtimes, callers should
 // not call this function.
@@ -233,6 +283,10 @@ func Classify(pane string) PaneClass {
 
 	if DetectClaudeSelectDialog(pane) != nil {
 		return PaneClassSelect
+	}
+
+	if isQuotaMenuBlock(block) {
+		return PaneClassQuota
 	}
 
 	// Checked before the cursor requirement below: on a tall form the cursor
@@ -249,7 +303,9 @@ func Classify(pane string) PaneClass {
 // DetectClaude parses the bottom portion of a Claude TUI pane and returns the
 // detected per-tool permission dialog, or nil when:
 //   - no numbered menu rows are found in the bottom scan window, or
-//   - the pane shows the ExitPlanMode dialog (handled by the plan banner).
+//   - the pane shows the ExitPlanMode dialog (handled by the plan banner), or
+//   - the pane shows Claude's usage-limit menu (PaneClassQuota), which is a
+//     quota wait, not a permission prompt.
 //
 // Only Claude-family panes are supported. For other runtimes, callers should
 // not call this function and treat the result as nil.
@@ -260,6 +316,9 @@ func DetectClaude(pane string) *PendingPrompt {
 	// Skip the ExitPlanMode plan-decision dialog — the dashboard has a
 	// dedicated plan banner for it.
 	if isPlanDialogLines(lines, block) {
+		return nil
+	}
+	if isQuotaMenuBlock(block) {
 		return nil
 	}
 
