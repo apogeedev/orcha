@@ -281,3 +281,116 @@ func TestQuotaWaitIgnoresOtherProvider(t *testing.T) {
 		t.Fatalf("wait notes = %d, want 0", n)
 	}
 }
+
+// quotaMenuPaneResetting is the quota menu with a dated reset at resetAt.
+func quotaMenuPaneResetting(resetAt time.Time) string {
+	reset := resetAt.UTC().Format("Jan 2 at 3:04pm") + " (UTC)"
+	return strings.Replace(claudeQuotaMenuPane, "resets 3pm (America/New_York)", "resets "+reset, 1)
+}
+
+func (q *quotaHarness) claudeBackoff() time.Time {
+	q.d.mu.Lock()
+	defer q.d.mu.Unlock()
+	return q.d.backoffs[agentruntime.Claude]
+}
+
+// The displayed reset is resolved once per wait. Crossing it with the same
+// limit Seq must not re-parse the yearless reset into next year, before or
+// after the continuation.
+func TestQuotaWaitBackoffNotRearmedAcrossReset(t *testing.T) {
+	q := newQuotaHarness(t, claudeAt(100), true)
+	start := q.d.now()
+	resetAt := start.Add(2 * time.Minute)
+	q.setPane(quotaMenuPaneResetting(resetAt))
+	q.limits.set(claudeLimit(11))
+	q.tmux.onKey = func(window, key string) {
+		if key == "Escape" {
+			q.tmux.panes[window] = claudeReadyPane
+		}
+	}
+
+	q.supervise()
+	if got := q.claudeBackoff(); got.After(resetAt) || !got.After(start) {
+		t.Fatalf("backoff = %v, want the displayed reset (<= %v)", got, resetAt)
+	}
+
+	q.advance(3 * time.Minute) // past the displayed reset, same Seq
+	q.supervise()
+	q.usage.set(agentcfg.FamilyClaude, 99)
+	q.supervise()
+	if _, prompts := q.sent(); len(prompts) != 1 {
+		t.Fatalf("prompts = %v, want one continuation", prompts)
+	}
+	// The sent turn is not ingested yet: the same Seq is still active.
+	q.setPane(quotaMenuPaneResetting(resetAt))
+	q.waitManyPasses()
+
+	if got := q.claudeBackoff(); got.After(resetAt) {
+		t.Fatalf("backoff = %v after crossing the reset, want <= %v", got, resetAt)
+	}
+}
+
+// A wait first seen after its displayed reset passed never takes a reset
+// rolled into next year: it falls back to the default delay.
+func TestQuotaWaitStaleResetFallsBack(t *testing.T) {
+	q := newQuotaHarness(t, claudeAt(100), true)
+	now := q.d.now()
+	q.setPane(quotaMenuPaneResetting(now.Add(-5 * time.Minute)))
+	q.limits.set(claudeLimit(12))
+
+	q.supervise()
+
+	if got, max := q.claudeBackoff(), now.Add(defaultClaudeRateLimitFallback); got.After(max) {
+		t.Fatalf("backoff = %v, want <= %v", got, max)
+	}
+}
+
+// A human turn can clear the limit while Escape is closing the menu. The
+// daemon re-reads the limit right before sending and sends nothing.
+func TestQuotaWaitLimitClearedWhileDismissingMenu(t *testing.T) {
+	q := newQuotaHarness(t, claudeAt(99), true)
+	q.setPane(claudeQuotaMenuPane)
+	q.limits.set(claudeLimit(13))
+	q.tmux.onKey = func(window, key string) {
+		if key == "Escape" {
+			q.tmux.panes[window] = claudeReadyPane
+			q.limits.set(nil) // the user's own turn landed meanwhile
+		}
+	}
+
+	q.supervise()
+	q.assertKept(t)
+	// Further passes (no longer a quota wait) still never send.
+	q.supervise()
+	q.supervise()
+
+	keys, prompts := q.sent()
+	if len(keys) != 1 || keys[0] != "Escape" {
+		t.Fatalf("keys = %v, want one Escape", keys)
+	}
+	if len(prompts) != 0 {
+		t.Fatalf("prompts = %v, want none after the limit cleared", prompts)
+	}
+	if n := q.notesContaining("sent continuation"); n != 0 {
+		t.Fatalf("continuation notes = %d, want 0", n)
+	}
+}
+
+// A different limit replacing the one being waited on is a new wait.
+func TestQuotaWaitReplacedLimitSwitchesSeq(t *testing.T) {
+	q := newQuotaHarness(t, claudeAt(99), true)
+	q.setPane(claudeQuotaMenuPane)
+	q.limits.set(claudeLimit(14))
+	q.tmux.onKey = func(window, key string) {
+		if key == "Escape" {
+			q.tmux.panes[window] = claudeReadyPane
+			q.limits.set(claudeLimit(15)) // a newer limit superseded it
+		}
+	}
+
+	q.supervise()
+
+	if _, prompts := q.sent(); len(prompts) != 0 {
+		t.Fatalf("prompts = %v, want none when the Seq changed under us", prompts)
+	}
+}

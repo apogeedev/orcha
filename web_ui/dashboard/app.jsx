@@ -3598,7 +3598,11 @@ function AgentView({ agent, usage }) {
     idle:      'var(--fg-faint)',
   };
   const statusTint = { attention: 'bad', input: 'warn', quota: 'warn' }[agent.status];
-  const waitingForQuota = agent.status === 'quota' || agent.usageLimit != null;
+  // A live prompt (permission, AskUserQuestion) always wins: the daemon waits
+  // for a human then, so the answer controls must stay visible. The
+  // auto-continuation banner is only for Claude quota waits.
+  const waitingForQuota = !agent.pendingPrompt &&
+    (agent.status === 'quota' || agent.usageLimit?.provider === 'claude');
 
   const paneIssue = {
     id: agent.id,
