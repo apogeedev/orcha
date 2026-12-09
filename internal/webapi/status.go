@@ -189,8 +189,12 @@ func buildStatus(ctx context.Context, lister Lister, maxActive int, pause PauseS
 	}
 
 	// Route InFlight records: in_progress/blocked/deferred always go to In
-	// Progress; open goes to In Progress only if started_at is set and the
-	// card is not already in the Ready column. Director cards are excluded.
+	// Progress; open goes to In Progress when it is held for a person (carries
+	// the human label, whatever its started_at or parent state — e.g. a card
+	// whose worker claim was released on escalation) or when started_at is
+	// set; either way only if the card is not already in the Ready column.
+	// Other open cards with no started_at stay hidden. Director cards are
+	// excluded.
 	inProgress := make([]Record, 0, len(inFlight))
 	for _, r := range inFlight {
 		if isDirectorCard(r.Labels) {
@@ -200,7 +204,7 @@ func buildStatus(ctx context.Context, lister Lister, maxActive int, pause PauseS
 		case "in_progress", "blocked", "deferred":
 			inProgress = append(inProgress, r)
 		case "open":
-			if !r.StartedAt.IsZero() {
+			if !r.StartedAt.IsZero() || isHumanLabeled(r.Labels) {
 				if _, inReady := readyIDs[r.ID]; !inReady {
 					inProgress = append(inProgress, r)
 				}

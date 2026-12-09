@@ -813,6 +813,90 @@ func TestStatusHandler_HiddenDepsBlockedUntouched(t *testing.T) {
 	}
 }
 
+// TestStatusHandler_OpenHumanCardsInProgress verifies that open, unstarted
+// human-labeled cards (released after escalation) land exactly once in In
+// Progress, while unlabeled and director cards stay hidden.
+func TestStatusHandler_OpenHumanCardsInProgress(t *testing.T) {
+	t.Parallel()
+	lister := &fakeLister{
+		inFlight: []Record{
+			{ID: "orcha-rev", Title: "held review", Status: "open", Labels: []string{"role:programmer", dispatch.ReviewOfLabel("orcha-impl"), "human"}},
+			{ID: "orcha-work", Title: "held work", Status: "open", Labels: []string{"role:programmer", "human"}},
+			{ID: "orcha-plain", Title: "plain", Status: "open", Labels: []string{"role:programmer"}},
+			{ID: "orcha-dir", Title: "director", Status: "open", Labels: []string{"role:director", "human"}},
+		},
+		inReview: []Record{{ID: "orcha-impl", Title: "impl", Status: "awaiting_review"}},
+	}
+	rr := serveStatus(t, lister, 4)
+	var resp StatusResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	got := map[string]Issue{}
+	for _, i := range resp.Issues.InProgress {
+		got[i.ID] = i
+	}
+	if len(resp.Issues.InProgress) != 2 || !got["orcha-rev"].Human || !got["orcha-work"].Human {
+		t.Fatalf("InProgress = %+v, want orcha-rev and orcha-work with Human=true", resp.Issues.InProgress)
+	}
+	if len(resp.Issues.Ready) != 0 || len(resp.Issues.Done) != 0 {
+		t.Errorf("Ready=%+v Done=%+v, want empty", resp.Issues.Ready, resp.Issues.Done)
+	}
+	if len(resp.Issues.InReview) != 1 || resp.Issues.InReview[0].ID != "orcha-impl" {
+		t.Errorf("InReview = %+v, want only orcha-impl", resp.Issues.InReview)
+	}
+	if resp.Stats.InFlight != len(resp.Issues.InProgress) {
+		t.Errorf("Stats.InFlight = %d, want %d", resp.Stats.InFlight, len(resp.Issues.InProgress))
+	}
+}
+
+// TestBuildStatus_StoreListerOpenHumanReviewCard uses a real store: a review
+// card that is open, unclaimed, never started and human-labeled is excluded
+// from Ready yet must still appear once in In Progress.
+func TestBuildStatus_StoreListerOpenHumanReviewCard(t *testing.T) {
+	t.Parallel()
+	store := newWebAPITestTrackerStore(t)
+	ctx := context.Background()
+	impl := mustCreateWebAPITestCard(t, store, "implementation")
+	review := mustCreateWebAPITestCard(t, store, "review")
+	for _, l := range []string{dispatch.ReviewOfLabel(impl.ID), "human"} {
+		if _, err := store.AddLabel(ctx, review.ID, l); err != nil {
+			t.Fatalf("AddLabel(%q): %v", l, err)
+		}
+	}
+
+	lister := &StoreLister{Store: store}
+	ready, err := lister.Ready(ctx)
+	if err != nil {
+		t.Fatalf("Ready: %v", err)
+	}
+	for _, r := range ready {
+		if r.ID == review.ID {
+			t.Fatalf("Ready returned human review card %s", review.ID)
+		}
+	}
+
+	resp, err := buildStatus(ctx, lister, 4, nil)
+	if err != nil {
+		t.Fatalf("buildStatus: %v", err)
+	}
+	count := 0
+	for _, i := range resp.Issues.InProgress {
+		if i.ID == review.ID {
+			count++
+			if !i.Human {
+				t.Errorf("Human = false, want true")
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("review card in InProgress %d times, want 1; got %+v", count, resp.Issues.InProgress)
+	}
+	if resp.Stats.InFlight != len(resp.Issues.InProgress) {
+		t.Errorf("Stats.InFlight = %d, want %d", resp.Stats.InFlight, len(resp.Issues.InProgress))
+	}
+}
+
 // TestStatusHandler_DirectorEverywhereHidden verifies director filtering
 // reads the role:director label (case-insensitively, like all labels), not
 // a "[director]" title tag — titles here are deliberately plain prose to
