@@ -88,7 +88,7 @@ func detectClaudeRateLimit(pane string, now time.Time) (runtimeRateLimitStatus, 
 		!hasBareClaudeLimitPhrase(normalized) {
 		return runtimeRateLimitStatus{}, false
 	}
-	return claudeRateLimitStatus(tail, now), true
+	return claudeRateLimitStatus(tail, now, now), true
 }
 
 // trailingNonBlankLines returns the last n non-blank lines of s, in order.
@@ -109,7 +109,14 @@ func trailingNonBlankLines(s string, n int) string {
 // claudeRateLimitStatus derives the retry time for a detected Claude limit
 // from the limit text (a pane tail or a transcript message): the parsed reset
 // time when there is one, else now + defaultClaudeRateLimitFallback.
-func claudeRateLimitStatus(text string, now time.Time) runtimeRateLimitStatus {
+//
+// observedAt is when the limit was shown: now for a live pane, the transcript
+// event time for a stored row. A reset without a full date ("resets 3:30pm")
+// is resolved relative to observedAt, so a row read after ingestion or
+// polling delay still maps to the reset it advertised rather than to the next
+// day. A reset already behind now yields NextRetry = now: the worker is still
+// recycled, but no backoff is left in force.
+func claudeRateLimitStatus(text string, observedAt, now time.Time) runtimeRateLimitStatus {
 	status := runtimeRateLimitStatus{
 		NextRetry: now.Add(defaultClaudeRateLimitFallback),
 	}
@@ -126,7 +133,10 @@ func claudeRateLimitStatus(text string, now time.Time) runtimeRateLimitStatus {
 	}
 	status.RawReset = rawReset
 
-	resetAt, err := parseClaudeRateLimitResetTimestamp(matches[1], timezone, now)
+	if observedAt.IsZero() || observedAt.After(now) {
+		observedAt = now
+	}
+	resetAt, err := parseClaudeRateLimitResetTimestamp(matches[1], timezone, observedAt)
 	if err != nil {
 		status.ParseErr = err
 		return status
@@ -134,6 +144,9 @@ func claudeRateLimitStatus(text string, now time.Time) runtimeRateLimitStatus {
 
 	status.ResetAt = resetAt
 	status.NextRetry = resetAt
+	if !resetAt.After(now) {
+		status.NextRetry = now
+	}
 	return status
 }
 
@@ -263,5 +276,5 @@ func (d *Dispatcher) claimClaudeUsageLimit(ctx context.Context, cardID string) (
 	if !claimed {
 		return runtimeRateLimitStatus{}, false
 	}
-	return claudeRateLimitStatus(limit.Message, now), true
+	return claudeRateLimitStatus(limit.Message, limit.Ts, now), true
 }

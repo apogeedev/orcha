@@ -359,3 +359,95 @@ func TestBootstrapIgnoresScrolledOffLimitPhrase(t *testing.T) {
 		t.Fatal("worker not tracked after a ready bootstrap")
 	}
 }
+
+// A time-only reset ("resets 3:30pm") is resolved against the transcript
+// event time, not the supervision clock. A row ingested or polled after the
+// advertised reset must not turn into a next-day backoff.
+func TestClaudeUsageLimitRowResetResolvedFromEventTime(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("tzdata: %v", err)
+	}
+	const msg = "You've hit your limit · resets 3:30pm (America/New_York)"
+	cases := []struct {
+		name      string
+		eventAt   time.Time
+		now       time.Time
+		wantUntil time.Time // zero: no backoff left in force
+	}{
+		{
+			name:    "delayed past the reset",
+			eventAt: time.Date(2026, 3, 10, 15, 29, 55, 0, loc),
+			now:     time.Date(2026, 3, 10, 15, 30, 1, 0, loc),
+		},
+		{
+			name:      "delayed, reset still ahead",
+			eventAt:   time.Date(2026, 3, 10, 15, 20, 0, 0, loc),
+			now:       time.Date(2026, 3, 10, 15, 25, 0, 0, loc),
+			wantUntil: time.Date(2026, 3, 10, 15, 30, 0, 0, loc),
+		},
+		{
+			name:      "genuine overnight reset",
+			eventAt:   time.Date(2026, 3, 10, 23, 50, 0, 0, loc),
+			now:       time.Date(2026, 3, 10, 23, 55, 0, 0, loc),
+			wantUntil: time.Date(2026, 3, 11, 15, 30, 0, 0, loc),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClaudeLimitFixture(t)
+			f.h.nowMu.Lock()
+			*f.h.now = tc.now
+			f.h.nowMu.Unlock()
+			ev := claudeLimitRow(t, msg)
+			ev.Ts = tc.eventAt
+			f.appendRows(ev)
+
+			f.supervise()
+			if !f.recycled() || f.h.d.getWorker(f.cardID) != nil {
+				t.Fatalf("worker not recycled (killed = %v)", f.h.tmux.killed)
+			}
+			if f.rateLimitedLogs() != 1 {
+				t.Fatalf("worker.rate_limited logged %d times, want 1", f.rateLimitedLogs())
+			}
+			got := f.backoffUntil()
+			if tc.wantUntil.IsZero() {
+				if got.After(tc.now) {
+					t.Fatalf("backoff until = %s, want none after %s", got, tc.now)
+				}
+				if f.h.d.backoffActive(agentruntime.Claude) {
+					t.Fatal("Claude backoff still active for an expired reset")
+				}
+				return
+			}
+			if !got.Equal(tc.wantUntil) {
+				t.Fatalf("backoff until = %s, want %s", got, tc.wantUntil)
+			}
+		})
+	}
+}
+
+func TestClaudeRateLimitStatusObservedAt(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("tzdata: %v", err)
+	}
+	const msg = "You've hit your limit · resets 3:30pm (America/New_York)"
+	now := time.Date(2026, 3, 10, 15, 30, 1, 0, loc)
+
+	// Pane path: observed now, so 3:30pm has passed and means tomorrow.
+	if got, want := claudeRateLimitStatus(msg, now, now).NextRetry, time.Date(2026, 3, 11, 15, 30, 0, 0, loc); !got.Equal(want) {
+		t.Fatalf("pane NextRetry = %s, want %s", got, want)
+	}
+	// Row observed just before the reset: expired, retry immediately.
+	st := claudeRateLimitStatus(msg, time.Date(2026, 3, 10, 15, 29, 55, 0, loc), now)
+	if !st.NextRetry.Equal(now) || !st.ResetAt.Equal(time.Date(2026, 3, 10, 15, 30, 0, 0, loc)) {
+		t.Fatalf("row status = %+v, want reset 15:30 and NextRetry now", st)
+	}
+	// A zero or future observation time falls back to now.
+	for _, obs := range []time.Time{{}, now.Add(time.Hour)} {
+		if got, want := claudeRateLimitStatus(msg, obs, now).NextRetry, time.Date(2026, 3, 11, 15, 30, 0, 0, loc); !got.Equal(want) {
+			t.Fatalf("observedAt %v: NextRetry = %s, want %s", obs, got, want)
+		}
+	}
+}

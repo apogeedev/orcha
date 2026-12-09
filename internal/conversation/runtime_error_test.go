@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -141,5 +142,27 @@ func TestActiveUsageLimit(t *testing.T) {
 				t.Fatalf("limit = %+v, want %s at seq %d", got, tc.provider, tc.seq)
 			}
 		})
+	}
+}
+
+// ActiveUsageLimit carries the limit row's event time, so callers can resolve
+// a time-only reset against when the limit happened rather than when it was read.
+func TestActiveUsageLimitEventTime(t *testing.T) {
+	s, _ := openTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 3, 10, 19, 29, 55, 0, time.UTC)
+	events := parseClaudeEvents([]byte(claudeUserLine + "\n" + claudeLimitLine))
+	for i := range events {
+		events[i].Ts = at
+	}
+	if err := s.AppendSyntheticMessages(ctx, "card-1", events); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ActiveUsageLimit(ctx, "card-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || !got.Ts.Equal(at) {
+		t.Fatalf("limit = %+v, want Ts %s", got, at)
 	}
 }

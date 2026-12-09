@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -153,6 +154,7 @@ type UsageLimit struct {
 	Seq      int64  // row seq: stable for one failure, different for the next
 	Provider string // "codex" or "claude"
 	Message  string
+	Ts       time.Time // when the limit event was recorded in the transcript
 }
 
 // usageLimitScanRows bounds ActiveUsageLimit. Only Claude menu rows and
@@ -165,7 +167,7 @@ const usageLimitScanRows = 200
 // settles the answer.
 func (s *Store) ActiveUsageLimit(ctx context.Context, cardID string) (*UsageLimit, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT seq, role, payload_json FROM messages
+		`SELECT seq, ts, role, payload_json FROM messages
 		 WHERE card_id = ?
 		   AND role IN ('runtime_error', 'user', 'assistant', 'reasoning', 'tool_call', 'tool_result')
 		 ORDER BY seq DESC LIMIT ?`, cardID, usageLimitScanRows)
@@ -175,15 +177,16 @@ func (s *Store) ActiveUsageLimit(ctx context.Context, cardID string) (*UsageLimi
 	defer rows.Close()
 	for rows.Next() {
 		var seq int64
+		var ts time.Time
 		var role, payload string
-		if err := rows.Scan(&seq, &role, &payload); err != nil {
+		if err := rows.Scan(&seq, &ts, &role, &payload); err != nil {
 			return nil, fmt.Errorf("conversation: ActiveUsageLimit: %w", err)
 		}
 		switch {
 		case role == RoleRuntimeError:
 			var p runtimeErrorPayload
 			if json.Unmarshal([]byte(payload), &p) == nil && p.isUsageLimit() {
-				return &UsageLimit{Seq: seq, Provider: p.Runtime, Message: p.Message}, nil
+				return &UsageLimit{Seq: seq, Provider: p.Runtime, Message: p.Message, Ts: ts}, nil
 			}
 		case role == "user" && isClaudeLocalUserRow(payload):
 		default:
