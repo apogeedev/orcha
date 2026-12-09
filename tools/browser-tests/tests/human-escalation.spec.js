@@ -91,6 +91,14 @@ test('issue modal shows needs-human indicator and escalation reason for escalate
   await expect(modal.getByText('needs human')).toBeVisible();
   await expect(modal.getByText('Escalation Reason')).toBeVisible();
   await expect(modal.getByText(ESCALATION_REASON)).toBeVisible();
+
+  // The Fix call-to-action is a single body button above the reason block.
+  const fixBtn = page.getByTestId('issue-modal-fix-btn');
+  await expect(fixBtn).toHaveCount(1);
+  await expect(fixBtn).toBeVisible();
+  const fixBox = await fixBtn.boundingBox();
+  const reasonBox = await modal.getByText('Escalation Reason').boundingBox();
+  expect(fixBox.y).toBeLessThan(reasonBox.y);
 });
 
 test('issue modal shows no needs-human indicator or reason for ordinary card', async ({ page }) => {
@@ -102,4 +110,5 @@ test('issue modal shows no needs-human indicator or reason for ordinary card', a
   await expect(modal).toBeVisible();
   await expect(modal.getByText('needs human')).not.toBeAttached();
   await expect(modal.getByText('Escalation Reason')).not.toBeAttached();
+  await expect(page.getByTestId('issue-modal-fix-btn')).not.toBeAttached();
 });

@@ -1070,17 +1070,6 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
             padding: '2px 6px', lineHeight: 1,
           }}>runtime</button>
       )}
-      {data?.human && onFixCard && (
-        <button
-          data-testid="issue-modal-fix-btn"
-          onClick={() => setFixOpen(true)}
-          title="Start a director session to unstick this card"
-          style={{
-            border: 'none', background: 'transparent', cursor: 'pointer',
-            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--bad)',
-            padding: '2px 6px', lineHeight: 1,
-          }}>Fix</button>
-      )}
       {onNav && onSelectArchived && agents && (
         <button
           data-testid="issue-modal-conversation-btn"
@@ -1143,6 +1132,24 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           )}
           {data && (
             <React.Fragment>
+              {data.human && onFixCard && (
+                <div style={{ marginBottom: 14 }}>
+                  <button
+                    data-testid="issue-modal-fix-btn"
+                    onClick={() => setFixOpen(true)}
+                    title="Start a director session to unstick this card"
+                    style={{
+                      display: 'block', width: '100%', border: 'none',
+                      background: 'var(--bad)', color: 'var(--bg)',
+                      cursor: 'pointer', borderRadius: 4,
+                      padding: '10px 14px', fontSize: 14, fontWeight: 600,
+                      fontFamily: 'inherit',
+                    }}>Fix this card →</button>
+                  <div style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 4 }}>
+                    Start a director session to unstick this card
+                  </div>
+                </div>
+              )}
               {data.escalationReason && (
                 <div style={{ marginBottom: 14 }}>
                   <div style={{
