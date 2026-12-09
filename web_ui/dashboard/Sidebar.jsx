@@ -9,6 +9,7 @@ const PINNED_ITEMS = [
 const WINDOW_STATUS_COLORS = {
   running:   'var(--ok)',
   input:     'var(--warn)',
+  quota:     'var(--warn)',
   attention: 'var(--bad)',
   review:    'var(--review)',
   idle:      'var(--fg-faint)',

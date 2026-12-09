@@ -3533,26 +3533,72 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
 
 // ─── Agent View ───────────────────────────────────────────────────────────────
 
+// formatUsagePct renders one usage window's percentage, or null when unknown.
+function formatUsagePct(v) {
+  return typeof v === 'number' ? `${Math.round(v)}%` : null;
+}
+
+// AgentUsageLimitBanner shows that a Claude worker hit its usage limit and is
+// waiting for quota. It mirrors the Director usage-limit banner but has no
+// Continue button: the daemon sends the continuation once usage frees up.
+function AgentUsageLimitBanner({ usageLimit, usage }) {
+  const provider = usageLimit?.provider || 'claude';
+  const providerLabel = provider === 'codex' ? 'Codex' : 'Claude';
+  const message = usageLimit?.message ? window.orchaSanitizeRuntimeErrorMessage(usageLimit.message) : '';
+  const providerUsage = usage?.[provider];
+  const fiveHour = formatUsagePct(providerUsage?.fiveHour);
+  const sevenDay = formatUsagePct(providerUsage?.sevenDay);
+  const usageText = [fiveHour && `5h ${fiveHour}`, sevenDay && `7d ${sevenDay}`].filter(Boolean).join(' · ');
+  const mono = { fontFamily: 'JetBrains Mono, monospace', fontSize: 10 };
+  return (
+    <div
+      data-testid="agent-usage-limit-banner"
+      style={{ flexShrink: 0, background: 'var(--bg-panel)', borderBottom: '1px solid var(--rule)', padding: '10px 16px' }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{
+          ...mono, fontWeight: 600,
+          color: 'var(--warn)', background: 'var(--warn-bg)',
+          borderRadius: 9999, padding: '2px 8px',
+        }}>{providerLabel} usage limit reached — waiting for quota</span>
+        <span style={{ ...mono, color: 'var(--fg-soft)' }}>will continue automatically</span>
+        <div style={{ flex: 1 }} />
+        {usageText && (
+          <span data-testid="agent-usage-limit-usage" style={{ ...mono, color: 'var(--fg-soft)' }}>{usageText}</span>
+        )}
+      </div>
+      {message && (
+        <div style={{ ...mono, color: 'var(--fg)', marginTop: 4, minWidth: 0, overflowWrap: 'anywhere' }}>
+          {message}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const AGENT_STATUS_LABEL = {
   running:   'running',
   input:     'awaiting input',
+  quota:     'waiting for quota',
   attention: 'needs attention',
   review:    'in review',
   idle:      'idle',
 };
 
-function AgentView({ agent }) {
+function AgentView({ agent, usage }) {
   if (!agent) return null;
   const pane = usePaneOutput(`/api/agent/${encodeURIComponent(agent.window)}/output`, PANE_REFRESH_MS);
 
   const statusColors = {
     running:   'var(--ok)',
     input:     'var(--warn)',
+    quota:     'var(--warn)',
     attention: 'var(--bad)',
     review:    'var(--review)',
     idle:      'var(--fg-faint)',
   };
-  const statusTint = { attention: 'bad', input: 'warn' }[agent.status];
+  const statusTint = { attention: 'bad', input: 'warn', quota: 'warn' }[agent.status];
+  const waitingForQuota = agent.status === 'quota' || agent.usageLimit != null;
 
   const paneIssue = {
     id: agent.id,
@@ -3583,16 +3629,21 @@ function AgentView({ agent }) {
           border: statusTint ? `1px solid var(--${statusTint}-bd)` : 'none',
           display: 'inline-flex', alignItems: 'center', gap: 4,
         }}>
-          {agent.status === 'input' && <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--warn)', flexShrink: 0 }} />}
-          {AGENT_STATUS_LABEL[agent.status]}
+          {(agent.status === 'input' || agent.status === 'quota') && <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--warn)', flexShrink: 0 }} />}
+          {AGENT_STATUS_LABEL[agent.status] || agent.status}
         </span>
       </div>
 
-      {/* Generic per-tool permission prompt banner */}
-      <PromptBanner
-        promptData={agent.pendingPrompt ?? null}
-        answerUrl={`/api/agents/${encodeURIComponent(agent.window)}/answer-prompt`}
-      />
+      {/* A worker on its usage limit is not waiting on a human: show the quota
+          wait instead of the permission banner. The daemon continues it. */}
+      {waitingForQuota ? (
+        <AgentUsageLimitBanner usageLimit={agent.usageLimit} usage={usage} />
+      ) : (
+        <PromptBanner
+          promptData={agent.pendingPrompt ?? null}
+          answerUrl={`/api/agents/${encodeURIComponent(agent.window)}/answer-prompt`}
+        />
+      )}
 
       <div style={{ flex: 1, minHeight: 0, padding: '0 16px 16px' }}>
         <AgentPane issue={paneIssue} window={agent.window} lines={pane.lines} error={pane.error} terminalDark={themeIsDark()} cardId={agent.card_id || agent.issueId || agent.id} />
@@ -4102,7 +4153,7 @@ function App() {
           {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetRuntime={handleSetRuntime} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
           {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
           {directorSessionMatch   && <DirectorSessionView usage={usage} sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
-          {activeAgent             && <AgentView agent={activeAgent} />}
+          {activeAgent             && <AgentView agent={activeAgent} usage={usage} />}
           {archivedMatch           && <ArchivedAgentView cardId={archivedMatch[1]} title={archivedTab?.title} />}
         </div>
       </div>
