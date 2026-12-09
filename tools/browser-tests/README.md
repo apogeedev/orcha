@@ -73,3 +73,14 @@ TEST_CODEX_QUESTIONS=1 bash tests/director_codex_questions_e2e.sh   # from the r
 - No Go module dependencies are added; this directory is JS-only.
 - The repo root stays free of `package.json` and `node_modules`.
 - Add new specs as `tests/*.spec.js`.
+
+## Claude usage-limit menu test
+
+`claude-quota-wait.spec.js` runs against a live isolated daemon with fake
+`claude` panes and a mocked usage endpoint. It is skipped unless started
+through its harness, which also builds the daemon with a mocked usage endpoint
+and a short stuck threshold (`go build -overlay`, no repository changes):
+
+```bash
+bash tests/claude_quota_wait_e2e.sh   # from the repo root
+```

@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Fake `claude` for tests/claude_quota_wait_e2e.sh (bdd orcha-zgnc2r).
+
+It stands in for a Claude Code TUI that stopped on its usage limit, so the
+quota-wait behavior can be tested without exhausting a real account. It is
+deterministic and free; nothing here talks to a network.
+
+Lifecycle:
+  1. Print the Claude Code banner and an idle composer, so orcha's readiness
+     check passes.
+  2. Read the kickoff prompt (the daemon pastes it, then presses Enter) and
+     record it as a Claude JSONL user turn, so orcha's verified delivery
+     succeeds exactly as it does against the real CLI.
+  3. Pick a scenario: a `FAKE_MODE=<mode>` token in the kickoff wins, then a
+     working directory whose name contains "permission", else "menu":
+       menu        append the synthetic 429 rate_limit transcript row, then
+                   show Claude's /rate-limit-options menu.
+       permission  show a genuine tool-permission menu with the old
+                   rate-limit text in scrollback (no transcript row).
+  4. Read raw keystrokes and append every chunk to a per-working-directory
+     input log, so the harness can count exactly what reached the pane:
+       a lone ESC          closes the usage-limit menu and shows the composer.
+       text with "go on"   is recorded as a user turn (as Claude would) and
+                           the composer is shown again.
+
+Environment:
+  FAKE_CLAUDE_LOG_DIR  directory for <basename of cwd>.input.log (required).
+"""
+import json
+import os
+import re
+import select
+import sys
+import termios
+import time
+import tty
+import uuid
+
+LOG_DIR = os.environ.get("FAKE_CLAUDE_LOG_DIR", "")
+CWD = os.getcwd()
+INPUT_LOG = os.path.join(LOG_DIR, os.path.basename(CWD) + ".input.log") if LOG_DIR else ""
+
+RESET_TEXT = "3pm (UTC)"
+LIMIT_TEXT = "You've hit your limit · resets " + RESET_TEXT
+SCROLLBACK = (
+    "⏺ Working on the change.\n"
+    "  ⎿  " + LIMIT_TEXT + "\n"
+    "     /rate-limit-options\n"
+    "\n"
+)
+QUOTA_MENU = (
+    " What do you want to do?\n"
+    "\n"
+    " ❯ 1. Stop and wait for limit to reset\n"
+    "   2. Wait here, then continue automatically at " + RESET_TEXT + "\n"
+    "   3. Add funds to continue with usage credits\n"
+    "   4. Upgrade your plan\n"
+    "\n"
+    " Enter to confirm · Esc to cancel\n"
+)
+PERMISSION_MENU = (
+    " Do you want to proceed?\n"
+    " ❯ 1. Yes\n"
+    "   2. No\n"
+)
+COMPOSER = (
+    "─" * 40 + "\n"
+    "❯ \n"
+    "─" * 40 + "\n"
+    "  ? for shortcuts\n"
+)
+
+
+def log(event, data=""):
+    if not INPUT_LOG:
+        return
+    with open(INPUT_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": time.time(), "event": event, "data": data}) + "\n")
+
+
+def argv_value(flag):
+    args = sys.argv
+    for i, a in enumerate(args):
+        if a == flag and i + 1 < len(args):
+            return args[i + 1]
+    return ""
+
+
+def transcript_path():
+    # conversation.ClaudeProjectDir: symlink-resolved cwd, every
+    # non-alphanumeric character replaced by '-'.
+    sanitized = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(CWD))
+    d = os.path.join(os.path.expanduser("~"), ".claude", "projects", sanitized)
+    os.makedirs(d, exist_ok=True)
+    session = argv_value("--session-id") or str(uuid.uuid4())
+    return os.path.join(d, session + ".jsonl")
+
+
+TRANSCRIPT = transcript_path()
+
+
+def now_ts():
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%03dZ" % (int(time.time() * 1000) % 1000)
+
+
+def append_row(row):
+    row.setdefault("cwd", CWD)
+    row.setdefault("timestamp", now_ts())
+    with open(TRANSCRIPT, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def user_turn(text):
+    append_row({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+
+
+def write(s):
+    sys.stdout.write(s.replace("\n", "\r\n"))
+    sys.stdout.flush()
+
+
+def clear():
+    sys.stdout.write("\x1b[2J\x1b[H")
+
+
+def read_kickoff():
+    """Read the kickoff in canonical mode until the input goes quiet."""
+    fd = sys.stdin.fileno()
+    buf = b""
+    quiet_after = None
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        wait = 2.0 if quiet_after is not None else 5.0
+        ready, _, _ = select.select([fd], [], [], wait)
+        if not ready:
+            if quiet_after is not None:
+                break
+            continue
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        buf += chunk
+        quiet_after = time.time()
+    return buf.decode("utf-8", "replace")
+
+
+def main():
+    write("Claude Code v0.0.0\n")
+    write("❯ ")
+    kickoff = read_kickoff()
+    log("kickoff", kickoff)
+    m = re.search(r"FAKE_MODE=(\w+)", kickoff)
+    if m:
+        mode = m.group(1)
+    elif "permission" in os.path.basename(CWD):
+        mode = "permission"
+    else:
+        mode = "menu"
+    user_turn(kickoff.strip())
+
+    fd = sys.stdin.fileno()
+    tty.setcbreak(fd)
+    termios.tcflush(fd, termios.TCIFLUSH)
+
+    clear()
+    write(SCROLLBACK)
+    if mode == "menu":
+        append_row({
+            "type": "assistant", "error": "rate_limit", "isApiErrorMessage": True, "apiErrorStatus": 429,
+            "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": LIMIT_TEXT}]},
+        })
+        write(QUOTA_MENU)
+    elif mode == "permission":
+        write(PERMISSION_MENU)
+    else:
+        write(COMPOSER)
+    log("shown", mode)
+
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return
+        text = chunk.decode("utf-8", "replace")
+        log("input", text)
+        if mode == "menu" and text == "\x1b":
+            clear()
+            write(SCROLLBACK + COMPOSER)
+            mode = "idle"
+        elif mode == "idle" and "go on" in text:
+            user_turn("go on")
+            clear()
+            write(SCROLLBACK + "❯ go on\n\n" + COMPOSER)
+
+
+if __name__ == "__main__":
+    main()
