@@ -151,6 +151,13 @@ func (a claudeAdapter) Discover(ctx context.Context, capture Capture) (string, e
 	return resolved, nil
 }
 
+func (a claudeAdapter) Claim(ctx context.Context, capture Capture, resolvedPath string) (bool, error) {
+	if err := a.store.UpdateCaptureLogPath(ctx, capture.WindowID, resolvedPath); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (claudeAdapter) ParseEvents(data []byte) []MessageEvent {
 	return parseClaudeEvents(data)
 }

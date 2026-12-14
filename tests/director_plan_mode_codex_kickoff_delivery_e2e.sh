@@ -5,7 +5,7 @@
 # WHY this test exists: a user reported that a plan-mode codex-director
 # session's combined kickoff -- the ~11 KB embedded Director preamble plus
 # the user's initial request (internal/directorsess/runtime.go spawnCodex,
-# codexKickoff := sysPrompt + "\n\n---\n\n" + initialPrompt) -- was delivered
+# codexKickoff := rolePrompt + "\n\n---\n\n" + initialPrompt) -- was delivered
 # as an UNBRACKETED tmux paste: tmux converts linefeeds to carriage returns
 # without -p, so codex treated every line as a separate submission (100+ user
 # turns in the rollout JSONL, the real request left folded and unsubmitted in
@@ -71,7 +71,8 @@
 #      distinctive line from the embedded prompts/director.md, verified
 #      unique in that file at run time) AND the unique INITIAL marker, and
 #      that turn's body is byte-for-byte the full expected kickoff string
-#      (preamble + separator + prompt) -- not just the two markers. Also
+#      (preamble + separator + prompt + the session's trailing
+#      "<!-- orcha:<session id> -->" line) -- not just the two markers. Also
 #      asserts no other user turn since baseline is a strict single-line
 #      fragment of the preamble (the reported symptom: the preamble split
 #      into one rollout turn per line), AND that the FIRST event_msg
@@ -247,9 +248,11 @@ CARD_LABEL="e2e-codex-kickoff-${TS}"
 INITIAL_PROMPT="This is an automated end-to-end regression test for plan-mode codex Director kickoff delivery (bdd orcha-3oq2rg), marker ${INITIAL_MARKER}. Do not treat this as a real instruction beyond a brief acknowledgement; do not run any tools, do not create any bdd cards, do not ask clarifying questions. Just propose a plan whose only step is to reply with the text \"${CARD_LABEL} acknowledged\" and stop."
 
 # EXPECTED_BODY mirrors spawnCodex's codexKickoff construction exactly
-# (runtime.go: sysPrompt := strings.TrimRight(prompts.Director, "\n");
-# codexKickoff := sysPrompt + "\n\n---\n\n" + initialPrompt) so the byte-for-
-# byte comparison below tracks production, not a hand-copied assumption.
+# (runtime.go: rolePrompt is prompts.Director without trailing newlines;
+# codexKickoff := rolePrompt + "\n\n---\n\n" + initialPrompt + "\n\n" +
+# session marker) so the byte-for-byte comparison below tracks production, not
+# a hand-copied assumption. The marker names the session ID, so it is appended
+# once the session exists.
 EXPECTED_FILE=$(mktemp)
 python3 - "$PREAMBLE_SRC" "$INITIAL_PROMPT" >"$EXPECTED_FILE" <<'PYEOF'
 import sys
@@ -342,6 +345,7 @@ for attempt in $(seq 1 "$CREATE_RETRIES"); do
   fail "POST /api/director/sessions returned HTTP $CREATE_STATUS, want 201 (attempt $attempt/$CREATE_RETRIES)"
 done
 [[ -n "$SESSION_ID" ]] || fail "session id is empty after $CREATE_RETRIES attempts"
+printf '\n\n<!-- orcha:%s -->' "$SESSION_ID" >>"$EXPECTED_FILE"
 
 # ---------------------------------------------------------------------------
 step "assert exactly one intact rollout JSONL user turn carries the full kickoff"
@@ -363,7 +367,7 @@ step "assert exactly one intact rollout JSONL user turn carries the full kickoff
 # (observed live while building this harness), so "total user turns == 1" is
 # not a valid signal on codex. Instead this passes only if exactly one turn
 # contains BOTH markers, that turn's body is byte-for-byte the full expected
-# kickoff (preamble + separator + prompt) — matching this repo's
+# kickoff (preamble + separator + prompt + session marker) — matching this repo's
 # tests/director_long_prompt_delivery_e2e.sh "intact turns" discipline for
 # the claude-side long-prompt case — no turn since baseline is a strict
 # single-line fragment of the preamble (the reported split-into-many-turns
@@ -623,7 +627,7 @@ if [[ "${SCAN_FAILED:-0}" == "1" ]]; then
     printf 'the INITIAL marker.\n' >&2
   elif [[ "$BOTH" == "1" && "$INTACT" == "0" ]]; then
     printf 'kickoff corrupted: the single marked user turn has BOTH markers, but its body is not byte-for-byte\n' >&2
-    printf 'the expected preamble+separator+prompt — content was dropped, reordered, or altered in transit\n' >&2
+    printf 'the expected preamble+separator+prompt+session marker — content was dropped, reordered, or altered in transit\n' >&2
     printf 'even though both boundary markers survived.\n' >&2
   else
     printf 'unexpected scan result: %s\n' "$SCAN_RESULT" >&2
@@ -643,11 +647,11 @@ if [[ "${SCAN_FAILED:-0}" == "1" ]]; then
   if [[ "$TASKS" != "0" && "$FIRST_MODE" != "plan" ]]; then
     fail "the kickoff turn did not provably run in Plan collaboration mode (first task_started collaboration_mode_kind: '${FIRST_MODE}', want 'plan') — see diagnosis above"
   fi
-  fail "kickoff was not delivered as exactly one intact rollout JSONL user turn matching the full expected preamble+prompt"
+  fail "kickoff was not delivered as exactly one intact rollout JSONL user turn matching the full expected preamble+prompt+session marker"
 fi
 
 FIRST_MODE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["first_task_started_mode"])' "$SCAN_RESULT" 2>/dev/null || echo "?")
-note "confirmed: the kickoff turn's first task_started carries collaboration_mode_kind '${FIRST_MODE}' (plan), and exactly one rollout JSONL user turn carries the complete kickoff (Director preamble marker, full preamble+separator+prompt body, INITIAL marker), no split fragments, no other marked turn"
+note "confirmed: the kickoff turn's first task_started carries collaboration_mode_kind '${FIRST_MODE}' (plan), and exactly one rollout JSONL user turn carries the complete kickoff (Director preamble marker, full preamble+separator+prompt+session marker body, INITIAL marker), no split fragments, no other marked turn"
 
 # ---------------------------------------------------------------------------
 step "done"

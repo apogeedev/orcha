@@ -582,7 +582,7 @@ func TestSpawnCodex_ComposerSettleBeforeFirstBTab(t *testing.T) {
 	// no extra BTab); capture 6: paste render; captures 7-8: post-Enter checks.
 	fr.seqResp = map[string][]string{"capture-pane": {
 		"Default mode", "Default mode", "Default mode",
-		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "plan this", "", "",
+		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 11200 chars]", "", "",
 	}}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
@@ -831,7 +831,7 @@ func TestSpawnCodex_PlanModeLaunchesBareThenPrompts(t *testing.T) {
 	// post-Enter delivery checks.
 	fr.seqResp = map[string][]string{"capture-pane": {
 		"Default mode", "Default mode", "Default mode",
-		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "plan this", "", "",
+		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 11200 chars]", "", "",
 	}}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
@@ -970,9 +970,13 @@ func TestSpawnCodex_DirectorPromptInPreamble(t *testing.T) {
 	if !strings.Contains(command, "two confidence bars") {
 		t.Errorf("codex argv missing director prompt preamble (\"two confidence bars\"): %q", command)
 	}
-	// User prompt must also appear (after the separator).
-	if !strings.Contains(command, userPrompt) {
-		t.Errorf("codex argv missing user initial prompt %q: %q", userPrompt, command)
+	// User prompt must also appear (after the separator), then the marker.
+	marker := conversation.CodexSessionMarker(sess.ID)
+	if !strings.HasSuffix(command, "\n\n---\n\n"+userPrompt+"\n\n"+marker+"'") {
+		t.Errorf("codex kickoff must end with the user prompt and the session marker: %q", command)
+	}
+	if n := strings.Count(command, marker); n != 1 {
+		t.Errorf("session marker appears %d times in the kickoff, want 1", n)
 	}
 	// The director prompt should appear BEFORE the user prompt in the kickoff.
 	dirIdx := strings.Index(command, "two confidence bars")
@@ -11405,7 +11409,7 @@ func TestSpawnCodex_PlanModeRevertedBeforeKickoff_RerunsVerification(t *testing.
 	fr.seqResp = map[string][]string{"capture-pane": {
 		"Default mode", "Default mode", "Default mode",
 		"Plan mode (shift+tab to cycle)", "Default mode", "Plan mode (shift+tab to cycle)",
-		"› Plan mode (shift+tab to cycle)\nplan this", "", "",
+		"› Plan mode (shift+tab to cycle)\n[Pasted Content 11200 chars]", "", "",
 	}}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
@@ -11450,6 +11454,8 @@ type collabModeProber struct {
 	pasteCnt           atomic.Int64
 	mu                 sync.Mutex
 	appended           []string
+	// pasted holds the text of each composer paste.
+	pasted []string
 }
 
 func (p *collabModeProber) start(t *testing.T) {
@@ -11487,14 +11493,22 @@ func (p *collabModeProber) start(t *testing.T) {
 func (p *collabModeProber) runner(ctx context.Context, args ...string) ([]byte, error) {
 	if len(args) > 0 {
 		switch args[0] {
+		case "load-buffer":
+			content, err := os.ReadFile(args[len(args)-1])
+			if err != nil {
+				return nil, err
+			}
+			p.mu.Lock()
+			p.pasted = append(p.pasted, string(content))
+			p.mu.Unlock()
 		case "paste-buffer":
 			p.pasteCnt.Add(1)
 			p.capturesSincePaste.Store(0)
 		case "capture-pane":
 			if p.capturesSincePaste.Add(1) == 1 {
-				// First capture right after the paste: the needle is still
+				// First capture right after the paste: the folded paste is
 				// visible in the composer (paste-render wait passes).
-				return []byte("› Plan mode (shift+tab to cycle)\nplan this"), nil
+				return []byte("› Plan mode (shift+tab to cycle)\n[Pasted Content 11200 chars]"), nil
 			}
 			// Steady state: needle submitted (gone), plan-mode footer shown.
 			return []byte("› Plan mode (shift+tab to cycle)"), nil
@@ -11641,6 +11655,12 @@ func TestSpawnCodex_KickoffTurnDefaultMode_RecoverySucceeds(t *testing.T) {
 	rt.cancelMu.Unlock()
 	if !hasDetector {
 		t.Error("TUI approval detector must be started after a successful recovery")
+	}
+	prober.mu.Lock()
+	defer prober.mu.Unlock()
+	wantEnd := "\n\n---\n\nplan this\n\n" + conversation.CodexSessionMarker(sess.ID)
+	if len(prober.pasted) != 2 || prober.pasted[0] != prober.pasted[1] || !strings.HasSuffix(prober.pasted[0], wantEnd) {
+		t.Errorf("recovery must re-send the same marked kickoff; pasted = %q", prober.pasted)
 	}
 }
 
@@ -11932,7 +11952,7 @@ func TestSpawnClaude_BugReportPlanModeGetsAddendumOnly(t *testing.T) {
 }
 
 // TestSpawnCodex_BugReportKickoffIsPromptOnly verifies the codex launch
-// argument of a bug_report session is exactly the initial prompt.
+// argument of a bug_report session is the initial prompt and session marker.
 func TestSpawnCodex_BugReportKickoffIsPromptOnly(t *testing.T) {
 	store := openTestStoreRT(t)
 	fr := newFakeRunner(map[string]string{"new-window": "@cx64"})
@@ -11944,8 +11964,9 @@ func TestSpawnCodex_BugReportKickoffIsPromptOnly(t *testing.T) {
 	}
 	command := spawnCommand(t, fr)
 	// The prompt is a quoted argument of its own: nothing precedes it.
-	if !strings.Contains(command, " 'investigate this'") {
-		t.Errorf("codex kickoff must be exactly the initial prompt: %q", command)
+	want := " 'investigate this\n\n" + conversation.CodexSessionMarker(sess.ID) + "'"
+	if !strings.HasSuffix(command, want) {
+		t.Errorf("codex kickoff must be exactly the initial prompt and marker: %q", command)
 	}
 	if strings.Contains(command, "two confidence bars") {
 		t.Errorf("bug_report session must not receive the director prompt: %q", command)
@@ -11954,7 +11975,7 @@ func TestSpawnCodex_BugReportKickoffIsPromptOnly(t *testing.T) {
 
 // TestSpawnCodex_BugReportPlanModePastesPromptOnly verifies the text pasted
 // into the codex composer for a plan-mode bug_report session is exactly the
-// initial prompt.
+// initial prompt and session marker.
 func TestSpawnCodex_BugReportPlanModePastesPromptOnly(t *testing.T) {
 	// Over the inline-send limit, like a rendered bug report, so it is pasted.
 	prompt := strings.Repeat("investigate this problem\n", 100) + "end of report"
@@ -11963,7 +11984,7 @@ func TestSpawnCodex_BugReportPlanModePastesPromptOnly(t *testing.T) {
 	fr := newFakeRunner(map[string]string{"new-window": "@cx65"})
 	fr.seqResp = map[string][]string{"capture-pane": {
 		"Default mode", "Default mode", "Default mode",
-		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "end of report", "", "",
+		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 2500 chars]", "", "",
 	}}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
@@ -11987,7 +12008,94 @@ func TestSpawnCodex_BugReportPlanModePastesPromptOnly(t *testing.T) {
 	if command := spawnCommand(t, fr); strings.Contains(command, "investigate this") {
 		t.Errorf("plan kickoff must not be in launch argv: %q", command)
 	}
-	if len(pasted) != 1 || pasted[0] != prompt {
-		t.Errorf("pasted text = %q, want exactly the initial prompt", pasted)
+	if want := prompt + "\n\n" + conversation.CodexSessionMarker(sess.ID); len(pasted) != 1 || pasted[0] != want {
+		t.Errorf("pasted text = %q, want %q", pasted, want)
+	}
+}
+
+// TestCodexReminderConfirmedOnlyByOwnTranscript verifies that another Codex
+// session's reminder in the same project directory neither marks this
+// session's reminder as already sent nor confirms a new delivery.
+//
+// Not parallel: uses t.Setenv("HOME", ...).
+func TestCodexReminderConfirmedOnlyByOwnTranscript(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ctx := context.Background()
+	store := openTestStoreRT(t)
+	cs := openTestConvStore(t)
+	projectDir := t.TempDir()
+	dayDir := filepath.Join(home, ".codex", "sessions", time.Now().UTC().Format("2006/01/02"))
+	if err := os.MkdirAll(dayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := store.Create(ctx, "codex", true, "test", "@own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	convKey := "director:" + sess.ID
+	if _, err := cs.GetOrCreateConversation(ctx, convKey, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	ownRecords := false
+	// Every Enter makes the other session record the reminder in its rollout.
+	// This session's capture records it only when ownRecords is set.
+	runner := func(_ context.Context, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "capture-pane":
+			return []byte("› Ask Codex to do anything"), nil
+		case "send-keys":
+			if args[len(args)-1] != "Enter" {
+				return nil, nil
+			}
+			writeCodexReminderRollout(t, filepath.Join(dayDir, "rollout-other.jsonl"), projectDir)
+			if ownRecords {
+				return nil, cs.AppendSyntheticMessages(ctx, convKey, []conversation.MessageEvent{
+					{Role: "user", RenderedText: "USER: " + directorPostApproveReminder + "\n\n", Ts: time.Now()},
+				})
+			}
+		}
+		return nil, nil
+	}
+	rt := NewRuntime(store, tmux.New(tmux.WithRunner(runner)), makeRegistry(t), "test-session", projectDir, "", cs)
+	rt.postApprovalReadyPollInterval = time.Millisecond
+	rt.postApprovalVerifyDeadline = 300 * time.Millisecond
+	rt.postApprovalReminderMaxAttempts = 1
+	agent, _ := rt.registry.Get("codex")
+
+	writeCodexReminderRollout(t, filepath.Join(dayDir, "rollout-other.jsonl"), projectDir)
+	if rt.reminderAlreadyDelivered(ctx, sess.ID) {
+		t.Error("another session's reminder was taken for this session's")
+	}
+	if err := rt.runPostApprovalSideEffects(ctx, sess.ID, "@own", *agent); !errors.Is(err, ErrReminderNotDelivered) {
+		t.Fatalf("delivery confirmed by another session's rollout: err = %v", err)
+	}
+
+	ownRecords = true
+	if err := rt.runPostApprovalSideEffects(ctx, sess.ID, "@own", *agent); err != nil {
+		t.Fatalf("delivery recorded in this session's transcript was not confirmed: %v", err)
+	}
+}
+
+func writeCodexReminderRollout(t *testing.T, path, cwd string) {
+	t.Helper()
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	for _, event := range []map[string]any{
+		{"timestamp": ts, "type": "session_meta", "payload": map[string]any{"cwd": cwd, "timestamp": ts}},
+		{"timestamp": ts, "type": "response_item", "payload": map[string]any{
+			"type": "message", "role": "user",
+			"content": []map[string]any{{"type": "input_text", "text": directorPostApproveReminder}},
+		}},
+	} {
+		if err := enc.Encode(event); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
+		t.Error(err)
 	}
 }

@@ -317,7 +317,7 @@ type planConvStore interface {
 // can inject a fake tmux implementation directly.
 type directorTmux interface {
 	NewWindow(ctx context.Context, session, windowName, cwd string, args []string, env map[string]string) (string, error)
-	RegisterWindowCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, conversationKey, title, description, cwd string, captureBaseline time.Time, claudeSessionID string)
+	RegisterWindowCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, conversationKey, title, description, cwd string, captureBaseline time.Time, transcriptID string)
 	UnregisterWindowCapture(ctx context.Context, session, windowID string) error
 	FinalizeWindowCapture(ctx context.Context, session, windowID string) error
 	KillWindow(ctx context.Context, session, window string) error
@@ -1240,7 +1240,7 @@ func (r *Runtime) runPostApprovalSideEffects(ctx context.Context, sessionID, win
 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		err := r.attemptPostApprovalReminder(detachedCtx, windowID, agent, attempt)
+		err := r.attemptPostApprovalReminder(detachedCtx, sessionID, windowID, agent, attempt)
 		if err == nil {
 			r.recordReminderOutcome(detachedCtx, sessionID, "delivered", attempt)
 			r.clearReminderAttention(detachedCtx, sessionID, hadFailedReminder)
@@ -1396,7 +1396,7 @@ func (r *Runtime) hasCompetingAttentionCondition(ctx context.Context, sessionID 
 // attempt is the 1-based whole-sequence retry counter (from
 // runPostApprovalSideEffects's loop); on attempt > 1 the composer is cleared
 // before pasting so retries never accumulate multiple reminder copies (AC5).
-func (r *Runtime) attemptPostApprovalReminder(ctx context.Context, windowID string, agent agentcfg.Agent, attempt int) error {
+func (r *Runtime) attemptPostApprovalReminder(ctx context.Context, sessionID, windowID string, agent agentcfg.Agent, attempt int) error {
 	runtimeName := runtimeNameForFamily(agent.Family)
 
 	if runtimeName == agentruntime.Codex {
@@ -1419,7 +1419,6 @@ func (r *Runtime) attemptPostApprovalReminder(ctx context.Context, windowID stri
 		}
 	}
 
-	needle := conversation.PasteNeedle(directorPostApproveReminder)
 	if runtimeName == agentruntime.Claude && attempt > 1 {
 		if err := r.ensureComposerClear(ctx, windowID); err != nil {
 			return fmt.Errorf("clear stale reminder copy: %w", err)
@@ -1432,7 +1431,7 @@ func (r *Runtime) attemptPostApprovalReminder(ctx context.Context, windowID stri
 		deadline = postApprovalVerifyDeadlineDefault
 	}
 	verify := func(vctx context.Context) (bool, error) {
-		return r.verifyUserTurn(vctx, runtimeName, baseline, needle, deadline)
+		return r.verifyReminderTurn(vctx, sessionID, runtimeName, baseline, deadline)
 	}
 	return r.tmux.SendPromptVerified(ctx, r.projectName, windowID, directorPostApproveReminder, verify)
 }
@@ -1581,6 +1580,17 @@ func (r *Runtime) waitForComposerReady(ctx context.Context, windowID string, run
 	}
 }
 
+// verifyReminderTurn reports whether the post-approval reminder was recorded as
+// a user turn at or after baseline. Codex rollouts cannot be told apart by
+// project directory, so Codex checks the events captured for this session;
+// only without a conversation store does it fall back to searching by directory.
+func (r *Runtime) verifyReminderTurn(ctx context.Context, sessionID string, runtimeName agentruntime.Name, baseline time.Time, deadline time.Duration) (bool, error) {
+	if runtimeName == agentruntime.Codex && r.convStore != nil {
+		return r.waitForCodexFollowup(ctx, "director:"+sessionID, baseline, directorPostApproveReminder, false, deadline)
+	}
+	return r.verifyUserTurn(ctx, runtimeName, baseline, conversation.PasteNeedle(directorPostApproveReminder), deadline)
+}
+
 // verifyUserTurn delegates to verifyUserTurnFn when injected by tests,
 // otherwise to the family-specific JSONL verifier against r.projectDir.
 func (r *Runtime) verifyUserTurn(ctx context.Context, runtimeName agentruntime.Name, baseline time.Time, needle string, deadline time.Duration) (bool, error) {
@@ -1612,7 +1622,7 @@ func userTurnVerifierForRuntime(runtimeName agentruntime.Name) func(context.Cont
 // already been delivered for sessionID, checking both the persisted delivery
 // record (messages of type "post_approval_reminder" with status "delivered")
 // and, as a fallback covering a crash between send and persist, a direct scan
-// of the Claude JSONL transcript for the reminder needle. Either signal is
+// of the transcript for the reminder (see verifyReminderTurn). Either signal is
 // sufficient — this is a best-effort no-op guard, not a source of truth, so
 // read errors are treated as "not yet delivered" rather than propagated.
 //
@@ -1639,12 +1649,11 @@ func (r *Runtime) reminderAlreadyDelivered(ctx context.Context, sessionID string
 		// rather than risk matching an unrelated session's transcript.
 		return false
 	}
-	needle := conversation.PasteNeedle(directorPostApproveReminder)
 	runtimeName := agentruntime.Claude
 	if agent, ok := r.registry.Get(session.AgentName); ok {
 		runtimeName = runtimeNameForFamily(agent.Family)
 	}
-	ok, err := r.verifyUserTurn(ctx, runtimeName, session.StartedAt, needle, postApprovalIdempotencyCheckDeadline)
+	ok, err := r.verifyReminderTurn(ctx, sessionID, runtimeName, session.StartedAt, postApprovalIdempotencyCheckDeadline)
 	return err == nil && ok
 }
 
@@ -2060,7 +2069,8 @@ func (r *Runtime) recoverCodexPlanMode(ctx context.Context, windowID, kickoff st
 //
 // The kickoff is the session kind's role prompt (see rolePromptForKind), a
 // "---" separator and initialPrompt. Kinds without a role prompt (bug_report)
-// receive initialPrompt alone.
+// receive initialPrompt alone. Every kickoff ends with the session's
+// conversation.CodexSessionMarker line.
 func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentcfg.Agent, initialPrompt string, planMode bool) error {
 	windowName := "director-" + session.ID
 
@@ -2070,6 +2080,9 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 	if rolePrompt := rolePromptForKind(session.Kind); rolePrompt != "" {
 		codexKickoff = rolePrompt + "\n\n---\n\n" + initialPrompt
 	}
+	// The marker binds this session to its own rollout. It goes last so the
+	// role prompt stays an identical, cacheable prefix across sessions.
+	codexKickoff += "\n\n" + conversation.CodexSessionMarker(session.ID)
 
 	opts := agentruntime.LaunchOptions{
 		CodexPermMode: agent.CodexPermMode,
@@ -2102,7 +2115,7 @@ func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentc
 	// Wire conversation capture for this director session.
 	convKey := "director:" + session.ID
 	r.tmux.RegisterWindowCapture(ctx, r.projectName, windowID, agentruntime.Codex, convKey,
-		"Director "+session.ID, "Director session "+session.ID, r.projectDir, captureBaseline, "")
+		"Director "+session.ID, "Director session "+session.ID, r.projectDir, captureBaseline, session.ID)
 
 	if err := r.waitForReadyRuntime(ctx, windowID, agentruntime.Codex); err != nil {
 		r.rollbackCapture(ctx, windowID)

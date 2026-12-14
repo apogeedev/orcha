@@ -3,6 +3,7 @@ package conversation
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,17 +11,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// codexRolloutSentinelPrefix marks a placeholder logfile_path for a freshly
-// spawned Codex agent. It is replaced with the resolved
-// ~/.codex/sessions/.../rollout-*.jsonl path on the first ingest tick whose
-// session_meta.cwd matches.
-const codexRolloutSentinelPrefix = "codex-rollout:"
+// Placeholder logfile_path formats for a freshly spawned Codex agent. The
+// placeholder is replaced with the resolved ~/.codex/sessions/.../rollout-*.jsonl
+// path once discovery finds the agent's rollout. v2 carries a session marker
+// ID; v1 has none and stays in use for workers and reviewers.
+const (
+	codexRolloutSentinelPrefix   = "codex-rollout:"
+	codexRolloutSentinelV2Prefix = "codex-rollout-v2:"
+)
 
 // codexMaxResultBytes caps the size of a function_call_output rendered into
 // raw_history. Real outputs can be quite large; truncating keeps a single
@@ -31,18 +35,42 @@ const codexMaxResultBytes = 8 * 1024
 // production.
 var codexSessionsRootOverride string
 
+// CodexSessionMarker returns the line orcha appends to a Codex kickoff so the
+// rollout recording that kickoff can be bound to the session that sent it.
+func CodexSessionMarker(markerID string) string {
+	return "<!-- orcha:" + markerID + " -->"
+}
+
+// codexCaptureMeta is the spawn-time metadata a Codex sentinel carries.
+type codexCaptureMeta struct {
+	// MarkerID identifies the session in its kickoff (see CodexSessionMarker).
+	// Empty for captures without a marker.
+	MarkerID string `json:"markerID,omitempty"`
+	Cwd      string `json:"cwd"`
+	// BaselineNs is the pre-spawn time in Unix nanoseconds; rollouts last
+	// modified before it are never candidates.
+	BaselineNs int64 `json:"baselineNs"`
+}
+
 // CodexJSONLSentinel returns the placeholder logfile_path for a Codex agent
-// whose rollout file does not yet exist (or has not yet been discovered). The
-// sentinel embeds the worktree cwd and a baseline timestamp so the ingester
-// can match exactly one rollout file even when several Codex sessions are
-// running concurrently on the box.
+// whose kickoff carries no session marker. Its rollout is matched by the
+// worktree cwd and a baseline timestamp.
 func CodexJSONLSentinel(cwd string, baseline time.Time) string {
 	return fmt.Sprintf("%s%d:%s", codexRolloutSentinelPrefix, baseline.UnixNano(), cwd)
 }
 
-// IsCodexJSONLSentinel reports whether s is a Codex sentinel.
+// CodexJSONLMarkedSentinel returns the placeholder logfile_path for a Codex
+// session whose kickoff ends with CodexSessionMarker(markerID). Only a rollout
+// containing that kickoff resolves it.
+func CodexJSONLMarkedSentinel(markerID, cwd string, baseline time.Time) string {
+	b, _ := json.Marshal(codexCaptureMeta{MarkerID: markerID, Cwd: cwd, BaselineNs: baseline.UnixNano()})
+	return codexRolloutSentinelV2Prefix + string(b)
+}
+
+// IsCodexJSONLSentinel reports whether s is a Codex sentinel in either format.
 func IsCodexJSONLSentinel(s string) bool {
-	return strings.HasPrefix(s, codexRolloutSentinelPrefix)
+	return strings.HasPrefix(s, codexRolloutSentinelPrefix) ||
+		strings.HasPrefix(s, codexRolloutSentinelV2Prefix)
 }
 
 // IsCodexJSONLPath reports whether s looks like a resolved Codex rollout
@@ -53,40 +81,57 @@ func IsCodexJSONLPath(s string) bool {
 	return strings.HasPrefix(base, "rollout-") && strings.HasSuffix(base, ".jsonl")
 }
 
-// ParseCodexJSONLSentinel decodes a Codex sentinel produced by
-// CodexJSONLSentinel back into its (cwd, baseline) pair. It is exported so
-// integration tests in sibling packages (e.g. tmux) can assert that the
-// sentinel's baseline was sampled before the new-window invocation — see
-// orcha-ewc6 review notes for why that ordering matters.
+// ParseCodexJSONLSentinel decodes a Codex sentinel of either format back into
+// its (cwd, baseline) pair. It is exported so integration tests in sibling
+// packages (e.g. tmux) can assert that the sentinel's baseline was sampled
+// before the new-window invocation — see orcha-ewc6 review notes for why that
+// ordering matters.
 func ParseCodexJSONLSentinel(s string) (cwd string, baseline time.Time, ok bool) {
-	return parseCodexJSONLSentinel(s)
-}
-
-func parseCodexJSONLSentinel(s string) (cwd string, baseline time.Time, ok bool) {
-	if !IsCodexJSONLSentinel(s) {
+	meta, ok := parseCodexCaptureMeta(s)
+	if !ok {
 		return "", time.Time{}, false
 	}
-	rest := strings.TrimPrefix(s, codexRolloutSentinelPrefix)
+	return meta.Cwd, time.Unix(0, meta.BaselineNs), true
+}
+
+func parseCodexCaptureMeta(s string) (codexCaptureMeta, bool) {
+	if rest, ok := strings.CutPrefix(s, codexRolloutSentinelV2Prefix); ok {
+		var meta codexCaptureMeta
+		// A v2 sentinel without a marker must not degrade to cwd matching.
+		if err := json.Unmarshal([]byte(rest), &meta); err != nil || meta.MarkerID == "" || meta.Cwd == "" {
+			return codexCaptureMeta{}, false
+		}
+		return meta, true
+	}
+	rest, ok := strings.CutPrefix(s, codexRolloutSentinelPrefix)
+	if !ok {
+		return codexCaptureMeta{}, false
+	}
 	colon := strings.IndexByte(rest, ':')
 	if colon <= 0 {
-		return "", time.Time{}, false
+		return codexCaptureMeta{}, false
 	}
 	nano, err := strconv.ParseInt(rest[:colon], 10, 64)
 	if err != nil {
-		return "", time.Time{}, false
+		return codexCaptureMeta{}, false
 	}
-	return rest[colon+1:], time.Unix(0, nano), true
+	return codexCaptureMeta{Cwd: rest[colon+1:], BaselineNs: nano}, true
 }
 
 // codexAdapter implements RuntimeAdapter for Codex rollout JSONL transcripts.
-type codexAdapter struct{}
+type codexAdapter struct {
+	store *Store
+}
 
 func (codexAdapter) IsSentinel(path string) bool {
 	return IsCodexJSONLSentinel(path)
 }
 
-func (codexAdapter) Discover(_ context.Context, capture Capture) (string, error) {
-	cwd, baseline, ok := parseCodexJSONLSentinel(capture.LogfilePath)
+// Discover finds the rollout for an unresolved capture. A marked capture only
+// ever matches the rollout holding its marked kickoff. An unmarked one takes
+// the oldest-modified rollout for its cwd that no other capture holds.
+func (a codexAdapter) Discover(ctx context.Context, capture Capture) (string, error) {
+	meta, ok := parseCodexCaptureMeta(capture.LogfilePath)
 	if !ok {
 		return "", fmt.Errorf("conversation: malformed codex sentinel %q", capture.LogfilePath)
 	}
@@ -94,7 +139,32 @@ func (codexAdapter) Discover(_ context.Context, capture Capture) (string, error)
 	if root == "" {
 		return "", nil
 	}
-	return discoverCodexRolloutFile(time.Now().UTC(), root, cwd, baseline)
+	candidates, err := codexRolloutCandidates(time.Now(), root, meta.Cwd, time.Unix(0, meta.BaselineNs))
+	if err != nil {
+		return "", err
+	}
+	if meta.MarkerID != "" {
+		return markedCodexRollout(candidates, CodexSessionMarker(meta.MarkerID)), nil
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	captures, err := a.store.ListCaptures(ctx)
+	if err != nil {
+		return "", err
+	}
+	held := make(map[string]bool, len(captures))
+	for _, c := range captures {
+		if c.WindowID != capture.WindowID {
+			held[c.LogfilePath] = true
+		}
+	}
+	candidates = slices.DeleteFunc(candidates, func(c codexRollout) bool { return held[c.path] })
+	return oldestModifiedCodexRollout(candidates), nil
+}
+
+func (a codexAdapter) Claim(ctx context.Context, capture Capture, resolvedPath string) (bool, error) {
+	return a.store.ClaimCodexRollout(ctx, capture.WindowID, resolvedPath)
 }
 
 func (codexAdapter) ParseEvents(data []byte) []MessageEvent {
@@ -108,7 +178,7 @@ func DrainCodexJSONL(ctx context.Context, store *Store, capture Capture) error {
 	if store == nil {
 		return nil
 	}
-	return NewJSONLTailer(store, codexAdapter{}).DrainOne(ctx, capture)
+	return NewJSONLTailer(store, codexAdapter{store: store}).DrainOne(ctx, capture)
 }
 
 // codexSessionsRoot returns ~/.codex/sessions/ unless overridden for tests.
@@ -123,81 +193,115 @@ func codexSessionsRoot() string {
 	return filepath.Join(home, ".codex", "sessions")
 }
 
-// discoverCodexRolloutFile scans today and yesterday in UTC for rollout-*.jsonl
-// files with mtime >= baseline whose first JSONL line is a session_meta event
-// whose payload.cwd refers to cwd. Returns "" with nil error when no match
-// exists yet (race with Codex starting up); the ingester retries on the next tick.
+// codexRollout is a rollout file that passed the cwd and baseline filters.
+type codexRollout struct {
+	path    string
+	modTime time.Time
+	// created is the session start time recorded in session_meta. Zero when
+	// the file does not carry a readable one.
+	created time.Time
+}
+
+// discoverCodexRolloutFile returns the oldest-modified rollout for cwd with
+// mtime >= baseline. Returns "" with nil error when no match exists yet (race
+// with Codex starting up); callers retry.
 func discoverCodexRolloutFile(now time.Time, sessionsRoot, cwd string, baseline time.Time) (string, error) {
-	now = now.UTC()
-	days := []time.Time{now, now.Add(-24 * time.Hour)}
-	type cand struct {
-		path    string
-		modTime time.Time
+	candidates, err := codexRolloutCandidates(now, sessionsRoot, cwd, baseline)
+	if err != nil {
+		return "", err
 	}
-	var matched []cand
-	for _, day := range days {
+	return oldestModifiedCodexRollout(candidates), nil
+}
+
+// oldestModifiedCodexRollout picks the candidate with the earliest mtime. This
+// matters when an agent is resumed: the original rollout is older and is the
+// one tmux is still attached to.
+func oldestModifiedCodexRollout(candidates []codexRollout) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	return slices.MinFunc(candidates, func(a, b codexRollout) int { return a.modTime.Compare(b.modTime) }).path
+}
+
+// markedCodexRollout returns the earliest-created candidate whose kickoff ends
+// with marker, or "". Creation time decides, not mtime: a forked sub-agent's
+// rollout may copy its parent's history, marker included.
+func markedCodexRollout(candidates []codexRollout, marker string) string {
+	slices.SortFunc(candidates, func(a, b codexRollout) int {
+		if a.created.IsZero() != b.created.IsZero() {
+			if a.created.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.path, b.path))
+	})
+	for _, c := range candidates {
+		if codexKickoffEndsWith(c.path, marker) {
+			return c.path
+		}
+	}
+	return ""
+}
+
+// codexRolloutCandidates scans today and yesterday in UTC for rollout-*.jsonl
+// files with mtime >= baseline whose first JSONL line is a session_meta event
+// whose payload.cwd refers to cwd.
+func codexRolloutCandidates(now time.Time, sessionsRoot, cwd string, baseline time.Time) ([]codexRollout, error) {
+	now = now.UTC()
+	var matched []codexRollout
+	for _, day := range []time.Time{now, now.Add(-24 * time.Hour)} {
 		dir := filepath.Join(sessionsRoot, day.Format("2006"), day.Format("01"), day.Format("02"))
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return "", err
+			return nil, err
 		}
 		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, ".jsonl") {
+			if e.IsDir() || !IsCodexJSONLPath(e.Name()) {
 				continue
 			}
 			info, err := e.Info()
-			if err != nil {
+			if err != nil || info.ModTime().Before(baseline) {
 				continue
 			}
-			if info.ModTime().Before(baseline) {
+			full := filepath.Join(dir, e.Name())
+			meta, ok := readCodexSessionMeta(full)
+			if !ok || !codexCwdMatches(meta.Cwd, cwd) {
 				continue
 			}
-			full := filepath.Join(dir, name)
-			if !codexLineOneCwdMatches(full, cwd) {
-				continue
-			}
-			matched = append(matched, cand{path: full, modTime: info.ModTime()})
+			created, _ := time.Parse(time.RFC3339Nano, meta.Timestamp)
+			matched = append(matched, codexRollout{path: full, modTime: info.ModTime(), created: created})
 		}
 	}
-	if len(matched) == 0 {
-		return "", nil
-	}
-	// First match wins, ordered by mtime ascending so the oldest qualifying
-	// rollout is picked. This matters when an agent is resumed: the original
-	// rollout is older and is the one tmux is still attached to.
-	sort.Slice(matched, func(i, j int) bool { return matched[i].modTime.Before(matched[j].modTime) })
-	return matched[0].path, nil
+	return matched, nil
 }
 
-func codexLineOneCwdMatches(path, cwd string) bool {
+// readCodexSessionMeta decodes the session_meta event on a rollout's first line.
+func readCodexSessionMeta(path string) (codexSessionMeta, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return codexSessionMeta{}, false
 	}
 	defer f.Close()
-	br := bufio.NewReaderSize(f, 64*1024)
-	line, err := br.ReadBytes('\n')
+	line, err := bufio.NewReaderSize(f, 64*1024).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
-		return false
+		return codexSessionMeta{}, false
 	}
-	var meta struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Cwd string `json:"cwd"`
-		} `json:"payload"`
+	var ev struct {
+		Type    string           `json:"type"`
+		Payload codexSessionMeta `json:"payload"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(line), &meta); err != nil {
-		return false
+	if err := json.Unmarshal(line, &ev); err != nil || ev.Type != "session_meta" {
+		return codexSessionMeta{}, false
 	}
-	recordedCwd := meta.Payload.Cwd
-	if meta.Type != "session_meta" || recordedCwd == "" {
+	return ev.Payload, true
+}
+
+func codexCwdMatches(recordedCwd, cwd string) bool {
+	if recordedCwd == "" {
 		return false
 	}
 	if recordedCwd == cwd {
@@ -213,6 +317,41 @@ func codexLineOneCwdMatches(path, cwd string) bool {
 	}
 	realRecordedCwd, err := filepath.EvalSymlinks(recordedCwd)
 	return err == nil && realRecordedCwd == realCwd
+}
+
+// codexKickoffEndsWith reports whether a user message in the rollout at path
+// ends with marker. A suffix is required because a prompt may quote another
+// session's marker. The scan stops at the first assistant message, which the
+// kickoff always precedes: unresolved captures rescan on every ingest tick and
+// rollouts can reach tens of megabytes.
+func codexKickoffEndsWith(path, marker string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	// Not a bufio.Scanner: its line limit would abort the scan.
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, readErr := br.ReadBytes('\n')
+		var ev codexEvent
+		if json.Unmarshal(line, &ev) == nil && ev.Type == "response_item" {
+			var item codexResponseItem
+			if json.Unmarshal(ev.Payload, &item) == nil && item.Type == "message" {
+				switch item.Role {
+				case "assistant":
+					return false
+				case "user":
+					if strings.HasSuffix(strings.TrimSpace(joinCodexContent(item.Content)), marker) {
+						return true
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			return false
+		}
+	}
 }
 
 // RenderCodexJSONL turns one or more newline-delimited Codex rollout events
@@ -275,6 +414,7 @@ type codexPlanItem struct {
 type codexSessionMeta struct {
 	CliVersion string `json:"cli_version"`
 	Cwd        string `json:"cwd"`
+	Timestamp  string `json:"timestamp"`
 }
 
 func renderCodexEvent(line []byte, out *strings.Builder) {

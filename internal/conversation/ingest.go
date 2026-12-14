@@ -148,14 +148,14 @@ func DrainOne(ctx context.Context, store *Store, capture Capture) error {
 
 // jsonlAdapterFor returns the RuntimeAdapter for the given logfile path, or
 // nil when the path belongs to the legacy regex/ANSI pipeline.
-// store is threaded into claudeAdapter so Discover can skip candidates already
-// claimed by another capture (collision guard). A nil store bypasses the check.
+// store is threaded into the adapters so discovery can skip candidates already
+// claimed by another capture (collision guard).
 func jsonlAdapterFor(logfilePath string, store *Store) RuntimeAdapter {
 	if IsClaudeJSONLPath(logfilePath) {
 		return claudeAdapter{store: store}
 	}
 	if IsCodexJSONLSentinel(logfilePath) || IsCodexJSONLPath(logfilePath) {
-		return codexAdapter{}
+		return codexAdapter{store: store}
 	}
 	return nil
 }

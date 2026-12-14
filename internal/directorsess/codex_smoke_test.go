@@ -185,7 +185,7 @@ func TestCodexDirector_PlanMode(t *testing.T) {
 	// paste render; captures 7-8: post-Enter delivery checks.
 	fr.seqResp = map[string][]string{"capture-pane": {
 		"Default", "Default", "Default",
-		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "plan something", "", "",
+		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 11200 chars]", "", "",
 	}}
 	rt := makeRuntimeWithFake(t, store, fr)
 	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
@@ -473,7 +473,7 @@ func TestCodexDirector_SmokeScenario(t *testing.T) {
 	fr.seqResp = map[string][]string{
 		"capture-pane": {
 			"Default", "Default", "Default",
-			"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "plan this", "", "",
+			"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 11200 chars]", "", "",
 			codexPermDialogPane, "",
 		},
 	}

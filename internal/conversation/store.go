@@ -348,8 +348,8 @@ func (s *Store) ListCaptures(ctx context.Context) ([]Capture, error) {
 }
 
 // UpdateCaptureLogPath replaces the logfile_path for the given window and
-// resets byte_offset to 0. Called by the JSONL tailer when it resolves a
-// sentinel placeholder to the real transcript file for any runtime.
+// resets byte_offset to 0. Called when a Claude sentinel placeholder resolves
+// to the real transcript file; Codex uses ClaimCodexRollout.
 func (s *Store) UpdateCaptureLogPath(ctx context.Context, windowID, logfilePath string) error {
 	if windowID == "" {
 		return errors.New("conversation: windowID is empty")
@@ -368,6 +368,48 @@ func (s *Store) UpdateCaptureLogPath(ctx context.Context, windowID, logfilePath 
 		return fmt.Errorf("conversation: UpdateCaptureLogPath: no capture for window_id=%q", windowID)
 	}
 	return nil
+}
+
+// ClaimCodexRollout atomically binds the capture for windowID to a Codex
+// rollout file and resets its byte_offset, unless another capture already holds
+// that file. The claim is a single SQL statement, so captures racing for one
+// rollout serialize inside SQLite and exactly one wins.
+//
+// Returns claimed=false (with nil error), leaving the row unchanged, when
+// another capture holds the file.
+func (s *Store) ClaimCodexRollout(ctx context.Context, windowID, rolloutPath string) (bool, error) {
+	if windowID == "" {
+		return false, errors.New("conversation: windowID is empty")
+	}
+	if rolloutPath == "" {
+		return false, errors.New("conversation: rolloutPath is empty")
+	}
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE capture_state SET logfile_path = ?, byte_offset = 0
+		WHERE window_id = ?
+		  AND NOT EXISTS (
+		    SELECT 1 FROM capture_state other
+		    WHERE other.window_id <> capture_state.window_id
+		      AND other.logfile_path = ?
+		  )`, rolloutPath, windowID, rolloutPath)
+	if err != nil {
+		return false, fmt.Errorf("conversation: claim codex rollout: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	// Zero rows: either the capture row is gone or another capture holds the
+	// file. Distinguish so callers get a real error for the former.
+	if _, err := s.GetCapture(ctx, windowID); errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("conversation: ClaimCodexRollout: no capture for window_id=%q", windowID)
+	} else if err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // AdvanceOffset updates the byte_offset for the given window.

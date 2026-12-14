@@ -81,7 +81,7 @@ func TestUserRowsAreTimestampedBeforeDelivery(t *testing.T) {
 		fr := newFakeRunner(map[string]string{"new-window": "@order3", "send-keys": ""})
 		fr.seqResp = map[string][]string{"capture-pane": {
 			"Default mode", "Default mode", "Default mode",
-			"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "plan this", "", "",
+			"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "[Pasted Content 11200 chars]", "", "",
 		}}
 		rt := makeRuntimeWithFake(t, store, fr)
 		rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond

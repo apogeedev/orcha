@@ -95,13 +95,13 @@ func (c *Client) RegisterDirectorCapture(ctx context.Context, session string) er
 // directorsess to register per-session director capture without the deprecated
 // pipe-pane log path.
 //
-// claudeSessionID, when non-empty, is the UUID orcha passed to `claude
-// --session-id <uuid>` for this window; for FamilyClaude it is used to
-// register capture directly against the deterministic <uuid>.jsonl path
-// instead of a heuristic sentinel. Pass "" for non-Claude runtimes or when
-// the caller has no known UUID (heuristic discovery is used instead).
-func (c *Client) RegisterWindowCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, conversationKey, title, description, cwd string, captureBaseline time.Time, claudeSessionID string) {
-	c.registerConversationCapture(ctx, session, windowID, runtimeName, conversationKey, title, description, cwd, captureBaseline, claudeSessionID, agentruntime.LaunchOptions{}, "")
+// transcriptID, when non-empty, ties the window to exactly one transcript. For
+// Claude it is the UUID orcha passed to `claude --session-id <uuid>`, which
+// names the <uuid>.jsonl file directly. For Codex it is the ID in the
+// conversation.CodexSessionMarker line that ends the window's kickoff. Pass ""
+// when the caller has neither (heuristic discovery is used instead).
+func (c *Client) RegisterWindowCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, conversationKey, title, description, cwd string, captureBaseline time.Time, transcriptID string) {
+	c.registerConversationCapture(ctx, session, windowID, runtimeName, conversationKey, title, description, cwd, captureBaseline, transcriptID, agentruntime.LaunchOptions{}, "")
 }
 
 // UnregisterWindowCapture removes the capture-state row for a specific tmux
@@ -147,7 +147,7 @@ func pipePaneTarget(session, window string) string {
 	return windowTarget(session, window)
 }
 
-func (c *Client) registerConversationCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, cardID, title, description, cwd string, captureBaseline time.Time, claudeSessionID string, launchOpt agentruntime.LaunchOptions, opencodeDBPath string) {
+func (c *Client) registerConversationCapture(ctx context.Context, session, windowID string, runtimeName agentruntime.Name, cardID, title, description, cwd string, captureBaseline time.Time, transcriptID string, launchOpt agentruntime.LaunchOptions, opencodeDBPath string) {
 	if strings.TrimSpace(c.captureRootDir) == "" {
 		return
 	}
@@ -171,13 +171,13 @@ func (c *Client) registerConversationCapture(ctx context.Context, session, windo
 			c.captureLogger.Warn("conversation.capture.conversation_register_failed", "issue", cardID, "window", windowID, "err", err)
 		}
 		logPath := conversation.ClaudeJSONLSentinel(cwd, captureBaseline)
-		if claudeSessionID != "" {
+		if transcriptID != "" {
 			// Deterministic path: skip the heuristic sentinel entirely and
 			// register capture directly against the file Claude Code will
 			// name after the UUID orcha generated and passed via
 			// --session-id. No discovery needed.
 			if home, err := os.UserHomeDir(); err == nil {
-				logPath = conversation.ClaudeJSONLKnownPath(home, cwd, claudeSessionID)
+				logPath = conversation.ClaudeJSONLKnownPath(home, cwd, transcriptID)
 			} else {
 				c.captureLogger.Warn("conversation.capture.known_path_home_dir_failed", "issue", cardID, "window", windowID, "err", err)
 			}
@@ -187,7 +187,7 @@ func (c *Client) registerConversationCapture(ctx context.Context, session, windo
 		}
 		return
 	case agentruntime.Codex:
-		c.registerCodexJSONLCapture(ctx, windowID, cardID, title, description, cwd, captureBaseline)
+		c.registerCodexJSONLCapture(ctx, windowID, cardID, title, description, cwd, captureBaseline, transcriptID)
 		return
 	case agentruntime.Opencode:
 		c.registerOpencodeDBCapture(ctx, windowID, cardID, title, description, cwd, captureBaseline, launchOpt, opencodeDBPath)
@@ -246,7 +246,7 @@ func (c *Client) registerOpencodeDBCapture(ctx context.Context, windowID, cardID
 	}
 }
 
-func (c *Client) registerCodexJSONLCapture(ctx context.Context, windowID, cardID, title, description, cwd string, baseline time.Time) {
+func (c *Client) registerCodexJSONLCapture(ctx context.Context, windowID, cardID, title, description, cwd string, baseline time.Time, markerID string) {
 	if c.captureStore == nil {
 		return
 	}
@@ -262,6 +262,9 @@ func (c *Client) registerCodexJSONLCapture(ctx context.Context, windowID, cardID
 		baseline = time.Now()
 	}
 	sentinel := conversation.CodexJSONLSentinel(cwd, baseline)
+	if markerID != "" {
+		sentinel = conversation.CodexJSONLMarkedSentinel(markerID, cwd, baseline)
+	}
 	if err := c.captureStore.RegisterCapture(ctx, windowID, cardID, sentinel); err != nil {
 		c.captureLogger.Warn("conversation.capture.state_register_failed", "issue", cardID, "window", windowID, "path", sentinel, "err", err)
 	}

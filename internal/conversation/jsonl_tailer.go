@@ -25,6 +25,11 @@ type RuntimeAdapter interface {
 	// next tick without advancing the offset.
 	Discover(ctx context.Context, capture Capture) (resolvedPath string, err error)
 
+	// Claim binds capture to the path Discover returned and resets its offset.
+	// Returns false when another capture holds that path; the capture then
+	// stays unresolved and the tailer retries on the next tick.
+	Claim(ctx context.Context, capture Capture, resolvedPath string) (claimed bool, err error)
+
 	// ParseEvents parses a block of complete JSONL lines into structured
 	// MessageEvents. Each line that produces rendered output becomes one event.
 	// Lines that produce no output (housekeeping / unknown events) are omitted.
@@ -60,8 +65,12 @@ func (t *JSONLTailer) DrainOne(ctx context.Context, capture Capture) error {
 		if resolved == "" {
 			return nil // file not yet available; retry next tick
 		}
-		if err := t.store.UpdateCaptureLogPath(ctx, capture.WindowID, resolved); err != nil {
+		claimed, err := t.adapter.Claim(ctx, capture, resolved)
+		if err != nil {
 			return err
+		}
+		if !claimed {
+			return nil
 		}
 		logPath = resolved
 		offset = 0
