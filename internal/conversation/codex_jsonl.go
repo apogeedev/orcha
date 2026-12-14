@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +41,9 @@ var codexSessionsRootOverride string
 func CodexSessionMarker(markerID string) string {
 	return "<!-- orcha:" + markerID + " -->"
 }
+
+// codexMarkerSuffix matches text ending with any session's CodexSessionMarker.
+var codexMarkerSuffix = regexp.MustCompile(`<!-- orcha:\S+ -->$`)
 
 // codexCaptureMeta is the spawn-time metadata a Codex sentinel carries.
 type codexCaptureMeta struct {
@@ -129,7 +133,8 @@ func (codexAdapter) IsSentinel(path string) bool {
 
 // Discover finds the rollout for an unresolved capture. A marked capture only
 // ever matches the rollout holding its marked kickoff. An unmarked one takes
-// the oldest-modified rollout for its cwd that no other capture holds.
+// the oldest-modified rollout for its cwd that no other capture holds and that
+// does not belong to a marked session.
 func (a codexAdapter) Discover(ctx context.Context, capture Capture) (string, error) {
 	meta, ok := parseCodexCaptureMeta(capture.LogfilePath)
 	if !ok {
@@ -139,7 +144,14 @@ func (a codexAdapter) Discover(ctx context.Context, capture Capture) (string, er
 	if root == "" {
 		return "", nil
 	}
-	candidates, err := codexRolloutCandidates(time.Now(), root, meta.Cwd, time.Unix(0, meta.BaselineNs))
+	baseline := time.Unix(0, meta.BaselineNs)
+	days := recentCodexDays(time.Now())
+	if meta.MarkerID != "" {
+		// Codex files a rollout under its launch date, in local time. The
+		// capture may resolve much later, after daemon downtime.
+		days = append(days, baseline.Add(-24*time.Hour), baseline, baseline.Add(24*time.Hour))
+	}
+	candidates, err := codexRolloutCandidates(days, root, meta.Cwd, baseline)
 	if err != nil {
 		return "", err
 	}
@@ -153,14 +165,41 @@ func (a codexAdapter) Discover(ctx context.Context, capture Capture) (string, er
 	if err != nil {
 		return "", err
 	}
+	return unmarkedCodexRollout(candidates, capture.WindowID, meta.Cwd, captures), nil
+}
+
+// unmarkedCodexRollout returns the oldest-modified candidate that the unmarked
+// capture windowID may take, or "". Rollouts held by another capture or opened
+// by a marked kickoff are skipped. Codex writes a rollout's header before its
+// kickoff, so while a marked capture is pending in cwd, a rollout that could
+// still turn out to be its own blocks the choice until its owner is known.
+func unmarkedCodexRollout(candidates []codexRollout, windowID, cwd string, captures []Capture) string {
 	held := make(map[string]bool, len(captures))
+	var pendingBaselines []time.Time
 	for _, c := range captures {
-		if c.WindowID != capture.WindowID {
-			held[c.LogfilePath] = true
+		if c.WindowID == windowID {
+			continue
+		}
+		held[c.LogfilePath] = true
+		if meta, ok := parseCodexCaptureMeta(c.LogfilePath); ok && meta.MarkerID != "" && codexCwdMatches(meta.Cwd, cwd) {
+			pendingBaselines = append(pendingBaselines, time.Unix(0, meta.BaselineNs))
 		}
 	}
-	candidates = slices.DeleteFunc(candidates, func(c codexRollout) bool { return held[c.path] })
-	return oldestModifiedCodexRollout(candidates), nil
+	slices.SortFunc(candidates, func(a, b codexRollout) int { return a.modTime.Compare(b.modTime) })
+	for _, c := range candidates {
+		if held[c.path] {
+			continue
+		}
+		marked, answered := scanCodexKickoff(c.path, codexMarkerSuffix.MatchString)
+		if marked {
+			continue
+		}
+		if !answered && slices.ContainsFunc(pendingBaselines, func(b time.Time) bool { return !c.modTime.Before(b) }) {
+			return ""
+		}
+		return c.path
+	}
+	return ""
 }
 
 func (a codexAdapter) Claim(ctx context.Context, capture Capture, resolvedPath string) (bool, error) {
@@ -206,7 +245,7 @@ type codexRollout struct {
 // mtime >= baseline. Returns "" with nil error when no match exists yet (race
 // with Codex starting up); callers retry.
 func discoverCodexRolloutFile(now time.Time, sessionsRoot, cwd string, baseline time.Time) (string, error) {
-	candidates, err := codexRolloutCandidates(now, sessionsRoot, cwd, baseline)
+	candidates, err := codexRolloutCandidates(recentCodexDays(now), sessionsRoot, cwd, baseline)
 	if err != nil {
 		return "", err
 	}
@@ -236,22 +275,32 @@ func markedCodexRollout(candidates []codexRollout, marker string) string {
 		}
 		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.path, b.path))
 	})
+	isMarked := func(text string) bool { return strings.HasSuffix(text, marker) }
 	for _, c := range candidates {
-		if codexKickoffEndsWith(c.path, marker) {
+		if found, _ := scanCodexKickoff(c.path, isMarked); found {
 			return c.path
 		}
 	}
 	return ""
 }
 
-// codexRolloutCandidates scans today and yesterday in UTC for rollout-*.jsonl
-// files with mtime >= baseline whose first JSONL line is a session_meta event
-// whose payload.cwd refers to cwd.
-func codexRolloutCandidates(now time.Time, sessionsRoot, cwd string, baseline time.Time) ([]codexRollout, error) {
-	now = now.UTC()
+// recentCodexDays returns today and yesterday.
+func recentCodexDays(now time.Time) []time.Time {
+	return []time.Time{now, now.Add(-24 * time.Hour)}
+}
+
+// codexRolloutCandidates scans the day directories for days (in UTC, repeats
+// allowed) for rollout-*.jsonl files with mtime >= baseline whose first JSONL
+// line is a session_meta event whose payload.cwd refers to cwd.
+func codexRolloutCandidates(days []time.Time, sessionsRoot, cwd string, baseline time.Time) ([]codexRollout, error) {
 	var matched []codexRollout
-	for _, day := range []time.Time{now, now.Add(-24 * time.Hour)} {
-		dir := filepath.Join(sessionsRoot, day.Format("2006"), day.Format("01"), day.Format("02"))
+	scanned := make(map[string]bool, len(days))
+	for _, day := range days {
+		dir := filepath.Join(sessionsRoot, filepath.FromSlash(day.UTC().Format("2006/01/02")))
+		if scanned[dir] {
+			continue
+		}
+		scanned[dir] = true
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -319,15 +368,17 @@ func codexCwdMatches(recordedCwd, cwd string) bool {
 	return err == nil && realRecordedCwd == realCwd
 }
 
-// codexKickoffEndsWith reports whether a user message in the rollout at path
-// ends with marker. A suffix is required because a prompt may quote another
+// scanCodexKickoff reports whether the trimmed text of a user message in the
+// rollout at path satisfies isMarked, and otherwise whether the model has
+// responded or the turn has ended, which means the kickoff is already recorded.
+// isMarked must test the end of the text, because a prompt may quote another
 // session's marker. The scan stops at the first assistant message, which the
 // kickoff always precedes: unresolved captures rescan on every ingest tick and
 // rollouts can reach tens of megabytes.
-func codexKickoffEndsWith(path, marker string) bool {
+func scanCodexKickoff(path string, isMarked func(text string) bool) (marked, answered bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
 	// Not a bufio.Scanner: its line limit would abort the scan.
@@ -335,21 +386,24 @@ func codexKickoffEndsWith(path, marker string) bool {
 	for {
 		line, readErr := br.ReadBytes('\n')
 		var ev codexEvent
-		if json.Unmarshal(line, &ev) == nil && ev.Type == "response_item" {
-			var item codexResponseItem
-			if json.Unmarshal(ev.Payload, &item) == nil && item.Type == "message" {
-				switch item.Role {
-				case "assistant":
-					return false
-				case "user":
-					if strings.HasSuffix(strings.TrimSpace(joinCodexContent(item.Content)), marker) {
-						return true
-					}
+		var item codexResponseItem
+		if json.Unmarshal(line, &ev) == nil && json.Unmarshal(ev.Payload, &item) == nil {
+			switch {
+			case ev.Type == "event_msg":
+				answered = answered || item.Type == "task_complete"
+			case ev.Type != "response_item":
+			case item.Type == "reasoning" || strings.HasSuffix(item.Type, "_call"):
+				answered = true
+			case item.Type == "message" && item.Role == "assistant":
+				return false, true
+			case item.Type == "message" && item.Role == "user":
+				if isMarked(strings.TrimSpace(joinCodexContent(item.Content))) {
+					return true, answered
 				}
 			}
 		}
 		if readErr != nil {
-			return false
+			return false, answered
 		}
 	}
 }

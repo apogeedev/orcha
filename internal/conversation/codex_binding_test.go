@@ -213,6 +213,104 @@ func TestUnmarkedCodexCaptureSkipsHeldRollouts(t *testing.T) {
 	f.wantPath("@2", third)
 }
 
+// TestUnmarkedCodexCaptureLeavesMarkedRollouts drains the unmarked capture
+// first at every stage of the marked session's rollout.
+func TestUnmarkedCodexCaptureLeavesMarkedRollouts(t *testing.T) {
+	f := newCodexBindingFixture(t)
+	legacy := CodexJSONLSentinel(bindingCwd, f.start)
+	f.register("@legacy", legacy)
+	f.register("@director", f.marked("d-aaaa"))
+
+	f.rollout("director", 1)
+	f.wantUnresolved("@legacy", legacy)
+	f.wantUnresolved("@director", f.marked("d-aaaa"))
+
+	f.rollout("director", 1, codexMessage("user", "# AGENTS.md instructions"))
+	f.wantUnresolved("@legacy", legacy)
+
+	director := f.rollout("director", 1, codexMessage("user", "# AGENTS.md instructions"), markedPrompt("go", "d-aaaa"), codexMessage("assistant", "director reply"))
+	f.modified(director, 10)
+	f.wantUnresolved("@legacy", legacy)
+
+	own := f.rollout("legacy", 2, codexMessage("user", "go"), codexMessage("assistant", "legacy reply"))
+	f.modified(own, 20)
+	f.wantPath("@legacy", own)
+	f.wantPath("@director", director)
+	for window, want := range map[string]string{"@legacy": "legacy reply", "@director": "director reply"} {
+		conv, err := f.store.GetConversation(context.Background(), "card-"+window)
+		if err != nil || strings.Count(conv.RawHistory, "ASSISTANT:") != 1 || !strings.Contains(conv.RawHistory, want) {
+			t.Errorf("%s: history = %q (err %v), want only %q", window, conv.RawHistory, err, want)
+		}
+	}
+}
+
+// TestUnmarkedCodexCaptureWaitsOnlyForPossibleOwner covers rollouts with no
+// marker and no assistant message while a marked capture is pending.
+func TestUnmarkedCodexCaptureWaitsOnlyForPossibleOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		pendingCwd      string
+		pendingBaseline int
+		line            string
+		resolves        bool
+	}{
+		{"could be the pending session's", bindingCwd, 0, "", false},
+		{"pending in another directory", "/work/other", 0, "", true},
+		{"last written before the pending launch", bindingCwd, 30, "", true},
+		{"model already responding", bindingCwd, 0, `{"type":"response_item","payload":{"type":"function_call","name":"exec_command"}}`, true},
+		{"turn failed", bindingCwd, 0, `{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"limit"}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexBindingFixture(t)
+			legacy := CodexJSONLSentinel(bindingCwd, f.start)
+			f.register("@legacy", legacy)
+			f.register("@director", CodexJSONLMarkedSentinel("d-aaaa", tc.pendingCwd, f.start.Add(time.Duration(tc.pendingBaseline)*time.Second)))
+			path := f.rollout("one", 1, codexMessage("user", "go"), tc.line)
+			f.modified(path, 10)
+			if tc.resolves {
+				f.wantPath("@legacy", path)
+			} else {
+				f.wantUnresolved("@legacy", legacy)
+			}
+		})
+	}
+}
+
+// TestMarkedCodexCaptureResolvesAfterDowntime covers a first ingest days after
+// launch. Codex names day directories by local date, which can differ from the
+// UTC launch date by one day either way.
+func TestMarkedCodexCaptureResolvesAfterDowntime(t *testing.T) {
+	for _, dayOffset := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprintf("directory day %+d", dayOffset), func(t *testing.T) {
+			f := newCodexBindingFixture(t)
+			f.start = time.Now().AddDate(0, 0, -5)
+			f.day = filepath.Join(codexSessionsRootOverride, f.start.UTC().AddDate(0, 0, dayOffset).Format("2006/01/02"))
+			if err := os.MkdirAll(f.day, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			other := f.rollout("other", 1, markedPrompt("go", "d-bbbb"))
+			f.modified(other, 5)
+			f.register("@1", f.marked("d-aaaa"))
+			f.wantUnresolved("@1", f.marked("d-aaaa"))
+			own := f.rollout("own", 2, markedPrompt("go", "d-aaaa"), codexMessage("assistant", "ok"))
+			f.modified(own, 10)
+
+			// Restart: only the persisted sentinel survives.
+			root := filepath.Dir(codexSessionsRootOverride)
+			if err := f.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err := Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			f.store = store
+			f.wantPath("@1", own)
+		})
+	}
+}
+
 func TestClaimCodexRolloutConcurrent(t *testing.T) {
 	f := newCodexBindingFixture(t)
 	const n = 8
