@@ -11842,3 +11842,152 @@ func TestAnswerQuestionInWindow_NonDirectorWindow(t *testing.T) {
 		}
 	}
 }
+
+// --- role prompt per session kind ---
+
+// spawnCommand returns the shell command of the only new-window call.
+func spawnCommand(t *testing.T, fr *fakeRunner) string {
+	t.Helper()
+	calls := fr.calledWith("new-window")
+	if len(calls) != 1 {
+		t.Fatalf("new-window calls = %d, want 1", len(calls))
+	}
+	return calls[0][len(calls[0])-1]
+}
+
+// makeBugReportSession creates a bug_report session for the named agent.
+func makeBugReportSession(t *testing.T, store *Store, agent string, planMode bool) Session {
+	t.Helper()
+	sess, err := store.CreateKind(context.Background(), KindBugReport, agent, planMode, "test", "")
+	if err != nil {
+		t.Fatalf("CreateKind: %v", err)
+	}
+	return sess
+}
+
+// TestSpawn_EmptyKindGetsDirectorPrompt verifies a session without a kind is
+// treated as a director session on both runtimes.
+func TestSpawn_EmptyKindGetsDirectorPrompt(t *testing.T) {
+	for _, agent := range []string{"claude", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			store := openTestStoreRT(t)
+			fr := newFakeRunner(map[string]string{"new-window": "@61"})
+			rt := makeRuntimeWithFake(t, store, fr)
+			sess, err := store.Create(context.Background(), agent, false, "test", "")
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			sess.Kind = ""
+			if err := rt.Spawn(context.Background(), sess, "test prompt", false); err != nil {
+				t.Fatalf("Spawn: %v", err)
+			}
+			if command := spawnCommand(t, fr); !strings.Contains(command, "two confidence bars") {
+				t.Errorf("expected director prompt content in argv: %q", command)
+			}
+		})
+	}
+}
+
+// TestSpawnClaude_BugReportOmitsSystemPrompt verifies a bug_report session
+// launches without any appended system prompt when plan mode is off.
+func TestSpawnClaude_BugReportOmitsSystemPrompt(t *testing.T) {
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{"new-window": "@62"})
+	rt := makeRuntimeWithFake(t, store, fr)
+	sess := makeBugReportSession(t, store, "claude", false)
+
+	if err := rt.Spawn(context.Background(), sess, "investigate this", false); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	command := spawnCommand(t, fr)
+	if strings.Contains(command, "--append-system-prompt") {
+		t.Errorf("bug_report session must not pass --append-system-prompt: %q", command)
+	}
+	if strings.Contains(command, "two confidence bars") {
+		t.Errorf("bug_report session must not receive the director prompt: %q", command)
+	}
+}
+
+// TestSpawnClaude_BugReportPlanModeGetsAddendumOnly verifies a plan-mode
+// bug_report session gets the Plan Mode addendum without the director prompt.
+func TestSpawnClaude_BugReportPlanModeGetsAddendumOnly(t *testing.T) {
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{
+		"new-window":   "@63",
+		"capture-pane": "❯ shift+tab to cycle  plan mode on",
+	})
+	rt := makeRuntimeWithFake(t, store, fr)
+	sess := makeBugReportSession(t, store, "claude", true)
+
+	if err := rt.Spawn(context.Background(), sess, "investigate this", true); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	command := spawnCommand(t, fr)
+	if !strings.Contains(command, "'--append-system-prompt' '## Plan Mode") {
+		t.Errorf("system prompt must start with the Plan Mode addendum: %q", command)
+	}
+	if strings.Contains(command, "two confidence bars") {
+		t.Errorf("bug_report session must not receive the director prompt: %q", command)
+	}
+}
+
+// TestSpawnCodex_BugReportKickoffIsPromptOnly verifies the codex launch
+// argument of a bug_report session is exactly the initial prompt.
+func TestSpawnCodex_BugReportKickoffIsPromptOnly(t *testing.T) {
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{"new-window": "@cx64"})
+	rt := makeRuntimeWithFake(t, store, fr)
+	sess := makeBugReportSession(t, store, "codex", false)
+
+	if err := rt.Spawn(context.Background(), sess, "investigate this", false); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	command := spawnCommand(t, fr)
+	// The prompt is a quoted argument of its own: nothing precedes it.
+	if !strings.Contains(command, " 'investigate this'") {
+		t.Errorf("codex kickoff must be exactly the initial prompt: %q", command)
+	}
+	if strings.Contains(command, "two confidence bars") {
+		t.Errorf("bug_report session must not receive the director prompt: %q", command)
+	}
+}
+
+// TestSpawnCodex_BugReportPlanModePastesPromptOnly verifies the text pasted
+// into the codex composer for a plan-mode bug_report session is exactly the
+// initial prompt.
+func TestSpawnCodex_BugReportPlanModePastesPromptOnly(t *testing.T) {
+	// Over the inline-send limit, like a rendered bug report, so it is pasted.
+	prompt := strings.Repeat("investigate this problem\n", 100) + "end of report"
+
+	store := openTestStoreRT(t)
+	fr := newFakeRunner(map[string]string{"new-window": "@cx65"})
+	fr.seqResp = map[string][]string{"capture-pane": {
+		"Default mode", "Default mode", "Default mode",
+		"Plan mode (shift+tab to cycle)", "Plan mode (shift+tab to cycle)", "end of report", "", "",
+	}}
+	rt := makeRuntimeWithFake(t, store, fr)
+	rt.planModePollInterval, rt.planModeAckWindow = time.Millisecond, time.Millisecond
+	// The buffer file is removed after delivery, so read it when tmux would.
+	var pasted []string
+	rt.tmux = tmux.New(tmux.WithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "load-buffer" {
+			content, err := os.ReadFile(args[len(args)-1])
+			if err != nil {
+				return nil, err
+			}
+			pasted = append(pasted, string(content))
+		}
+		return fr.run(ctx, args...)
+	}))
+	sess := makeBugReportSession(t, store, "codex", true)
+
+	if err := rt.Spawn(context.Background(), sess, prompt, true); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	if command := spawnCommand(t, fr); strings.Contains(command, "investigate this") {
+		t.Errorf("plan kickoff must not be in launch argv: %q", command)
+	}
+	if len(pasted) != 1 || pasted[0] != prompt {
+		t.Errorf("pasted text = %q, want exactly the initial prompt", pasted)
+	}
+}

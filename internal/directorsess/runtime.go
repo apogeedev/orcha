@@ -1694,6 +1694,20 @@ func directorEnv(email, webAddr string) map[string]string {
 	return env
 }
 
+// rolePromptForKind returns the standing role prompt for a session kind, or ""
+// when the kind has none. A bug_report session is briefed entirely by its
+// kickoff message; the Director prompt (plan first, create cards, hand off)
+// would contradict it. Every other kind, including an empty one, is a director.
+//
+// Prompts are embedded at build time via go:embed (internal/prompts), so
+// editing prompts/director.md requires a rebuild to take effect.
+func rolePromptForKind(kind string) string {
+	if kind == KindBugReport {
+		return ""
+	}
+	return strings.TrimRight(prompts.Director, "\n")
+}
+
 // Spawn opens a fresh tmux window for session, starts vanilla claude TUI, wires
 // conversation capture via the shared conversation.Store, and delivers the
 // kickoff prompt via tmux send-keys after the window is up.
@@ -1706,7 +1720,12 @@ func directorEnv(email, webAddr string) map[string]string {
 //	claude [--model M] [--effort E] \
 //	       [--dangerously-skip-permissions | --permission-mode acceptEdits | --permission-mode plan] \
 //	       --session-id <uuid> \
-//	       --append-system-prompt <directorPrompt[+planModeAddendum]>
+//	       [--append-system-prompt <rolePrompt and/or planModeAddendum>]
+//
+// The role prompt depends on session.Kind (see rolePromptForKind): director
+// sessions get the Director prompt, bug_report sessions get none because their
+// whole brief is the kickoff message. With no role prompt and no plan mode the
+// --append-system-prompt flag is omitted entirely.
 //
 // When planMode is true, the permission flag is chosen by agent type:
 //   - ClaudePermissionAuto:          --permission-mode plan
@@ -1776,13 +1795,16 @@ func (r *Runtime) Spawn(ctx context.Context, session Session, initialPrompt stri
 	}
 	args = append(args, "--session-id", claudeSessionID)
 
-	// Director system prompt is embedded at build time via go:embed (internal/prompts).
-	// Editing prompts/director.md requires a rebuild to take effect.
-	sysPrompt := strings.TrimRight(prompts.Director, "\n")
-	if planMode {
-		sysPrompt += "\n\n## Plan Mode\n\nThis session is in Plan Mode. Do not modify the codebase, edit files, or run state-changing commands. Produce a plan only and wait for the user to approve it before taking any action."
+	var sysPromptParts []string
+	if rolePrompt := rolePromptForKind(session.Kind); rolePrompt != "" {
+		sysPromptParts = append(sysPromptParts, rolePrompt)
 	}
-	args = append(args, "--append-system-prompt", sysPrompt)
+	if planMode {
+		sysPromptParts = append(sysPromptParts, "## Plan Mode\n\nThis session is in Plan Mode. Do not modify the codebase, edit files, or run state-changing commands. Produce a plan only and wait for the user to approve it before taking any action.")
+	}
+	if len(sysPromptParts) > 0 {
+		args = append(args, "--append-system-prompt", strings.Join(sysPromptParts, "\n\n"))
+	}
 
 	// Sample captureBaseline BEFORE creating the window so claude's JSONL file
 	// discovery does not reject files written before RegisterWindowCapture returns.
@@ -2033,15 +2055,21 @@ func (r *Runtime) recoverCodexPlanMode(ctx context.Context, windowID, kickoff st
 // spawnCodex opens a fresh tmux window for a codex-family director session.
 //
 // Non-plan sessions retain KickoffAtLaunch. Plan sessions launch bare, enter
-// Codex's Plan collaboration mode via BTab, and only then receive the combined
-// Director preamble and kickoff through the composer.
+// Codex's Plan collaboration mode via BTab, and only then receive the kickoff
+// through the composer.
+//
+// The kickoff is the session kind's role prompt (see rolePromptForKind), a
+// "---" separator and initialPrompt. Kinds without a role prompt (bug_report)
+// receive initialPrompt alone.
 func (r *Runtime) spawnCodex(ctx context.Context, session Session, agent *agentcfg.Agent, initialPrompt string, planMode bool) error {
 	windowName := "director-" + session.ID
 
-	// Prepend the director system prompt as a preamble since codex has no
+	// Prepend the role prompt as a preamble since codex has no
 	// --append-system-prompt flag. The separator makes the boundary unambiguous.
-	sysPrompt := strings.TrimRight(prompts.Director, "\n")
-	codexKickoff := sysPrompt + "\n\n---\n\n" + initialPrompt
+	codexKickoff := initialPrompt
+	if rolePrompt := rolePromptForKind(session.Kind); rolePrompt != "" {
+		codexKickoff = rolePrompt + "\n\n---\n\n" + initialPrompt
+	}
 
 	opts := agentruntime.LaunchOptions{
 		CodexPermMode: agent.CodexPermMode,
