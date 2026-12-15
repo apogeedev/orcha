@@ -41,7 +41,7 @@ to your checkout.
 ## Step 1 — Clone the orcha repo
 
 ```bash
-git clone git@github.com:Viq111/orcha.git ~/code/orcha   # checkout location is up to you
+git clone git@github.com:apogeedev/orcha.git ~/code/orcha   # checkout location is up to you
 cd ~/code/orcha
 ```
 
