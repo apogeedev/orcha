@@ -49,6 +49,17 @@ func (f *fakeQuestionDriver) AnswerQuestionInWindow(_ context.Context, window st
 	return nil
 }
 
+// lowercaseAUQPane is a captured Claude Code 2.1.347 form (options A and B),
+// whose footer hints are lowercase.
+func lowercaseAUQPane(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../tuipending/testdata/askuserquestion_v2.1.347_one_question_pane.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestAgentAnswerQuestion(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -57,6 +68,7 @@ func TestAgentAnswerQuestion(t *testing.T) {
 		driverErr                     error
 	}{
 		{"happy path", "orcha:1", "toolu_new", agentAUQPane, http.StatusNoContent, nil},
+		{"lowercase form", "orcha:1", "toolu_new", lowercaseAUQPane(t), http.StatusNoContent, nil},
 		{"stale request id", "orcha:1", "toolu_old", agentAUQPane, http.StatusConflict, nil},
 		{"no form on screen", "orcha:1", "toolu_new", "idle", http.StatusConflict, nil},
 		{"unknown window", "orcha:9", "toolu_new", agentAUQPane, http.StatusNotFound, nil},
@@ -93,13 +105,13 @@ func TestAgentAnswerQuestion(t *testing.T) {
 				captured: map[string]string{"@7": tc.pane},
 			}
 			driver := &fakeQuestionDriver{err: tc.driverErr, onDrive: func() {
-				add("tool_result", pending, `{"message":{"content":[{"type":"tool_result","tool_use_id":"`+pending+`","content":"ok"}]},"toolUseResult":{"answers":{"":"A"}}}`)
+				add("tool_result", pending, `{"message":{"content":[{"type":"tool_result","tool_use_id":"`+pending+`","content":"ok"}]},"toolUseResult":{"answers":{"":"B"}}}`)
 			}}
 			mux := http.NewServeMux()
 			mux.Handle("POST /api/agents/{window}/answer-question",
 				AgentAnswerQuestionHandler(tm, driver, cs, "orcha", &AgentWindowLocks{}, nil))
 
-			body := `{"request_id":"` + tc.requestID + `","questions":[{"options":["A","B"]}],"answers":[{"selectedOptions":["A"]}]}`
+			body := `{"request_id":"` + tc.requestID + `","questions":[{"options":["A","B"]}],"answers":[{"selectedOptions":["B"]}]}`
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agents/"+tc.window+"/answer-question", strings.NewReader(body)))
 
@@ -119,22 +131,24 @@ func TestAgentAnswerQuestion(t *testing.T) {
 
 func TestAgentsAskUserQuestionHasNoPendingPrompt(t *testing.T) {
 	t.Parallel()
-	tm := &fakeTmuxClient{
-		windows:  []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-c1 task"}},
-		captured: map[string]string{"@1": agentAUQPane},
-	}
-	lister := &fakeLister{inFlight: []Record{{ID: "orcha-c1", Status: "in_progress", Assignee: "claude-1", Worktree: "/tmp/wt", Labels: []string{"role:programmer", "runtime:claude"}}}}
-	rr := httptest.NewRecorder()
-	AgentsHandler(tm, "orcha", lister, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
-	var agents []Agent
-	if err := json.Unmarshal(rr.Body.Bytes(), &agents); err != nil || len(agents) != 1 {
-		t.Fatalf("agents = %v, err = %v", agents, err)
-	}
-	if agents[0].PendingPrompt != nil {
-		t.Errorf("PendingPrompt = %+v, want nil", agents[0].PendingPrompt)
-	}
-	if agents[0].Status != "input" {
-		t.Errorf("Status = %q, want input", agents[0].Status)
+	for name, pane := range map[string]string{"separator layout": agentAUQPane, "lowercase footer": lowercaseAUQPane(t)} {
+		tm := &fakeTmuxClient{
+			windows:  []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-c1 task"}},
+			captured: map[string]string{"@1": pane},
+		}
+		lister := &fakeLister{inFlight: []Record{{ID: "orcha-c1", Status: "in_progress", Assignee: "claude-1", Worktree: "/tmp/wt", Labels: []string{"role:programmer", "runtime:claude"}}}}
+		rr := httptest.NewRecorder()
+		AgentsHandler(tm, "orcha", lister, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+		var agents []Agent
+		if err := json.Unmarshal(rr.Body.Bytes(), &agents); err != nil || len(agents) != 1 {
+			t.Fatalf("%s: agents = %v, err = %v", name, agents, err)
+		}
+		if agents[0].PendingPrompt != nil {
+			t.Errorf("%s: PendingPrompt = %+v, want nil", name, agents[0].PendingPrompt)
+		}
+		if agents[0].Status != "input" {
+			t.Errorf("%s: Status = %q, want input", name, agents[0].Status)
+		}
 	}
 }
 

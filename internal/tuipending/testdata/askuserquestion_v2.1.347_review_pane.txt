@@ -1,0 +1,47 @@
+
+
+❯ /clear
+
+❯ Immediately call the AskUserQuestion tool once with two questions. First: multiSelect true, question "Which colors do
+  you like?", header "Colors", options Red (description "A warm color"), Green (description "A natural color"), Blue
+  (description "A cool color"). Second: single-select, question "Which fruit do you like?", header "Fruits", options
+  Apple (description "A crisp fruit"), Banana (description "A soft fruit"). Say nothing else.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Colors ✔   Fruits ✔   Submit
+
+  Colors:  Red
+  Fruits:  Apple
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

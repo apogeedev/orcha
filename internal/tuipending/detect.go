@@ -377,8 +377,9 @@ const selectDialogRawScanLines = 40
 // unnumbered arrow-select startup chooser family (e.g. the "Fable 5 now uses
 // usage credits" model-switch dialog). The heading and option text vary
 // dialog to dialog, so detection gates on this footer plus option-block
-// structure rather than any dialog-specific copy.
-const selectDialogFooterMarker = "Enter to confirm"
+// structure rather than any dialog-specific copy. It is lowercase and matched
+// without regard to case: the capitals of footer hints vary between releases.
+const selectDialogFooterMarker = "enter to confirm"
 
 // selectOptionRowRe matches one row of Claude's unnumbered arrow-select
 // dialog, on a raw (untrimmed) pane line. The cursor row is exactly two
@@ -435,7 +436,7 @@ func rawTailLines(pane string, n int) []string {
 // such dialog is present.
 //
 // Detection requires, all conditions:
-//   - A footer line containing "Enter to confirm".
+//   - A footer line containing "Enter to confirm", in any case.
 //   - Above that footer (skipping any blank lines directly above it), a
 //     contiguous run of at least 2 option rows matching selectOptionRowRe.
 //   - Exactly one of those rows carries the ❯ cursor; zero or more than one
@@ -461,7 +462,7 @@ func DetectClaudeSelectDialog(pane string) *PendingPrompt {
 	// pane's current state.
 	footerIdx := -1
 	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], selectDialogFooterMarker) {
+		if strings.Contains(strings.ToLower(lines[i]), selectDialogFooterMarker) {
 			footerIdx = i
 			break
 		}
@@ -748,7 +749,9 @@ var moreLinesRe = regexp.MustCompile(`^[↑↓] \d+ more lines?$`)
 
 // askFooterActions are the footer hints a 2.1.339 question form can show,
 // depending on which row has focus. Permission dialogs show none of them.
-var askFooterActions = []string{"Enter to select", "Enter to submit", "Enter to confirm", "Space to toggle"}
+// 2.1.347 shows them in lowercase, so they are matched against a lowercased
+// footer.
+var askFooterActions = []string{"enter to select", "enter to submit", "enter to confirm", "space to toggle"}
 
 // AskCustomRowLabel is the placeholder of the free-text row.
 const AskCustomRowLabel = "Type something else"
@@ -861,13 +864,14 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 		footer = strings.TrimSpace(lines[n-1]) + " " + footer
 		lines = lines[:n-1]
 	}
-	if !strings.HasSuffix(footer, "Esc to cancel") || !containsAny(footer, askFooterActions) {
+	footer = strings.ToLower(footer)
+	if !strings.HasSuffix(footer, "esc to cancel") || !containsAny(footer, askFooterActions) {
 		return AskForm{}, false
 	}
 	lines, clipped := trimMoreLinesRows(lines)
 
 	// Only multi-select questions have an action row.
-	multi := strings.Contains(footer, "Enter to confirm") || strings.Contains(footer, "Space to toggle")
+	multi := strings.Contains(footer, "enter to confirm") || strings.Contains(footer, "space to toggle")
 	typing := strings.Contains(footer, "ctrl+g to edit")
 	header := false
 	var below []string // lines between the current one and the row below it

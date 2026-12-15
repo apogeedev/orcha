@@ -2,6 +2,7 @@ package tuipending
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,11 @@ func TestAskUserQuestionFormFixtures(t *testing.T) {
 		"askuserquestion_v2.1.340_gutter_two_questions": true,
 		"askuserquestion_v2.1.340_gutter_clipped_rows":  true,
 		"askuserquestion_v2.1.340_review":               true,
+		"askuserquestion_v2.1.347_one_question":         true, // lowercase footer hints
+		"askuserquestion_v2.1.347_custom_focus":         true,
+		"askuserquestion_v2.1.347_multiselect":          true,
+		"askuserquestion_v2.1.347_multiselect_next":     true,
+		"askuserquestion_v2.1.347_review":               true,
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := readPane(t, name)
@@ -143,6 +149,52 @@ func TestAskHeaderFormRequiresLiveForm(t *testing.T) {
 	for _, body := range []string{"", "Pick a theme\n❯ 1. Dark\n  2. Light", "Ask · Choice\n\nNo options here"} {
 		if DetectAskHeaderForm(body + footer) {
 			t.Errorf("matched %q", body)
+		}
+	}
+}
+
+// Claude Code 2.1.347 writes the footer hints in lowercase.
+func TestParseAskFormLowercaseFooter(t *testing.T) {
+	for name, want := range map[string]struct {
+		labels         []string
+		cursor         int
+		review, action bool
+	}{
+		"one_question":     {[]string{"A", "B", AskCustomRowLabel}, 1, false, false},
+		"custom_focus":     {[]string{"A", "B", AskCustomRowLabel}, 3, false, false},
+		"multiselect":      {[]string{"Red", "Green", "Blue", AskCustomRowLabel}, 1, false, false},
+		"multiselect_next": {[]string{"Red", "Green", "Blue", AskCustomRowLabel}, 5, false, true},
+		"review":           {[]string{"Submit answers", "Cancel"}, 1, true, false},
+	} {
+		form, ok := ParseAskForm(readPane(t, "askuserquestion_v2.1.347_"+name))
+		var labels []string
+		for _, row := range form.Rows {
+			labels = append(labels, row.Label)
+		}
+		if !ok || !slices.Equal(labels, want.labels) || form.Cursor != want.cursor || form.Review() != want.review || form.OnAction != want.action {
+			t.Errorf("%s: parsed as %+v, %v, want %+v", name, form, ok, want)
+		}
+	}
+}
+
+func TestAskLowercaseFormRequiresLiveForm(t *testing.T) {
+	permission := readPane(t, "claude_v2.1.339_permission")
+	lowerPermission := strings.ReplaceAll(strings.ReplaceAll(permission, "Esc to", "esc to"), "Enter to", "enter to")
+	lowerPermission = strings.ReplaceAll(lowerPermission, "Tab to", "tab to")
+	if lowerPermission == permission {
+		t.Fatal("permission fixture has no hints to lowercase")
+	}
+	if got := Classify(lowerPermission); got != PaneClassPermission {
+		t.Errorf("Classify(lowercase permission dialog) = %q, want %q", got, PaneClassPermission)
+	}
+	for _, name := range []string{"one_question", "custom_focus", "multiselect", "multiselect_next", "review"} {
+		quoted := readPane(t, "askuserquestion_v2.1.347_"+name)
+		for below, pane := range map[string]string{
+			"permission dialog": permission, "lowercase permission dialog": lowerPermission, "composer": claudeIdleComposer,
+		} {
+			if DetectAskHeaderForm(quoted + pane) {
+				t.Errorf("%s quoted above the %s matched", name, below)
+			}
 		}
 	}
 }

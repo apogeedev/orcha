@@ -918,6 +918,12 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
   `AskForm.Question` is plain text, also when the header is clipped. It only
   strips when every non-blank question line carries it, so a question that
   contains `│` itself is left alone. Captures: `*_v2.1.340_*`.
+- Claude Code 2.1.347 writes the footer hints in lowercase
+  (`↑/↓ to navigate · enter to select · esc to cancel`; `space to toggle`,
+  `enter to confirm` and `enter to submit` likewise). `tuipending.ParseAskForm`
+  and `DetectClaudeSelectDialog` ignore the case of footer hints. Option and row
+  labels keep their capitals and are still matched exactly. Captures:
+  `*_v2.1.347_*`.
 - A one-question form has the header `Ask · <header>` and no tab row. In the tab
   row, `✔` after a name means answered. An answered single-select row also ends in `✔`. There is no `✔ Submit` and no arrows.
 - There is a rule above the form and none after the options, so the older

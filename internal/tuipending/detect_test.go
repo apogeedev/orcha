@@ -1215,6 +1215,18 @@ func TestClassify_UsageCreditsFixtureIsSelect(t *testing.T) {
 	}
 }
 
+// TestDetectClaudeSelectDialog_FooterCase verifies the footer marker is matched
+// without regard to case.
+func TestDetectClaudeSelectDialog_FooterCase(t *testing.T) {
+	t.Parallel()
+	for _, footer := range []string{"Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"} {
+		pane := "      Pick one\n\n  ❯ Option A\n    Option B\n\n      " + footer
+		if got := DetectClaudeSelectDialog(pane); got == nil || len(got.Options) != 2 {
+			t.Errorf("%q: DetectClaudeSelectDialog() = %+v, want two options", footer, got)
+		}
+	}
+}
+
 // TestDetectClaudeSelectDialog_NoFooterReturnsNil verifies nil when the
 // "Enter to confirm" footer marker is absent, even though the rest of the
 // dialog shape (two option rows, one cursor) is present.

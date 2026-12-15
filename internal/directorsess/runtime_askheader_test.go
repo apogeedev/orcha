@@ -33,6 +33,7 @@ type fakeAskTUI struct {
 	resizes []int               // heights from resize-window, in order
 	descs   map[string][]string // description lines drawn under an option
 	gutter  bool                // Claude Code 2.1.340: every question line starts with "│ "
+	lower   bool                // Claude Code 2.1.347: lowercase footer hints
 
 	// transcript is shown above the form, and above the composer once it closed.
 	transcript              string
@@ -214,7 +215,7 @@ func (f *fakeAskTUI) renderAll() string {
 		for i, answer := range f.answers() {
 			fmt.Fprintf(&b, "  Q%d:  %s\n", i+1, wrapTyped(strings.Join(answer, ", "), "       "))
 		}
-		return b.String() + "\n  ❯ 1. Submit answers\n    2. Cancel\n\n  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel\n"
+		return b.String() + "\n  ❯ 1. Submit answers\n    2. Cancel\n" + f.footer("↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel")
 	}
 	spec := f.specs[f.tab]
 	b.WriteString(f.questionLines(spec.Question))
@@ -267,7 +268,15 @@ func (f *fakeAskTUI) renderAll() string {
 		}
 		footer += " · ctrl+g to edit in VS Code"
 	}
-	return b.String() + "\n  ↑/↓ to navigate · " + footer + " · Esc to cancel\n"
+	return b.String() + f.footer("↑/↓ to navigate · "+footer+" · Esc to cancel")
+}
+
+// footer ends the pane with the footer line hints.
+func (f *fakeAskTUI) footer(hints string) string {
+	if f.lower {
+		hints = strings.NewReplacer("Enter to", "enter to", "Space to", "space to", "Esc to", "esc to").Replace(hints)
+	}
+	return "\n  " + hints + "\n"
 }
 
 // answers returns what the form recorded, per question.
@@ -468,36 +477,42 @@ func TestAnswerQuestion_AskHeaderForm(t *testing.T) {
 			reviewEnters: 1,
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			tui := newFakeAskTUI(tc.specs)
-			if tc.setup != nil {
-				tc.setup(tui)
-			}
-			rt := newAskRuntime(t, tui)
-			if err := rt.AnswerQuestionInWindow(context.Background(), "win1", tc.specs, tc.answers); err != nil {
-				t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v\n%s", err, tui.keys, tui.render())
-			}
-			if got := tui.answers(); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("recorded %v, want %v (keys %v)", got, tc.want, tui.keys)
-			}
-			if !tui.closed || tui.reviewEnters != tc.reviewEnters {
-				t.Errorf("closed=%v reviewEnters=%d, want true and %d", tui.closed, tui.reviewEnters, tc.reviewEnters)
-			}
-			if tc.keys != nil && !slices.Equal(tui.keys, tc.keys) {
-				t.Errorf("keys = %v, want %v", tui.keys, tc.keys)
-			}
-			if tui.strayKeys != 0 {
-				t.Errorf("%d keys sent after the form closed; keys %v", tui.strayKeys, tui.keys)
-			}
-		})
+		for _, lower := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, lowercase=%v", name, lower), func(t *testing.T) {
+				tui := newFakeAskTUI(tc.specs)
+				tui.lower = lower
+				if tc.setup != nil {
+					tc.setup(tui)
+				}
+				rt := newAskRuntime(t, tui)
+				if err := rt.AnswerQuestionInWindow(context.Background(), "win1", tc.specs, tc.answers); err != nil {
+					t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v\n%s", err, tui.keys, tui.render())
+				}
+				if got := tui.answers(); !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("recorded %v, want %v (keys %v)", got, tc.want, tui.keys)
+				}
+				if !tui.closed || tui.reviewEnters != tc.reviewEnters {
+					t.Errorf("closed=%v reviewEnters=%d, want true and %d", tui.closed, tui.reviewEnters, tc.reviewEnters)
+				}
+				if tc.keys != nil && !slices.Equal(tui.keys, tc.keys) {
+					t.Errorf("keys = %v, want %v", tui.keys, tc.keys)
+				}
+				if tui.strayKeys != 0 {
+					t.Errorf("%d keys sent after the form closed; keys %v", tui.strayKeys, tui.keys)
+				}
+			})
+		}
 	}
 }
 
 // TestDetectPendingPrompt_AskHeaderForm checks that the new layout is never
 // reported as a generic permission prompt.
 func TestDetectPendingPrompt_AskHeaderForm(t *testing.T) {
-	for _, form := range []string{"four_questions", "one_question", "tall", "clipped", "multiselect"} {
-		pane, err := os.ReadFile("../tuipending/testdata/askuserquestion_v2.1.339_" + form + "_pane.txt")
+	for _, form := range []string{
+		"2.1.339_four_questions", "2.1.339_one_question", "2.1.339_tall", "2.1.339_clipped", "2.1.339_multiselect",
+		"2.1.347_one_question", "2.1.347_custom_focus", "2.1.347_multiselect", "2.1.347_multiselect_next", "2.1.347_review",
+	} {
+		pane, err := os.ReadFile("../tuipending/testdata/askuserquestion_v" + form + "_pane.txt")
 		if err != nil {
 			t.Fatal(err)
 		}

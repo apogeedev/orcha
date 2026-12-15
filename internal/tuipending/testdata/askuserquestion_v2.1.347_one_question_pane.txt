@@ -1,0 +1,47 @@
+
+
+❯ Immediately call the AskUserQuestion tool with exactly one single-select question: question "Which option should be
+  used?", header "Choice", options labelled A (description "The first option") and B (description "The second option").
+  Say nothing else.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Choice
+
+  Which option should be used?
+  ❯ 1. A
+       The first option
+    2. B
+       The second option
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
