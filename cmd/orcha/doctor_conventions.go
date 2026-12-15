@@ -8,7 +8,7 @@ import (
 
 	"orcha/internal/config"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 func checkConventionsRune(projectDir string) Result {

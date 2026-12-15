@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // checkBDDSchema opens the project's bdd workspace and reports schema drift.

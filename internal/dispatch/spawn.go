@@ -18,7 +18,7 @@ import (
 	"orcha/internal/tmux"
 	"orcha/internal/tuipending"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // sendPromptVerifyDeadline is the per-attempt JSONL wait budget passed to the

@@ -13,7 +13,7 @@ import (
 	"orcha/internal/conversation"
 	"orcha/internal/gitworktree"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // fakeTurnFinishEvents is an in-memory TurnFinishStore with the same

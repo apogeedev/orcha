@@ -21,11 +21,11 @@ to your checkout.
   alternative runtimes.
 - **`bdd`**, the card-tracker CLI agents shell out to. Install it:
   ```bash
-  go install github.com/viq111/bdd/cmd/bdd@latest
+  go install github.com/apogeedev/bdd/cmd/bdd@latest
   ```
   or build from a clone:
   ```bash
-  git clone https://github.com/viq111/bdd
+  git clone https://github.com/apogeedev/bdd
   cd bdd
   ./tools/build.sh   # writes bin/bdd
   ```

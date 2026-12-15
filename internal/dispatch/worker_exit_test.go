@@ -6,7 +6,7 @@ import (
 
 	"orcha/internal/gitworktree"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // exitWorkerAtStartup makes every spawned window vanish before bootstrap can

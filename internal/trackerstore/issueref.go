@@ -3,7 +3,7 @@ package trackerstore
 import (
 	"time"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // IssueRef is the minimal issue payload consumed by the dispatch loop, the

@@ -13,7 +13,7 @@ import (
 	"orcha/internal/agentruntime"
 	"orcha/internal/gitworktree"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 type fakeUsage struct {

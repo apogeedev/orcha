@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // IssueDep is one direct dependency entry returned alongside an issue detail.

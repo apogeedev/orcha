@@ -1,7 +1,7 @@
 # Orcha 2.0 Task Workflow
 
 > Implementation contract for the Orcha 2.0 lifecycle on top of **bdd**
-> (`github.com/viq111/bdd`). bdd is the durable source of truth; Orcha derives
+> (`github.com/apogeedev/bdd`). bdd is the durable source of truth; Orcha derives
 > all transient runtime state from it. This document intentionally describes
 > only the 2.0 design — the 1.x tracker and its mechanisms are listed once, in
 > Section 12, as things to delete.

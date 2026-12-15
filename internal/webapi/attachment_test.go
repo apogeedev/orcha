@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 func TestAttachmentHandler(t *testing.T) {

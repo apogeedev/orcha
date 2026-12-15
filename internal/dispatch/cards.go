@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // FallbackAgentLabelPrefix marks a card whose latest fresh launch used a

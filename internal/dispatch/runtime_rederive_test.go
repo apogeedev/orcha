@@ -16,7 +16,7 @@ import (
 	"orcha/internal/agentcfg"
 	"orcha/internal/gitworktree"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // mustRegistryWithAgent builds a registry of the built-in agents plus extra.

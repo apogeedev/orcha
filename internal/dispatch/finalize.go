@@ -7,7 +7,7 @@ import (
 
 	"orcha/internal/gitworktree"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // finalize merges an approved (or self-test) implementation branch into the

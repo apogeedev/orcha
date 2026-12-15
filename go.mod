@@ -3,8 +3,8 @@ module orcha
 go 1.26.5
 
 require (
+	github.com/apogeedev/bdd v1.3.0
 	github.com/google/uuid v1.6.0
-	github.com/viq111/bdd v1.1.1
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.53.0
 )

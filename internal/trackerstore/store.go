@@ -1,4 +1,4 @@
-// Package trackerstore wraps the bdd Go library (github.com/viq111/bdd) with
+// Package trackerstore wraps the bdd Go library (github.com/apogeedev/bdd) with
 // the tracker operations the orcha daemon and web API need. It replaces the
 // former bd-subprocess clients (internal/bdclient, internal/bdenv,
 // internal/bdwatch): the daemon owns a single *bdd.DB handle opened once at
@@ -19,7 +19,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // DefaultActor is recorded on daemon-initiated mutations when the caller does

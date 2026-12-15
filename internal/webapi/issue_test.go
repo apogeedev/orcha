@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 func TestIssueDetailHandler(t *testing.T) {

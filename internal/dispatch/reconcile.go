@@ -14,7 +14,7 @@ import (
 	"orcha/internal/gitworktree"
 	"orcha/internal/tmux"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // reconcileInProgressImpl drives one in_progress implementation card toward

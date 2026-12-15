@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 	_ "modernc.org/sqlite"
 
 	"orcha/internal/agentcfg"

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 
 	"orcha/internal/agentcfg"
 	"orcha/internal/dispatch"

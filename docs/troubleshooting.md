@@ -6,7 +6,7 @@
 |---|---|
 | `bdd status` → "no such file or directory" for `.bdd/bdd.sqlite` | The workspace hasn't been created yet. Run `orcha init` from the project root, or check `workspace.path` in `.orcha/config.yaml` if the workspace lives somewhere else (see `docs/config.md`). |
 | `orcha daemon` fails to load config with a `dolt.connection` or `bd.path` error | Those keys are 1.x leftovers and are rejected at load time. Remove them and set `workspace.path` instead if your `.bdd` workspace isn't at the project root — most projects need no `workspace` block at all. |
-| `which bdd` prints nothing | `bdd` isn't installed or isn't on `PATH`. `go install github.com/viq111/bdd/cmd/bdd@latest`, or build from a clone with `tools/build.sh`, and make sure the install directory is on `PATH`. |
+| `which bdd` prints nothing | `bdd` isn't installed or isn't on `PATH`. `go install github.com/apogeedev/bdd/cmd/bdd@latest`, or build from a clone with `tools/build.sh`, and make sure the install directory is on `PATH`. |
 | `which orcha` prints nothing, or a stale path outside `~/.local/bin` | `~/.local/bin` isn't on `PATH` (`tools/build.sh --install` refuses to copy until it is), or an old `orcha` binary earlier on `PATH` is shadowing the new install — check with `which -a orcha` and remove the stale copy. |
 | Intel Mac | Replace every `/opt/homebrew` with `/usr/local`. Everything else is identical. |
 

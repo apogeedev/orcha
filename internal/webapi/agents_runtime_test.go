@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 
 	"orcha/internal/agentcfg"
 	"orcha/internal/tmux"

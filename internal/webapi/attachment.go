@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apogeedev/bdd"
 	"github.com/google/uuid"
-	"github.com/viq111/bdd"
 )
 
 // inlineAttachmentMimeTypes is the safelist of MIME types served inline with

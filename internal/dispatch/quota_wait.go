@@ -13,7 +13,7 @@ import (
 	"orcha/internal/tmux"
 	"orcha/internal/tuipending"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // quotaContinuePrompt is the continuation sent once Claude quota frees up.

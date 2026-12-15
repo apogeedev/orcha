@@ -12,7 +12,7 @@ import (
 	"orcha/internal/llmserver"
 	"orcha/internal/trackerstore"
 
-	"github.com/viq111/bdd"
+	"github.com/apogeedev/bdd"
 )
 
 // makeSetupProject writes a minimal .orcha/config.yaml to dir and returns the
