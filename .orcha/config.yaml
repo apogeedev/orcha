@@ -36,8 +36,8 @@ agents:
     model: openrouter/~deepseek/deepseek-flash-latest
     effort: high
     permission_mode: yolo
-    reviewer: opencode-kimi
-  - name: opencode-kimi
-    model: openrouter/~moonshotai/kimi-pro-latest
+    reviewer: opencode-muse
+  - name: opencode-muse
+    model: openrouter/meta/muse-ember-1.1
     permission_mode: yolo
     reviewer: opencode-deepseek
