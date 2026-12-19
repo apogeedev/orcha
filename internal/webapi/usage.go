@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,19 +43,23 @@ const (
 // is nil when the provider has no ~5h-duration rate-limit window (currently
 // possible for codex; Claude always reports both windows).
 type UsageResponse struct {
-	FiveHour  *int      `json:"fiveHour"`
-	SevenDay  int       `json:"sevenDay"`
-	FetchedAt time.Time `json:"fetchedAt"`
+	FiveHour         *int      `json:"fiveHour"`
+	SevenDay         int       `json:"sevenDay"`
+	FiveHourResetsAt string    `json:"fiveHourResetsAt,omitempty"`
+	SevenDayResetsAt string    `json:"sevenDayResetsAt,omitempty"`
+	FetchedAt        time.Time `json:"fetchedAt"`
 }
 
 // upstreamUsage matches the relevant subset of the Anthropic OAuth usage API
 // response.
 type upstreamUsage struct {
 	FiveHour struct {
-		Utilization float64 `json:"utilization"`
+		Utilization float64         `json:"utilization"`
+		ResetsAt    json.RawMessage `json:"resets_at"`
 	} `json:"five_hour"`
 	SevenDay struct {
-		Utilization float64 `json:"utilization"`
+		Utilization float64         `json:"utilization"`
+		ResetsAt    json.RawMessage `json:"resets_at"`
 	} `json:"seven_day"`
 }
 
@@ -140,9 +145,11 @@ func (u *UsageFetcher) Get(ctx context.Context) (UsageResponse, error) {
 
 	fiveHour := roundPercent(upstream.FiveHour.Utilization)
 	resp := UsageResponse{
-		FiveHour:  &fiveHour,
-		SevenDay:  roundPercent(upstream.SevenDay.Utilization),
-		FetchedAt: time.Now().UTC(),
+		FiveHour:         &fiveHour,
+		SevenDay:         roundPercent(upstream.SevenDay.Utilization),
+		FiveHourResetsAt: parseClaudeReset(upstream.FiveHour.ResetsAt),
+		SevenDayResetsAt: parseClaudeReset(upstream.SevenDay.ResetsAt),
+		FetchedAt:        time.Now().UTC(),
 	}
 	u.cached = resp
 	u.cachedAt = time.Now()
@@ -204,6 +211,46 @@ func readMacKeychainCredentials() ([]byte, error) {
 	return out, nil
 }
 
+// parseClaudeReset decodes an upstream resets_at value that is expected to be
+// an RFC 3339 timestamp string. Missing, null, or malformed values yield the
+// empty string (unavailable) without failing the usage response.
+func parseClaudeReset(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil || strings.TrimSpace(s) == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return ""
+	}
+	return formatResetTime(t)
+}
+
+func formatResetTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+// parseCodexReset decodes an upstream reset_at value that is expected to be
+// Unix seconds. Missing, null, or malformed values yield the empty string
+// (unavailable) without failing the usage response.
+func parseCodexReset(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var secs int64
+	if err := json.Unmarshal(raw, &secs); err != nil {
+		return ""
+	}
+	return formatResetTime(time.Unix(secs, 0))
+}
+
 func roundPercent(v float64) int {
 	if math.IsNaN(v) || v < 0 {
 		return 0
@@ -218,8 +265,10 @@ func roundPercent(v float64) int {
 // /api/usage handler. FiveHour serializes as null when the provider has no
 // ~5h-duration rate-limit window.
 type providerUsage struct {
-	FiveHour *int `json:"fiveHour"`
-	SevenDay int  `json:"sevenDay"`
+	FiveHour         *int   `json:"fiveHour"`
+	SevenDay         int    `json:"sevenDay"`
+	FiveHourResetsAt string `json:"fiveHourResetsAt,omitempty"`
+	SevenDayResetsAt string `json:"sevenDayResetsAt,omitempty"`
 }
 
 // CombinedUsageResponse is the body returned by GET /api/usage. Either
@@ -279,7 +328,12 @@ func UsageHandler(claude *UsageFetcher, codex *CodexUsageFetcher, logger *slog.L
 		if claudeErr != nil {
 			out.ClaudeError = claudeErr.Error()
 		} else {
-			out.Claude = &providerUsage{FiveHour: claudeResp.FiveHour, SevenDay: claudeResp.SevenDay}
+			out.Claude = &providerUsage{
+				FiveHour:         claudeResp.FiveHour,
+				SevenDay:         claudeResp.SevenDay,
+				FiveHourResetsAt: claudeResp.FiveHourResetsAt,
+				SevenDayResetsAt: claudeResp.SevenDayResetsAt,
+			}
 			if !claudeResp.FetchedAt.IsZero() {
 				out.FetchedAt = claudeResp.FetchedAt
 			}
@@ -287,7 +341,12 @@ func UsageHandler(claude *UsageFetcher, codex *CodexUsageFetcher, logger *slog.L
 		if codexErr != nil {
 			out.CodexError = codexErr.Error()
 		} else {
-			out.Codex = &providerUsage{FiveHour: codexResp.FiveHour, SevenDay: codexResp.SevenDay}
+			out.Codex = &providerUsage{
+				FiveHour:         codexResp.FiveHour,
+				SevenDay:         codexResp.SevenDay,
+				FiveHourResetsAt: codexResp.FiveHourResetsAt,
+				SevenDayResetsAt: codexResp.SevenDayResetsAt,
+			}
 		}
 
 		_ = json.NewEncoder(w).Encode(out)

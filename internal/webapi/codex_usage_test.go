@@ -273,3 +273,107 @@ func TestCodexUsageFetcher_AuthHeaderSent(t *testing.T) {
 		t.Errorf("Authorization = %q", gotAuth)
 	}
 }
+
+func TestCodexUsageFetcher_WeeklyOnly_OnlySevenDayReset(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rate_limit":{"primary_window":{"used_percent":11.3,"limit_window_seconds":604800,"reset_at":1798296300},"secondary_window":null}}`))
+	}))
+	defer srv.Close()
+
+	f := newCodexFetcher(srv.URL, writeCodexCreds(t, t.TempDir(), "tok"), time.Minute)
+	got, err := f.Get(context.Background())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.FiveHour != nil {
+		t.Errorf("FiveHour = %v, want nil", derefInt(got.FiveHour))
+	}
+	if got.FiveHourResetsAt != "" {
+		t.Errorf("FiveHourResetsAt = %q, want empty", got.FiveHourResetsAt)
+	}
+	if got.SevenDay != 11 {
+		t.Errorf("SevenDay = %d, want 11", got.SevenDay)
+	}
+	if got.SevenDayResetsAt != "2026-12-26T14:45:00Z" {
+		t.Errorf("SevenDayResetsAt = %q, want 2026-12-26T14:45:00Z", got.SevenDayResetsAt)
+	}
+}
+
+func TestCodexUsageFetcher_ReversedOrderPairsResets(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rate_limit":{"primary_window":{"used_percent":60,"limit_window_seconds":604800,"reset_at":1798296300},"secondary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":1797709500}}}`))
+	}))
+	defer srv.Close()
+
+	f := newCodexFetcher(srv.URL, writeCodexCreds(t, t.TempDir(), "tok"), time.Minute)
+	got, err := f.Get(context.Background())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.FiveHour == nil || *got.FiveHour != 20 {
+		t.Errorf("FiveHour = %v, want 20", derefInt(got.FiveHour))
+	}
+	if got.FiveHourResetsAt != "2026-12-19T19:45:00Z" {
+		t.Errorf("FiveHourResetsAt = %q, want 2026-12-19T19:45:00Z", got.FiveHourResetsAt)
+	}
+	if got.SevenDay != 60 {
+		t.Errorf("SevenDay = %d, want 60", got.SevenDay)
+	}
+	if got.SevenDayResetsAt != "2026-12-26T14:45:00Z" {
+		t.Errorf("SevenDayResetsAt = %q, want 2026-12-26T14:45:00Z", got.SevenDayResetsAt)
+	}
+}
+
+func TestCodexUsageFetcher_MalformedResetMetadataUnavailable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "missing", body: `{"rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000},"secondary_window":{"used_percent":60,"limit_window_seconds":604800}}}`},
+		{name: "null", body: `{"rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":null},"secondary_window":{"used_percent":60,"limit_window_seconds":604800,"reset_at":null}}}`},
+		{name: "malformed string", body: `{"rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":"nope"},"secondary_window":{"used_percent":60,"limit_window_seconds":604800,"reset_at":"nope"}}}`},
+		{name: "fraction", body: `{"rate_limit":{"primary_window":{"used_percent":20,"limit_window_seconds":18000,"reset_at":1.5},"secondary_window":{"used_percent":60,"limit_window_seconds":604800,"reset_at":{}}}}`},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			f := newCodexFetcher(srv.URL, writeCodexCreds(t, t.TempDir(), "tok"), time.Minute)
+			got, err := f.Get(context.Background())
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.FiveHour == nil || *got.FiveHour != 20 || got.SevenDay != 60 {
+				t.Errorf("percentages = (%v,%d), want (20,60)", derefInt(got.FiveHour), got.SevenDay)
+			}
+			if got.FiveHourResetsAt != "" || got.SevenDayResetsAt != "" {
+				t.Errorf("resets = (%q,%q), want empty", got.FiveHourResetsAt, got.SevenDayResetsAt)
+			}
+		})
+	}
+}
+
+func TestCodexUsageFetcher_PositionalFallbackPairsResets(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rate_limit":{"primary_window":{"used_percent":12,"reset_at":1797709500},"secondary_window":{"used_percent":47,"reset_at":1798296300}}}`))
+	}))
+	defer srv.Close()
+
+	f := newCodexFetcher(srv.URL, writeCodexCreds(t, t.TempDir(), "tok"), time.Minute)
+	got, err := f.Get(context.Background())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.FiveHourResetsAt != "2026-12-19T19:45:00Z" || got.SevenDayResetsAt != "2026-12-26T14:45:00Z" {
+		t.Errorf("resets = (%q,%q)", got.FiveHourResetsAt, got.SevenDayResetsAt)
+	}
+}

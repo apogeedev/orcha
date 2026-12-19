@@ -389,3 +389,97 @@ func assertPercentRange(t *testing.T, r CombinedUsageResponse) {
 		}
 	}
 }
+
+func TestUsageFetcher_ParseResetTimestamps(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":12.7,"resets_at":"2026-12-19T21:45:00+02:00"},"seven_day":{"utilization":47.2,"resets_at":"2026-12-26T14:30:00.123456Z"}}`))
+	}))
+	defer srv.Close()
+
+	credPath := writeCreds(t, t.TempDir(), "tok")
+	f := newFetcher(srv.URL, credPath, time.Minute)
+
+	got, err := f.Get(context.Background())
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.FiveHourResetsAt != "2026-12-19T19:45:00Z" {
+		t.Errorf("FiveHourResetsAt = %q, want 2026-12-19T19:45:00Z", got.FiveHourResetsAt)
+	}
+	if got.SevenDayResetsAt != "2026-12-26T14:30:00Z" {
+		t.Errorf("SevenDayResetsAt = %q, want 2026-12-26T14:30:00Z", got.SevenDayResetsAt)
+	}
+}
+
+func TestUsageFetcher_MalformedResetMetadataUnavailable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "missing", body: `{"five_hour":{"utilization":12},"seven_day":{"utilization":47}}`},
+		{name: "null", body: `{"five_hour":{"utilization":12,"resets_at":null},"seven_day":{"utilization":47,"resets_at":null}}`},
+		{name: "wrong type", body: `{"five_hour":{"utilization":12,"resets_at":12345},"seven_day":{"utilization":47,"resets_at":{"bad":true}}}`},
+		{name: "not a timestamp", body: `{"five_hour":{"utilization":12,"resets_at":"tomorrow"},"seven_day":{"utilization":47,"resets_at":""}}`},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			f := newFetcher(srv.URL, writeCreds(t, t.TempDir(), "tok"), time.Minute)
+			got, err := f.Get(context.Background())
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.FiveHour == nil || *got.FiveHour != 12 || got.SevenDay != 47 {
+				t.Errorf("percentages = (%v,%d), want (12,47)", derefInt(got.FiveHour), got.SevenDay)
+			}
+			if got.FiveHourResetsAt != "" || got.SevenDayResetsAt != "" {
+				t.Errorf("resets = (%q,%q), want empty", got.FiveHourResetsAt, got.SevenDayResetsAt)
+			}
+		})
+	}
+}
+
+func TestUsageHandler_ReturnsResetTimestamps(t *testing.T) {
+	t.Parallel()
+	claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":10,"resets_at":"2026-12-19T21:45:00+02:00"},"seven_day":{"utilization":26,"resets_at":"2026-12-26T14:30:00Z"}}`))
+	}))
+	defer claudeSrv.Close()
+	codexSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"rate_limit":{"primary_window":{"used_percent":15,"limit_window_seconds":18000,"reset_at":1797709500},"secondary_window":{"used_percent":50,"limit_window_seconds":604800,"reset_at":1798295400}}}`))
+	}))
+	defer codexSrv.Close()
+
+	cf := newFetcher(claudeSrv.URL, writeCreds(t, t.TempDir(), "tok"), time.Minute)
+	xf := newCodexFetcher(codexSrv.URL, writeCodexCreds(t, t.TempDir(), "ctok"), time.Minute)
+
+	rr := httptest.NewRecorder()
+	UsageHandler(cf, xf, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	var resp CombinedUsageResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v; body=%s", err, rr.Body.String())
+	}
+	if resp.Claude == nil || resp.Claude.FiveHourResetsAt != "2026-12-19T19:45:00Z" || resp.Claude.SevenDayResetsAt != "2026-12-26T14:30:00Z" {
+		t.Errorf("claude resets = %+v", resp.Claude)
+	}
+	if resp.Codex == nil || resp.Codex.FiveHourResetsAt != "2026-12-19T19:45:00Z" || resp.Codex.SevenDayResetsAt != "2026-12-26T14:30:00Z" {
+		t.Errorf("codex resets = %+v", resp.Codex)
+	}
+	if resp.Claude.FiveHour == nil || *resp.Claude.FiveHour != 10 || resp.Claude.SevenDay != 26 {
+		t.Errorf("claude percentages = %+v", resp.Claude)
+	}
+	if resp.Codex.FiveHour == nil || *resp.Codex.FiveHour != 15 || resp.Codex.SevenDay != 50 {
+		t.Errorf("codex percentages = %+v", resp.Codex)
+	}
+}

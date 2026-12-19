@@ -3767,15 +3767,89 @@ function formatUsageSlot(v) {
   return typeof v === 'number' ? `${v}%` : '—';
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function parseResetTime(value) {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatResetCountdown(ms) {
+  if (ms < 60000) return '<1min';
+  const totalMin = Math.floor(ms / 60000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  return (days ? `${days}d` : '') + (hours ? `${hours}h` : '') + (mins ? `${mins}min` : '');
+}
+
+function formatResetRow(resetsAt, nowMs) {
+  const reset = parseResetTime(resetsAt);
+  if (!reset) return null;
+  const diff = reset.getTime() - nowMs;
+  if (!(diff > 0)) return null;
+  const now = new Date(nowMs);
+  const sameDay = reset.getFullYear() === now.getFullYear() &&
+    reset.getMonth() === now.getMonth() &&
+    reset.getDate() === now.getDate();
+  const clock = `${pad2(reset.getHours())}:${pad2(reset.getMinutes())}`;
+  let when = clock;
+  if (!sameDay) {
+    const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    when = `${weekdays[reset.getDay()]} ${clock}`;
+  }
+  return `reset in ${formatResetCountdown(diff)} (${when})`;
+}
+
+function buildResetRows(parts, nowMs) {
+  const rows = [];
+  for (const p of parts) {
+    if (typeof p.fiveHour === 'number') {
+      const text = formatResetRow(p.fiveHourResetsAt, nowMs);
+      if (text) rows.push({ id: `${p.name}-5h`, label: `${p.name} 5h`, text });
+    }
+    if (typeof p.sevenDay === 'number') {
+      const text = formatResetRow(p.sevenDayResetsAt, nowMs);
+      if (text) rows.push({ id: `${p.name}-7d`, label: `${p.name} 7d`, text });
+    }
+  }
+  return rows;
+}
+
 function UsageIndicator({ usage }) {
+  const [open, setOpen] = React.useState(false);
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [open]);
+
   if (!usage) return null;
   const { claude, codex } = usage;
   const parts = [];
   if (codex && (typeof codex.fiveHour === 'number' || typeof codex.sevenDay === 'number')) {
-    parts.push({ name: 'Codex', fiveHour: codex.fiveHour, sevenDay: codex.sevenDay });
+    parts.push({
+      name: 'Codex',
+      fiveHour: codex.fiveHour,
+      sevenDay: codex.sevenDay,
+      fiveHourResetsAt: codex.fiveHourResetsAt,
+      sevenDayResetsAt: codex.sevenDayResetsAt,
+    });
   }
   if (claude && typeof claude.fiveHour === 'number') {
-    parts.push({ name: 'Claude', fiveHour: claude.fiveHour, sevenDay: claude.sevenDay });
+    parts.push({
+      name: 'Claude',
+      fiveHour: claude.fiveHour,
+      sevenDay: claude.sevenDay,
+      fiveHourResetsAt: claude.fiveHourResetsAt,
+      sevenDayResetsAt: claude.sevenDayResetsAt,
+    });
   }
   if (parts.length === 0) return null;
   const warn = parts.some(p =>
@@ -3783,15 +3857,57 @@ function UsageIndicator({ usage }) {
     (typeof p.sevenDay === 'number' && p.sevenDay >= 80)
   );
   const text = parts.map(p => `${p.name} ${formatUsageSlot(p.fiveHour)} / ${formatUsageSlot(p.sevenDay)}`).join(' | ');
+  const rows = open ? buildResetRows(parts, nowMs) : [];
+  const showTooltip = open && rows.length > 0;
   return (
-    <span style={{
-      marginLeft: 'auto',
-      marginRight: 8,
-      fontFamily: 'JetBrains Mono, monospace',
-      fontSize: 11,
-      color: warn ? 'var(--warn)' : 'var(--fg-soft)',
-    }}>
+    <span
+      tabIndex={0}
+      aria-describedby={showTooltip ? 'usage-reset-tooltip' : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      style={{
+        marginLeft: 'auto',
+        marginRight: 8,
+        position: 'relative',
+        display: 'inline-block',
+        outline: 'none',
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 11,
+        color: warn ? 'var(--warn)' : 'var(--fg-soft)',
+      }}
+    >
       {text}
+      {showTooltip && (
+        <span
+          id="usage-reset-tooltip"
+          role="tooltip"
+          data-testid="usage-reset-tooltip"
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 6px)',
+            right: 0,
+            zIndex: 50,
+            display: 'block',
+            whiteSpace: 'nowrap',
+            background: 'var(--bg-panel)',
+            color: 'var(--fg)',
+            border: '1px solid var(--rule)',
+            borderRadius: 8,
+            padding: '6px 8px',
+            boxShadow: '0 4px 14px rgba(39,40,34,0.16)',
+            pointerEvents: 'none',
+          }}
+        >
+          {rows.map(row => (
+            <span key={row.id} data-testid={`usage-reset-row-${row.id}`} style={{ display: 'block' }}>
+              <span style={{ color: 'var(--fg-faint)' }}>{row.label}</span>{' '}
+              <span>{row.text}</span>
+            </span>
+          ))}
+        </span>
+      )}
     </span>
   );
 }

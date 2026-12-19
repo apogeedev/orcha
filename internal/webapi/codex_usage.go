@@ -33,8 +33,9 @@ const (
 // direct curl: the weekly-only response has
 // primary_window.limit_window_seconds=604800 and secondary_window=null).
 type upstreamCodexWindow struct {
-	UsedPercent        float64 `json:"used_percent"`
-	LimitWindowSeconds *int64  `json:"limit_window_seconds"`
+	UsedPercent        float64         `json:"used_percent"`
+	LimitWindowSeconds *int64          `json:"limit_window_seconds"`
+	ResetAt            json.RawMessage `json:"reset_at"`
 }
 
 // upstreamCodexUsage matches the relevant subset of the
@@ -58,21 +59,29 @@ type upstreamCodexUsage struct {
 // the historic positional mapping (primary->5h, secondary->7d) so nothing
 // crashes or silently regresses if the upstream field is renamed or removed.
 func classifyCodexWindows(primary, secondary *upstreamCodexWindow) (fiveHour *int, sevenDay int) {
+	fh, _, sd, _ := classifyCodexWindowsWithResets(primary, secondary)
+	return fh, sd
+}
+
+// classifyCodexWindowsWithResets is classifyCodexWindows, also returning the
+// reset timestamp paired with each classified window.
+func classifyCodexWindowsWithResets(primary, secondary *upstreamCodexWindow) (fiveHour *int, fiveHourReset string, sevenDay int, sevenDayReset string) {
 	type window struct {
 		percent    float64
 		seconds    int64
 		hasSeconds bool
+		reset      string
 	}
 	var windows []window
 	if primary != nil {
-		w := window{percent: primary.UsedPercent}
+		w := window{percent: primary.UsedPercent, reset: parseCodexReset(primary.ResetAt)}
 		if primary.LimitWindowSeconds != nil {
 			w.seconds, w.hasSeconds = *primary.LimitWindowSeconds, true
 		}
 		windows = append(windows, w)
 	}
 	if secondary != nil {
-		w := window{percent: secondary.UsedPercent}
+		w := window{percent: secondary.UsedPercent, reset: parseCodexReset(secondary.ResetAt)}
 		if secondary.LimitWindowSeconds != nil {
 			w.seconds, w.hasSeconds = *secondary.LimitWindowSeconds, true
 		}
@@ -90,11 +99,13 @@ func classifyCodexWindows(primary, secondary *upstreamCodexWindow) (fiveHour *in
 		if primary != nil {
 			v := roundPercent(primary.UsedPercent)
 			fiveHour = &v
+			fiveHourReset = windows[0].reset
 		}
 		if secondary != nil {
 			sevenDay = roundPercent(secondary.UsedPercent)
+			sevenDayReset = windows[len(windows)-1].reset
 		}
-		return fiveHour, sevenDay
+		return fiveHour, fiveHourReset, sevenDay, sevenDayReset
 	}
 
 	// Windows with known duration sort first (ascending by duration);
@@ -112,17 +123,21 @@ func classifyCodexWindows(primary, secondary *upstreamCodexWindow) (fiveHour *in
 		if w.hasSeconds && w.seconds < codexFiveHourCutoffSeconds {
 			v := roundPercent(w.percent)
 			fiveHour = &v
+			fiveHourReset = w.reset
 		} else {
 			sevenDay = roundPercent(w.percent)
+			sevenDayReset = w.reset
 		}
-		return fiveHour, sevenDay
+		return fiveHour, fiveHourReset, sevenDay, sevenDayReset
 	}
 
 	shortest, longest := windows[0], windows[1]
 	v := roundPercent(shortest.percent)
 	fiveHour = &v
+	fiveHourReset = shortest.reset
 	sevenDay = roundPercent(longest.percent)
-	return fiveHour, sevenDay
+	sevenDayReset = longest.reset
+	return fiveHour, fiveHourReset, sevenDay, sevenDayReset
 }
 
 // codexCredentialsFile is the on-disk shape of ~/.codex/auth.json. We accept
@@ -193,11 +208,13 @@ func (u *CodexUsageFetcher) Get(ctx context.Context) (UsageResponse, error) {
 		return UsageResponse{}, err
 	}
 
-	fiveHour, sevenDay := classifyCodexWindows(upstream.RateLimit.PrimaryWindow, upstream.RateLimit.SecondaryWindow)
+	fiveHour, fiveHourReset, sevenDay, sevenDayReset := classifyCodexWindowsWithResets(upstream.RateLimit.PrimaryWindow, upstream.RateLimit.SecondaryWindow)
 	resp := UsageResponse{
-		FiveHour:  fiveHour,
-		SevenDay:  sevenDay,
-		FetchedAt: time.Now().UTC(),
+		FiveHour:         fiveHour,
+		SevenDay:         sevenDay,
+		FiveHourResetsAt: fiveHourReset,
+		SevenDayResetsAt: sevenDayReset,
+		FetchedAt:        time.Now().UTC(),
 	}
 	u.cached = resp
 	u.cachedAt = time.Now()
