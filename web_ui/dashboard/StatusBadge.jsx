@@ -48,16 +48,28 @@ function StatusBadge({ status, label }) {
   );
 }
 
-function RuntimeChip({ runtime }) {
-  if (!runtime) return null;
-  const s = RUNTIME_STYLES[runtime] || RUNTIME_STYLES.claude;
+function runtimeFamilyOf(agent, fallback) {
+  const v = String(agent || '').trim().toLowerCase();
+  for (const family of Object.keys(RUNTIME_STYLES)) {
+    if (v.startsWith(family)) return family;
+  }
+  return fallback || '';
+}
+
+function RuntimeChip({ runtime, label, testID }) {
+  const text = label || runtime;
+  if (!text) return null;
+  const family = runtimeFamilyOf(text, runtime);
+  const s = RUNTIME_STYLES[family] || RUNTIME_STYLES.claude;
   return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center',
-      padding: '2px 7px', borderRadius: 9999,
-      fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
-      background: s.bg, color: s.color, border: `1px solid ${s.border}`,
-    }}>{runtime}</span>
+    <span
+      data-testid={testID}
+      style={{
+        display: 'inline-flex', alignItems: 'center',
+        padding: '2px 7px', borderRadius: 9999,
+        fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
+        background: s.bg, color: s.color, border: `1px solid ${s.border}`,
+      }}>{text}</span>
   );
 }
 

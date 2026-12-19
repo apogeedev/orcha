@@ -133,6 +133,64 @@ func TestStatusHandler_ParsesAndCounts(t *testing.T) {
 	}
 }
 
+func TestStatusHandler_RuntimeAgentLabel(t *testing.T) {
+	t.Parallel()
+	lister := &fakeLister{
+		ready: []Record{
+			{ID: "orcha-custom", Title: "custom agent", Status: "open", Labels: []string{"runtime:codex-sol"}},
+		},
+		inFlight: []Record{
+			{ID: "orcha-unlabeled", Title: "unlabeled", Status: "in_progress"},
+			{ID: "orcha-fallback", Title: "fallback", Status: "in_progress", Labels: []string{"runtime:codex-sol", "fallback-agent:claude-director"}},
+		},
+	}
+
+	rr := serveStatus(t, lister, 4)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var resp StatusResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if got := resp.Issues.Ready[0]; got.RuntimeAgent != "codex-sol" || got.Runtime != "codex" {
+		t.Errorf("ready[0] runtimeAgent=%q runtime=%q, want codex-sol/codex", got.RuntimeAgent, got.Runtime)
+	}
+	byID := make(map[string]Issue, len(resp.Issues.InProgress))
+	for _, i := range resp.Issues.InProgress {
+		byID[i.ID] = i
+	}
+	if got := byID["orcha-unlabeled"]; got.RuntimeAgent != "" || got.Runtime != "" {
+		t.Errorf("unlabeled runtimeAgent=%q runtime=%q, want both empty", got.RuntimeAgent, got.Runtime)
+	}
+	if got := byID["orcha-fallback"]; got.RuntimeAgent != "codex-sol" || got.Runtime != "claude" || !got.Fallback {
+		t.Errorf("fallback runtimeAgent=%q runtime=%q fallback=%v, want codex-sol/claude/true", got.RuntimeAgent, got.Runtime, got.Fallback)
+	}
+
+	var raw struct {
+		Issues struct {
+			InProgress []map[string]json.RawMessage `json:"inProgress"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	for _, obj := range raw.Issues.InProgress {
+		var id string
+		if err := json.Unmarshal(obj["id"], &id); err != nil {
+			t.Fatalf("unmarshal id: %v", err)
+		}
+		_, hasRuntimeAgent := obj["runtimeAgent"]
+		if id == "orcha-unlabeled" && hasRuntimeAgent {
+			t.Error("unlabeled issue JSON contains runtimeAgent key, want it omitted")
+		}
+		if id != "orcha-unlabeled" && !hasRuntimeAgent {
+			t.Errorf("%s issue JSON missing runtimeAgent key", id)
+		}
+	}
+}
+
 func TestStatusHandler_HumanEscalatedIssueFlagged(t *testing.T) {
 	t.Parallel()
 	lister := &fakeLister{

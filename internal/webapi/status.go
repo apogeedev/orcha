@@ -62,8 +62,11 @@ type Issue struct {
 	Title   string `json:"title"`
 	Role    string `json:"role"`
 	Runtime string `json:"runtime"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
+	// RuntimeAgent is the raw runtime:<agent-name> label value (e.g.
+	// "codex-sol"); Runtime stays the worker's runtime family.
+	RuntimeAgent string `json:"runtimeAgent,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
 	// Fallback reports that the card was launched on a fallback agent;
 	// Runtime/Model/Effort then describe that agent. RequestedAgent is the
 	// current runtime: label value. FallbackFor is the agent the launch
@@ -282,13 +285,14 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 	for _, r := range records {
 		worker := workerAgentOf(r.Status, r.Labels)
 		issue := Issue{
-			ID:      r.ID,
-			Title:   r.Title,
-			Role:    resolveRole(r.Labels),
-			Runtime: agentRuntime(lister, worker.name),
-			Model:   resolveModel(r.Labels),
-			Effort:  resolveEffort(r.Labels),
-			Human:   isHumanLabeled(r.Labels),
+			ID:           r.ID,
+			Title:        r.Title,
+			Role:         resolveRole(r.Labels),
+			Runtime:      agentRuntime(lister, worker.name),
+			RuntimeAgent: requestedAgent(r.Labels),
+			Model:        resolveModel(r.Labels),
+			Effort:       resolveEffort(r.Labels),
+			Human:        isHumanLabeled(r.Labels),
 
 			Fallback:       worker.fallback,
 			RequestedAgent: worker.requested,

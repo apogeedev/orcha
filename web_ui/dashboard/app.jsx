@@ -190,6 +190,10 @@ function PushPill({ state, onClick, compact }) {
 function KanbanCard({ issue, col, onCardClick }) {
   const isDone = col === 'done';
   const [hover, setHover] = React.useState(false);
+  const runtimeLabel = issue.runtimeAgent || '';
+  const showWorkerFamily = issue.runtime && (
+    !runtimeLabel || ((issue.fallback || issue.runtimeOverride) && issue.runtime !== runtimeLabel)
+  );
   return (
     <div
       data-testid="kanban-card"
@@ -224,7 +228,10 @@ function KanbanCard({ issue, col, onCardClick }) {
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
         <HumanChip human={issue.human} />
         <RoleTag role={issue.role} />
-        <RuntimeChip runtime={issue.runtime} />
+        {runtimeLabel
+          ? <RuntimeChip runtime={issue.runtime} label={runtimeLabel} testID="runtime-label-pill" />
+          : issue.runtime && <RuntimeChip runtime={issue.runtime} testID="runtime-family-pill" />}
+        {runtimeLabel && showWorkerFamily && <RuntimeChip runtime={issue.runtime} testID="runtime-family-pill" />}
         <ModelChip model={issue.model} />
         <EffortChip effort={issue.effort} />
         <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
@@ -294,6 +301,9 @@ function MobileStatusChip({ issue, onClick }) {
         cursor: 'pointer', appearance: 'none', WebkitAppearance: 'none',
       }}>
       {issue.id}
+      {issue.runtimeAgent && (
+        <RuntimeChip runtime={issue.runtime} label={issue.runtimeAgent} testID="runtime-label-pill" />
+      )}
       {issue.round > 0 && (
         <span style={{
           fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)',

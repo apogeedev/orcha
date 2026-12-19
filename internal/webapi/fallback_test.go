@@ -22,18 +22,19 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 		labels                   []string
 		runtime, model, effort   string
 		requested, effectiveName string
+		runtimeAgent             string
 		fallback                 bool
 	}{
 		{
 			name:    "fallback",
 			labels:  []string{"role:programmer", "runtime:claude", "fallback-agent:codex-test", "model:test-model", "effort:low"},
 			runtime: "codex", model: "test-model", effort: "low",
-			requested: "claude", effectiveName: "codex-test", fallback: true,
+			requested: "claude", effectiveName: "codex-test", runtimeAgent: "claude", fallback: true,
 		},
 		{
 			name:    "regular",
 			labels:  []string{"role:programmer", "runtime:claude", "model:sonnet", "effort:medium"},
-			runtime: "claude", model: "sonnet", effort: "medium",
+			runtime: "claude", model: "sonnet", effort: "medium", runtimeAgent: "claude",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +53,9 @@ func TestWorkerPayloadsShowEffectiveAgent(t *testing.T) {
 			}
 			i := status.Issues.InProgress[0]
 			check("status", i.Runtime, i.Model, i.Effort, i.RequestedAgent, i.FallbackFor, i.Fallback)
+			if i.RuntimeAgent != tc.runtimeAgent {
+				t.Errorf("status runtimeAgent = %q, want %q", i.RuntimeAgent, tc.runtimeAgent)
+			}
 
 			windows := &fakeTmuxClient{windows: []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-a", Path: "/tmp/wt"}}}
 			agents, err := buildAgents(context.Background(), windows, "orcha", lister, nil)

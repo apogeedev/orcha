@@ -6,7 +6,12 @@ const { test, expect } = require('@playwright/test');
 
 const DONE_TOTAL = 62; // exercises the existing 50+ cap convention
 function doneIssues() {
-  return Array.from({ length: DONE_TOTAL }, (_, i) => ({ id: `orcha-done-${DONE_TOTAL - i}` }));
+  return Array.from({ length: DONE_TOTAL }, (_, i) => {
+    const id = `orcha-done-${DONE_TOTAL - i}`;
+    return i === 0
+      ? { id, title: `Done issue ${id}`, runtime: 'codex', runtimeAgent: 'codex-sol' }
+      : { id, title: `Done issue ${id}` };
+  });
 }
 
 async function mockStatusApis(page, overrides = {}) {
@@ -14,9 +19,9 @@ async function mockStatusApis(page, overrides = {}) {
     '/api/status': {
       stats: { ready: 1, inFlight: 1, maxActive: 4, completed: DONE_TOTAL },
       issues: {
-        ready: [{ id: 'orcha-ready-1', title: 'Ready issue', human: false }],
-        inProgress: [{ id: 'orcha-inprog-1', title: 'In progress issue', role: 'programmer', runtime: 'claude', round: 2 }],
-        inReview: [{ id: 'orcha-review-1', title: 'Human review issue', human: true }],
+        ready: [{ id: 'orcha-ready-1', title: 'Ready issue', human: false, runtime: 'codex', runtimeAgent: 'codex-sol' }],
+        inProgress: [{ id: 'orcha-inprog-1', title: 'In progress issue', role: 'programmer', runtime: 'claude', runtimeAgent: 'codex-sol', fallback: true, fallbackFor: 'codex-sol', round: 2 }],
+        inReview: [{ id: 'orcha-review-1', title: 'Human review issue', human: true, runtime: 'claude', runtimeAgent: 'codex-sol', runtimeOverride: 'codex-sol' }],
         done: doneIssues(),
       },
     },
@@ -67,6 +72,75 @@ async function loadMobileStatus(page) {
   await page.goto('/', { waitUntil: 'networkidle' });
   await expect(page.getByTestId('mobile-status-live-label')).toBeVisible();
 }
+
+async function loadDesktopStatus(page) {
+  await mockStatusApis(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/', { waitUntil: 'networkidle' });
+  await expect(page.getByTestId('kanban-card').first()).toBeVisible();
+}
+
+test('mobile runtime label pills show full label values and unlabeled cards have none', async ({ page }) => {
+  await loadMobileStatus(page);
+
+  for (const id of ['orcha-ready-1', 'orcha-inprog-1', 'orcha-review-1']) {
+    const chip = page.locator(`[data-testid="mobile-status-chip"][data-issue-id="${id}"]`);
+    await expect(chip.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+    const box = await chip.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+
+  const doneStep = page.locator('[data-testid="mobile-status-step"][data-step="done"]');
+  await doneStep.locator('div').first().click();
+  const doneChips = page.getByTestId('mobile-status-done-chips');
+  const labeledDone = doneChips.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-done-62"]');
+  await expect(labeledDone.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+  const labeledDoneBox = await labeledDone.boundingBox();
+  expect(labeledDoneBox.height).toBeGreaterThanOrEqual(44);
+  const unlabeledDone = doneChips.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-done-61"]');
+  await expect(unlabeledDone.getByTestId('runtime-label-pill')).toHaveCount(0);
+});
+
+test('tapping the mobile runtime label pill opens the same issue', async ({ page }) => {
+  await loadMobileStatus(page);
+
+  const chip = page.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-ready-1"]');
+  await chip.getByTestId('runtime-label-pill').click();
+  const modal = page.getByTestId('issue-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText('Detail for orcha-ready-1');
+});
+
+test('desktop cards show runtime label pills and retain worker family and indicators', async ({ page }) => {
+  await loadDesktopStatus(page);
+  const card = id => page.locator(`[data-testid="kanban-card"][data-issue-id="${id}"]`);
+
+  const ready = card('orcha-ready-1');
+  await expect(ready.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+  await expect(ready.getByTestId('runtime-family-pill')).toHaveCount(0);
+
+  const inProgress = card('orcha-inprog-1');
+  await expect(inProgress.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+  await expect(inProgress.getByTestId('runtime-family-pill')).toHaveText('claude');
+  await expect(inProgress.getByTestId('fallback-pill')).toBeVisible();
+
+  const inReview = card('orcha-review-1');
+  await expect(inReview.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+  await expect(inReview.getByTestId('runtime-family-pill')).toHaveText('claude');
+  await expect(inReview.getByTestId('override-chip')).toHaveText('override:codex-sol');
+  await expect(inReview.getByTestId('fallback-pill')).toHaveCount(0);
+
+  const labeledDone = card('orcha-done-62');
+  await expect(labeledDone.getByTestId('runtime-label-pill')).toHaveText('codex-sol');
+  const unlabeledDone = card('orcha-done-61');
+  await expect(unlabeledDone.getByTestId('runtime-label-pill')).toHaveCount(0);
+  await expect(unlabeledDone.getByTestId('runtime-family-pill')).toHaveCount(0);
+
+  await ready.getByTestId('runtime-label-pill').click();
+  const modal = page.getByTestId('issue-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText('Detail for orcha-ready-1');
+});
 
 test('shows correct step counts and in-progress max from stats.maxActive', async ({ page }) => {
   await loadMobileStatus(page);
