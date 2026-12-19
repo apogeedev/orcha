@@ -259,7 +259,7 @@ func TestReviewRoundFallsBackAndRecovers(t *testing.T) {
 	if c := h.card(review.ID); fallbackAgentOf(*c) != "" {
 		t.Fatalf("stale fallback label: %v", c.Labels)
 	}
-	wantLabels(t, h, review.ID, "model:gpt-6-luna")
+	wantLabels(t, h, review.ID, "model:gpt-6.2-sol")
 }
 
 func TestFreshLaunchRemovesStaleFallbackLabel(t *testing.T) {

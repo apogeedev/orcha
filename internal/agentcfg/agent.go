@@ -70,7 +70,7 @@ func BuiltinDefaults() []Agent {
 		{
 			Name:          "codex",
 			Family:        FamilyCodex,
-			Model:         "gpt-6-luna",
+			Model:         "gpt-6.2-sol",
 			Effort:        "high",
 			CodexPermMode: agentruntime.CodexPermissionYolo,
 			ReviewerName:  "claude",
@@ -86,7 +86,7 @@ func BuiltinDefaults() []Agent {
 		{
 			Name:          "codex-director",
 			Family:        FamilyCodex,
-			Model:         "gpt-6-sol",
+			Model:         "gpt-6.2-sol",
 			Effort:        "medium",
 			CodexPermMode: agentruntime.CodexPermissionYolo,
 			ReviewerName:  "claude",

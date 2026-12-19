@@ -162,8 +162,8 @@ func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
 	if implCard.Status != bdd.StatusInProgress {
 		t.Fatalf("impl status after round-2 resume = %s, want in_progress", implCard.Status)
 	}
-	if !hasLabel(implCard.Labels, "model:gpt-6-luna") || hasLabel(implCard.Labels, "model:sonnet") {
-		t.Fatalf("impl labels after resume = %v, want model:sonnet replaced by model:gpt-6-luna", implCard.Labels)
+	if !hasLabel(implCard.Labels, "model:gpt-6.2-sol") || hasLabel(implCard.Labels, "model:sonnet") {
+		t.Fatalf("impl labels after resume = %v, want model:sonnet replaced by model:gpt-6.2-sol", implCard.Labels)
 	}
 }
 
