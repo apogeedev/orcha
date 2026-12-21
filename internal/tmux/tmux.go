@@ -25,10 +25,11 @@ var ErrWindowNotFound = errors.New("tmux window not found")
 
 // Window describes a tmux window within a session.
 type Window struct {
-	ID     string // permanent @N identifier assigned by tmux
-	Index  int
-	Name   string
-	Active bool
+	ID       string // permanent @N identifier assigned by tmux
+	Instance string // server lifetime and window ID
+	Index    int
+	Name     string
+	Active   bool
 	// Path is the active pane's current working directory
 	// (tmux's #{pane_current_path}). Callers use it to validate a window
 	// against a card's stored worktree path rather than trusting the window
@@ -46,6 +47,8 @@ type Window struct {
 // window-name text (which can contain another card's ID as a substring, e.g.
 // a review window whose title embeds the implementation's card ID).
 const cardIDWindowOption = "@orcha_card_id"
+
+const windowInstanceFormat = "#{pid}-#{start_time}-#{window_id}"
 
 // Runner executes a tmux command and returns its combined output.
 type Runner func(ctx context.Context, args ...string) ([]byte, error)
@@ -144,7 +147,7 @@ func (c *Client) ListWindows(ctx context.Context, session string) ([]Window, err
 		return nil, err
 	}
 
-	out, err := c.run(ctx, "list-windows", "-t", sessionTarget(session), "-F", "#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#{pane_current_path}\t#{"+cardIDWindowOption+"}")
+	out, err := c.run(ctx, "list-windows", "-t", sessionTarget(session), "-F", "#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#{pane_current_path}\t#{"+cardIDWindowOption+"}\t"+windowInstanceFormat)
 	if err != nil {
 		if isMissingTarget(err) {
 			return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, session)
@@ -174,6 +177,39 @@ func (c *Client) KillWindow(ctx context.Context, session, window string) error {
 	return nil
 }
 
+// InterruptWindowInstance sends an interrupt key only while the window instance
+// still matches. The check and command run in the same tmux server queue.
+func (c *Client) InterruptWindowInstance(ctx context.Context, win Window, key string) error {
+	if key != "Escape" && key != "C-c" {
+		return errors.New("tmux: invalid interrupt key")
+	}
+	return c.runForWindowInstance(ctx, win, "send-keys -t "+win.ID+" "+key)
+}
+
+// CloseWindowInstance closes only the identified instance of the window.
+func (c *Client) CloseWindowInstance(ctx context.Context, win Window) error {
+	return c.runForWindowInstance(ctx, win, "kill-window -t "+win.ID)
+}
+
+func (c *Client) runForWindowInstance(ctx context.Context, win Window, command string) error {
+	pid, rest, _ := strings.Cut(win.Instance, "-")
+	start, id, _ := strings.Cut(rest, "-")
+	if !strings.HasPrefix(id, "@") || id != win.ID {
+		return errors.New("tmux: invalid window instance")
+	}
+	for _, n := range []string{pid, start, id[1:]} {
+		if _, err := strconv.ParseUint(n, 10, 64); err != nil {
+			return errors.New("tmux: invalid window instance")
+		}
+	}
+	match := "#{==:" + windowInstanceFormat + "," + win.Instance + "}"
+	_, err := c.run(ctx, "if-shell", "-F", "-t", win.ID, match, command)
+	if isMissingTarget(err) {
+		return nil
+	}
+	return err
+}
+
 func parseWindows(raw []byte) ([]Window, error) {
 	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
 	windows := make([]Window, 0, len(lines))
@@ -181,21 +217,26 @@ func parseWindows(raw []byte) ([]Window, error) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 6)
-		if len(parts) != 6 {
+		parts := strings.SplitN(line, "\t", 7)
+		if len(parts) < 6 {
 			return nil, fmt.Errorf("tmux: unexpected list-windows line %q", line)
 		}
 		index, err := strconv.Atoi(parts[1])
 		if err != nil {
 			return nil, fmt.Errorf("tmux: parse window index %q: %w", parts[1], err)
 		}
+		instance := ""
+		if len(parts) == 7 {
+			instance = parts[6]
+		}
 		windows = append(windows, Window{
-			ID:     parts[0],
-			Index:  index,
-			Name:   parts[2],
-			Active: parts[3] == "1",
-			Path:   parts[4],
-			CardID: parts[5],
+			Instance: instance,
+			ID:       parts[0],
+			Index:    index,
+			Name:     parts[2],
+			Active:   parts[3] == "1",
+			Path:     parts[4],
+			CardID:   parts[5],
 		})
 	}
 	return windows, nil

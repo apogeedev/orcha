@@ -95,6 +95,7 @@ type Agent struct {
 	FallbackFor    string                    `json:"fallbackFor,omitempty"`
 	Status         string                    `json:"status"`
 	Window         string                    `json:"window"`
+	ResetTarget    string                    `json:"resetTarget,omitempty"`
 	PendingPrompt  *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 	// UsageLimit is the provider usage-limit failure the card's conversation
 	// is stopped on (same shape as a director session's usageLimit).
@@ -111,7 +112,8 @@ type UsageLimitSource interface {
 type AgentsOption func(*agentsOptions)
 
 type agentsOptions struct {
-	usageLimits UsageLimitSource
+	usageLimits  UsageLimitSource
+	resetTargets AgentResetter
 }
 
 // WithUsageLimits wires the conversation store that fills Agent.UsageLimit.
@@ -150,7 +152,7 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 		opt(&o)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resp, err := buildAgents(r.Context(), tmuxClient, session, lister, o.usageLimits)
+		resp, err := buildAgents(r.Context(), tmuxClient, session, lister, o.usageLimits, o.resetTargets)
 		if err != nil {
 			logger.Warn("api.agents.error", "err", err)
 			writeJSONError(w, http.StatusInternalServerError, err)
@@ -530,7 +532,7 @@ func sendKeySequence(ctx context.Context, sender AgentPromptSender, session, win
 // catch a window whose parsed issue ID maps to a card the daemon no longer
 // considers real in-flight work (see agentStatus).
 // usageLimits may be nil.
-func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lister Lister, usageLimits UsageLimitSource) ([]Agent, error) {
+func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lister Lister, usageLimits UsageLimitSource, resetters ...AgentResetter) ([]Agent, error) {
 	if tmuxClient == nil {
 		return nil, errors.New("webapi: tmux client is required")
 	}
@@ -562,6 +564,10 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		recordByIssue[r.ID] = r
 	}
 
+	var targets map[string]string
+	if len(resetters) > 0 && resetters[0] != nil {
+		targets = resetters[0].AgentResetTargets(ctx)
+	}
 	agents := make([]Agent, 0, len(windows))
 	for _, win := range windows {
 		if win.Index == 0 {
@@ -572,7 +578,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			continue
 		}
 		displayWindow := session + ":" + strconv.Itoa(win.Index)
-		issueID := issueIDFromWindow(win.Name)
+		issueID := firstNonEmpty(win.CardID, issueIDFromWindow(win.Name))
 		role := ""
 		runtimeName := ""
 		model := ""
@@ -657,6 +663,7 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			Effort:         effort,
 			Status:         status,
 			Window:         displayWindow,
+			ResetTarget:    targets[win.Instance],
 			PendingPrompt:  pendingPrompt,
 			UsageLimit:     usageLimit,
 		})

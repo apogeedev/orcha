@@ -959,6 +959,8 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
   const [lightbox, setLightbox] = React.useState(null);
   const [fixOpen, setFixOpen] = React.useState(false);
   const [runtimeOpen, setRuntimeOpen] = React.useState(false);
+  const [resetState, setResetState] = React.useState({});
+  const resetRequests = React.useRef(new Set());
   const convAbortRef = React.useRef(null);
 
   React.useEffect(() => {
@@ -1045,6 +1047,33 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     }
   }
 
+  const resetTarget = agents?.find(a => a.card_id === currentId && a.resetTarget)?.resetTarget;
+  const reset = resetState[currentId];
+
+  async function resetAgent() {
+    if (!resetTarget || resetRequests.current.has(currentId) || reset?.acceptedTarget === resetTarget) return;
+    resetRequests.current.add(currentId);
+    setResetState(prev => ({ ...prev, [currentId]: { pending: true } }));
+    let result;
+    try {
+      const resp = await fetch('/api/issue/' + encodeURIComponent(currentId) + '/reset-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: resetTarget }),
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.error || ('HTTP ' + resp.status));
+      }
+      result = { acceptedTarget: resetTarget };
+    } catch (e) {
+      result = { error: e.message || String(e) };
+    } finally {
+      resetRequests.current.delete(currentId);
+      setResetState(prev => ({ ...prev, [currentId]: result }));
+    }
+  }
+
   const headerRow = (
     <div style={{
       display: 'flex', alignItems: 'center', gap: 8,
@@ -1069,6 +1098,18 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         flex: 1,
       }}>{data ? data.title : (loading ? 'loading…' : '')}</span>
+      {resetTarget && reset?.acceptedTarget !== resetTarget && (
+        <button
+          data-testid="issue-modal-reset-btn"
+          onClick={resetAgent}
+          disabled={reset?.pending}
+          title="Replace the current agent on this card"
+          style={{
+            border: 'none', background: 'transparent', cursor: reset?.pending ? 'default' : 'pointer',
+            fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
+            padding: '2px 6px', lineHeight: 1, whiteSpace: 'nowrap',
+          }}>Reset Agent</button>
+      )}
       {data && data.status !== 'closed' && onSetRuntime && (
         <button
           data-testid="issue-modal-runtime-btn"
@@ -1129,6 +1170,11 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
               borderRadius: 4, color: 'var(--bad)',
               fontFamily: 'JetBrains Mono, monospace', fontSize: 11,
             }}>error: {error}</div>
+          )}
+          {reset?.error && (
+            <div role="alert" style={{ color: 'var(--bad)', fontSize: 12, marginBottom: 10 }}>
+              {reset.error}
+            </div>
           )}
           {convMsg && (
             <div
@@ -3713,12 +3759,17 @@ function useAgentsFeed(intervalMs) {
 
   React.useEffect(() => {
     let cancelled = false;
+    let nextRequest = 0;
+    let appliedRequest = 0;
     async function fetchOnce() {
+      const request = ++nextRequest;
       try {
         const resp = await fetch('/api/agents', { cache: 'no-store' });
         const body = await resp.json().catch(() => ({}));
-        if (cancelled) return;
+        if (cancelled || request < appliedRequest) return;
+        appliedRequest = request;
         if (!resp.ok) {
+          setAgents(prev => prev.map(agent => ({ ...agent, resetTarget: undefined })));
           setError(body.error || ('HTTP ' + resp.status));
           setLoaded(true);
           return;
@@ -3727,7 +3778,9 @@ function useAgentsFeed(intervalMs) {
         setError(null);
         setLoaded(true);
       } catch (e) {
-        if (!cancelled) {
+        if (!cancelled && request >= appliedRequest) {
+          appliedRequest = request;
+          setAgents(prev => prev.map(agent => ({ ...agent, resetTarget: undefined })));
           setError(e.message || String(e));
           setLoaded(true);
         }

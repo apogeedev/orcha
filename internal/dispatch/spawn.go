@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"orcha/internal/agentcfg"
 	"orcha/internal/agentruntime"
 	"orcha/internal/conversation"
+	"orcha/internal/gitworktree"
 	"orcha/internal/roles"
 	"orcha/internal/tmux"
 	"orcha/internal/tuipending"
@@ -41,6 +43,20 @@ func (d *Dispatcher) fillSlots(ctx context.Context, acts passActions, ready []bd
 			return
 		}
 		if d.startResume(ctx, item) {
+			if item.kind == resumeReset {
+				d.finishAgentReset(item.card.ID)
+			}
+			free--
+		}
+	}
+
+	sortCards(acts.resetReviews)
+	for _, c := range acts.resetReviews {
+		if free <= 0 {
+			return
+		}
+		if d.startReview(ctx, c, true) {
+			d.finishAgentReset(c.ID)
 			free--
 		}
 	}
@@ -53,7 +69,7 @@ func (d *Dispatcher) fillSlots(ctx context.Context, acts passActions, ready []bd
 		if d.getWorker(c.ID) != nil {
 			continue
 		}
-		if d.startReview(ctx, c) {
+		if d.startReview(ctx, c, false) {
 			free--
 		}
 	}
@@ -91,15 +107,20 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	// human changed the runtime since: that choice is resolved once, like a
 	// fresh launch. An OpenCode session continuation cannot switch agents.
 	agent := d.launchedAgentOf(c)
+	reset := item.kind == resumeReset
 	override := item.kind != resumeContinue && hasLabel(c.Labels, RuntimeOverrideLabel)
 	expected := runtimeOf(c)
 	decided := c // as read before any usage lookup
 	var requested *agentcfg.Agent
-	if override {
+	if override || reset {
 		requested = d.agentForRuntime(expected)
 		agent = d.effectiveAgent(ctx, c.ID, requested)
+		if reset {
+			unlock := LockRuntime()
+			defer unlock()
+		}
 		fresh, ok := d.runtimeUnchanged(ctx, decided)
-		if !ok {
+		if !ok || (reset && !d.resetLaunchEligible(ctx, *fresh)) {
 			return false
 		}
 		c = *fresh
@@ -112,7 +133,7 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 	// agent actually being launched. The labels are display metadata —
 	// launchOptions reads the agent config directly — so this is about the
 	// dashboard chip, not the launch.
-	if override {
+	if override || reset {
 		if err := d.applyFallbackLabels(ctx, &c, requested, agent, true); err != nil {
 			d.opFailed(ctx, c.ID, "labels", err)
 			return false
@@ -126,14 +147,24 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 		return false
 	}
 
-	lease, err := d.acquireLease(ctx, c)
-	if err != nil {
-		d.opFailed(ctx, c.ID, "worktree", err)
-		return false
+	var lease gitworktree.Lease
+	var err error
+	if reset {
+		lease.Path = c.Worktree
+		info, statErr := os.Stat(lease.Path)
+		if statErr != nil || !info.IsDir() {
+			d.logger.Warn("reset.worktree_unavailable", "card", c.ID, "path", lease.Path, "err", statErr)
+			return false
+		}
+	} else {
+		lease, err = d.acquireLease(ctx, c)
+		if err != nil {
+			d.opFailed(ctx, c.ID, "worktree", err)
+			return false
+		}
+		// Ownership is re-derived from git state on later passes.
+		d.worktrees.Release(lease)
 	}
-	// The lease stays registered while the agent works; ownership is
-	// re-derived from git state on later passes.
-	d.worktrees.Release(lease)
 
 	var prompt string
 	switch item.kind {
@@ -153,16 +184,19 @@ func (d *Dispatcher) startResume(ctx context.Context, item resumeItem) bool {
 
 	// Worktree setup can be slow too. From this check until the window exists
 	// the runtime is locked, so an edit completed before now wins.
-	unlock := LockRuntime()
-	defer unlock()
-	if _, ok := d.decisionUnchanged(ctx, c); !ok {
+	if !reset {
+		unlock := LockRuntime()
+		defer unlock()
+	}
+	fresh, ok := d.decisionUnchanged(ctx, c)
+	if !ok || (reset && !d.resetLaunchEligible(ctx, *fresh)) {
 		if override {
 			d.dropFallbackLabel(ctx, &c)
 		}
 		return false
 	}
 
-	if item.kind != resumeRespawn && item.kind != resumeContinue {
+	if !reset && item.kind != resumeRespawn && item.kind != resumeContinue {
 		// resumeRespawn and resumeContinue find the card already in_progress;
 		// resumeContinue in particular keeps the card exactly as it is —
 		// status, assignee and worktree all untouched.
@@ -302,14 +336,18 @@ func (d *Dispatcher) startImplementation(ctx context.Context, c bdd.Card) bool {
 // implementation's worktree. Because review dispatch bypasses bdd's
 // label-filtered ready view, the readiness conditions that view would have
 // enforced are re-checked here against a fresh full-fat read.
-func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
+func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card, reset bool) bool {
 	fresh, err := d.store.GetCard(ctx, stale.ID)
 	if err != nil {
 		d.opFailed(ctx, stale.ID, "review-target", err)
 		return false
 	}
 	c := *fresh
-	if c.Status != bdd.StatusOpen || c.Assignee != "" || hasLabel(c.Labels, humanLabel) {
+	if reset {
+		if !d.resetLaunchEligible(ctx, c) {
+			return false
+		}
+	} else if c.Status != bdd.StatusOpen || c.Assignee != "" || hasLabel(c.Labels, humanLabel) {
 		return false
 	}
 	for _, p := range c.Parents {
@@ -374,12 +412,14 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		return false
 	}
 
-	if _, err := d.store.ClaimCard(ctx, c.ID, agent.Name); err != nil {
-		if errors.Is(err, bdd.ErrClaimed) {
+	if !reset {
+		if _, err := d.store.ClaimCard(ctx, c.ID, agent.Name); err != nil {
+			if errors.Is(err, bdd.ErrClaimed) {
+				return false
+			}
+			d.opFailed(ctx, c.ID, "claim", err)
 			return false
 		}
-		d.opFailed(ctx, c.ID, "claim", err)
-		return false
 	}
 
 	prompt, err := BuildReviewerKickoffPrompt(role, c.ID, implID, d.cfg.WorkspaceDir)
@@ -394,11 +434,20 @@ func (d *Dispatcher) startReview(ctx context.Context, stale bdd.Card) bool {
 		if err != nil {
 			d.opFailed(ctx, c.ID, "review-target", err)
 		}
-		if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: runtime changed during launch; released for a new decision"); err != nil {
-			d.opFailed(ctx, c.ID, "release", err)
+		if !reset {
+			if _, err := d.store.ReleaseCard(ctx, c.ID, "", "orcha: runtime changed during launch; released for a new decision"); err != nil {
+				d.opFailed(ctx, c.ID, "release", err)
+			}
 		}
 		return false
 	}
+	if reset {
+		fresh, ok := d.decisionUnchanged(ctx, c)
+		if !ok || !d.resetLaunchEligible(ctx, *fresh) {
+			return false
+		}
+	}
+
 	if _, err := d.spawnWorker(ctx, c, role, agent, cwd, prompt, workerReviewer); err != nil {
 		d.opFailed(ctx, c.ID, "spawn", err)
 		return false
@@ -721,10 +770,8 @@ func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, a
 	}
 	d.recordLaunchedAgent(ctx, c.ID, agent)
 
-	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: kind, spawning: true}
-	d.trackWorker(w)
-	d.spawns.Add(1)
-	go d.bootstrap(ctx, w, cwd, prompt, correlationID)
+	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: kind}
+	d.startBootstrap(ctx, w, cwd, prompt, correlationID)
 	return false, nil
 }
 
@@ -784,12 +831,12 @@ func (d *Dispatcher) spawnOpencodeContinuation(ctx context.Context, c bdd.Card, 
 		return err
 	}
 
-	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: workerImplementer, spawning: !adopted}
-	d.trackWorker(w)
-	if !adopted {
+	w := &worker{cardID: c.ID, window: window, role: role, agent: agent, kind: workerImplementer}
+	if adopted {
+		d.trackWorker(w)
+	} else {
 		d.recordLaunchedAgent(ctx, c.ID, agent)
-		d.spawns.Add(1)
-		go d.bootstrap(ctx, w, cwd, prompt, item.opencodeCorrelationID)
+		d.startBootstrap(ctx, w, cwd, prompt, item.opencodeCorrelationID)
 	}
 	return nil
 }
@@ -880,15 +927,35 @@ func (d *Dispatcher) trackWorker(w *worker) {
 	delete(d.exitExcused, w.cardID) // an excuse covers only the window it was granted for
 }
 
+func (d *Dispatcher) startBootstrap(ctx context.Context, w *worker, cwd, prompt, correlationID string) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	w.spawning = true
+	w.cancelBootstrap = cancel
+	d.trackWorker(w)
+	d.spawns.Add(1)
+	go func() {
+		defer cancel(nil)
+		d.bootstrap(ctx, w, cwd, prompt, correlationID)
+	}()
+}
+
 // bootstrap waits for the fresh window to become interactive and delivers the
 // kickoff prompt when the runtime expects it after launch. On failure the
 // window is recycled; the claimed card is recovered by the next
 // reconciliation pass.
 func (d *Dispatcher) bootstrap(ctx context.Context, w *worker, cwd, prompt, correlationID string) {
 	defer d.spawns.Done()
+	defer func() {
+		d.mu.Lock()
+		w.spawning = false
+		d.mu.Unlock()
+	}()
 	runtimeName := familyRuntime(w.agent.Family)
 
 	if err := d.waitUntilReady(ctx, w.window, runtimeName, cwd, correlationID, prompt); err != nil {
+		if errors.Is(context.Cause(ctx), errResetBootstrap) {
+			return
+		}
 		// A bootstrap-time provider failure (the very first request 429s, or
 		// the configured model is unavailable) surfaces as a readiness
 		// timeout. The structured error says what actually happened, so it
@@ -919,6 +986,9 @@ func (d *Dispatcher) bootstrap(ctx context.Context, w *worker, cwd, prompt, corr
 
 	if runtimeName.KickoffDelivery() != agentruntime.KickoffAtLaunch {
 		if err := d.sendPrompt(ctx, w, cwd, prompt); err != nil {
+			if errors.Is(context.Cause(ctx), errResetBootstrap) {
+				return
+			}
 			d.logger.Error("bootstrap.kickoff_failed",
 				slog.String("card", w.cardID),
 				slog.String("window", w.window),
@@ -929,10 +999,6 @@ func (d *Dispatcher) bootstrap(ctx context.Context, w *worker, cwd, prompt, corr
 			return
 		}
 	}
-
-	d.mu.Lock()
-	w.spawning = false
-	d.mu.Unlock()
 }
 
 // sendPrompt delivers a follow-up prompt to a running agent window, using

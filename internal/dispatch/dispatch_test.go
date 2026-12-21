@@ -49,6 +49,7 @@ type stubTmux struct {
 	// prompt: Enter was pressed before verification failed.
 	onVerifiedSend func() error
 	onSpawn        func(cardID string)
+	resetCloseErr  error
 }
 
 func newStubTmux() *stubTmux {
@@ -79,7 +80,7 @@ func (s *stubTmux) SpawnAgent(_ context.Context, _ string, runtimeName agentrunt
 	}
 	s.nextID++
 	id := fmt.Sprintf("@%d", s.nextID)
-	s.windows[id] = tmux.Window{ID: id, Index: s.nextID, Name: name, CardID: cardID}
+	s.windows[id] = tmux.Window{ID: id, Index: s.nextID, Name: name, CardID: cardID, Instance: "1-1-" + id}
 	s.cmds[id] = runtimeName
 	s.kickoffs[cardID] = kickoffPrompt
 	s.cwds[cardID] = cwd
@@ -166,6 +167,17 @@ func (s *stubTmux) KillWindow(_ context.Context, _ string, window string) error 
 	delete(s.windows, window)
 	s.killed = append(s.killed, window)
 	return nil
+}
+
+func (s *stubTmux) InterruptWindowInstance(ctx context.Context, win tmux.Window, key string) error {
+	return s.SendKey(ctx, "", win.ID, key)
+}
+
+func (s *stubTmux) CloseWindowInstance(ctx context.Context, win tmux.Window) error {
+	if s.resetCloseErr != nil {
+		return s.resetCloseErr
+	}
+	return s.KillWindow(ctx, "", win.ID)
 }
 
 func (s *stubTmux) StopPipePane(context.Context, string, string) error { return nil }

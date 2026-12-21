@@ -43,12 +43,17 @@ func bindWebListener(addr string) (net.Listener, error) {
 	return listener, nil
 }
 
+type webDaemon interface {
+	webapi.PauseStateAccessor
+	webapi.AgentResetter
+}
+
 // startWebServer wires all HTTP routes onto listener and starts serving in a
 // background goroutine. Returns the server (call Shutdown to stop it) and a
 // buffered error channel that receives a non-nil error if the server crashes
 // (closed when the goroutine exits). The actual listen address is logged —
 // useful when the listener was bound with port 0.
-func startWebServer(listener net.Listener, store *conversation.Store, trackerStore *trackerstore.Store, issueLabels []string, maxActive int, projectDir string, registry *agentcfg.Registry, dirSess *directorsess.Store, dirRuntime webapi.DirectorRuntime, tmuxSession string, mon webapi.WorkingMonitor, daemon webapi.PauseStateAccessor, llmClient *llm.Client, usageFetcher *webapi.UsageFetcher, codexUsageFetcher *webapi.CodexUsageFetcher, logger *slog.Logger) (*http.Server, <-chan error, error) {
+func startWebServer(listener net.Listener, store *conversation.Store, trackerStore *trackerstore.Store, issueLabels []string, maxActive int, projectDir string, registry *agentcfg.Registry, dirSess *directorsess.Store, dirRuntime webapi.DirectorRuntime, tmuxSession string, mon webapi.WorkingMonitor, daemon webDaemon, llmClient *llm.Client, usageFetcher *webapi.UsageFetcher, codexUsageFetcher *webapi.CodexUsageFetcher, logger *slog.Logger) (*http.Server, <-chan error, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/status", buildStatusHandler(trackerStore, registry, issueLabels, maxActive, daemon, logger))
 	mux.Handle("POST /api/push", buildPushHandler(projectDir, logger))
@@ -57,10 +62,13 @@ func startWebServer(listener net.Listener, store *conversation.Store, trackerSto
 	mux.Handle("/api/pause", webapi.PauseHandler(daemon, logger))
 	mux.Handle("/api/issue/", buildIssueDetailHandler(trackerStore, registry, logger))
 	mux.Handle("PATCH /api/issue/{id}", buildIssueRuntimeHandler(trackerStore, registry, logger))
+	if daemon != nil {
+		mux.Handle("POST /api/issue/{id}/reset-agent", webapi.AgentResetHandler(daemon, logger))
+	}
 	mux.Handle("GET /api/runtimes", webapi.RuntimesHandler(registry, logger))
 	mux.Handle("/api/attachment/", webapi.AttachmentHandler(trackerStore, logger))
 	mux.Handle("/api/agents/search", buildAgentSearchHandler(trackerStore, issueLabels, logger))
-	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, store, registry, issueLabels, tmuxSession, logger))
+	mux.Handle("/api/agents", buildAgentsHandler(trackerStore, store, registry, issueLabels, tmuxSession, logger, daemon))
 	agentLocks := &webapi.AgentWindowLocks{}
 	mux.Handle("POST /api/agents/{name}/answer-prompt", webapi.AgentAnswerPromptHandler(tmux.New(), tmuxSession, agentLocks, logger))
 	// Card workers have no director session: this runtime only drives keystrokes.
@@ -158,9 +166,9 @@ func buildIssueRuntimeHandler(store *trackerstore.Store, registry *agentcfg.Regi
 	return webapi.IssueRuntimeHandler(registry, lister, logger)
 }
 
-func buildAgentsHandler(store *trackerstore.Store, convStore *conversation.Store, registry *agentcfg.Registry, issueLabels []string, tmuxSession string, logger *slog.Logger) http.Handler {
+func buildAgentsHandler(store *trackerstore.Store, convStore *conversation.Store, registry *agentcfg.Registry, issueLabels []string, tmuxSession string, logger *slog.Logger, resetter webapi.AgentResetter) http.Handler {
 	lister := &webapi.StoreLister{Store: store, IssueLabels: issueLabels, Registry: registry}
-	return webapi.AgentsHandler(tmux.New(), tmuxSession, lister, logger, webapi.WithUsageLimits(convStore))
+	return webapi.AgentsHandler(tmux.New(), tmuxSession, lister, logger, webapi.WithUsageLimits(convStore), webapi.WithAgentResets(resetter))
 }
 
 func buildAgentSearchHandler(store *trackerstore.Store, issueLabels []string, logger *slog.Logger) http.Handler {

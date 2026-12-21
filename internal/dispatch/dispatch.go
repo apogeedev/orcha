@@ -103,6 +103,8 @@ type TmuxClient interface {
 	SendPrompt(ctx context.Context, session, window, prompt string) error
 	SendPromptVerified(ctx context.Context, session, window, prompt string, verify func(context.Context) (bool, error)) error
 	KillWindow(ctx context.Context, session, window string) error
+	InterruptWindowInstance(ctx context.Context, win tmux.Window, key string) error
+	CloseWindowInstance(ctx context.Context, win tmux.Window) error
 	StopPipePane(ctx context.Context, session, window string) error
 	// SendKey sends one named tmux key (e.g. "Escape"), not literal text.
 	SendKey(ctx context.Context, session, window, key string) error
@@ -209,12 +211,13 @@ const (
 // It is disposable: after a daemon restart the map is rebuilt from tmux and
 // bdd state on the first reconciliation pass.
 type worker struct {
-	cardID   string
-	window   string // tmux window ID (@N)
-	role     string
-	agent    *agentcfg.Agent
-	kind     workerKind
-	spawning bool // bootstrap goroutine still delivering the kickoff
+	cardID          string
+	window          string // tmux window ID (@N)
+	role            string
+	agent           *agentcfg.Agent
+	kind            workerKind
+	spawning        bool // bootstrap goroutine still delivering the kickoff
+	cancelBootstrap context.CancelCauseFunc
 
 	lastPane       string
 	lastPaneChange time.Time
@@ -246,6 +249,8 @@ const (
 	// normal-stop turn finish, but its OpenCode session is still resolvable.
 	// A fresh window continues the SAME session rather than starting over.
 	resumeContinue
+	// resumeReset restarts an operator-reset implementation in its existing worktree.
+	resumeReset
 )
 
 // resumeItem is derived fresh on every reconciliation pass; there is no
@@ -295,8 +300,9 @@ const (
 // dispatch even when it lacks the filter labels, e.g. after the operator
 // changes the filter between daemon runs).
 type passActions struct {
-	resumes []resumeItem
-	reviews []bdd.Card
+	resumes      []resumeItem
+	reviews      []bdd.Card
+	resetReviews []bdd.Card
 }
 
 // RuntimeErrorStore exposes the structured runtime-error events the OpenCode
@@ -378,6 +384,7 @@ type Dispatcher struct {
 	exitExcused map[string]bool
 
 	reconcileMu sync.Mutex
+	resets      map[string]agentReset // protected by reconcileMu
 	paused      atomic.Bool
 	spawns      sync.WaitGroup
 
@@ -471,7 +478,12 @@ func New(cfg Config, store Store, classifier Classifier, discoverer RoleDiscover
 		gitRun = cfg.GitRun
 	}
 
+	resets, err := loadAgentResets(cfg.ProjectDir)
+	if err != nil {
+		return nil, err
+	}
 	return &Dispatcher{
+		resets:     resets,
 		cfg:        cfg,
 		store:      store,
 		classifier: classifier,
@@ -576,7 +588,11 @@ func (d *Dispatcher) Reconcile(ctx context.Context) error {
 	}
 
 	var acts passActions
+	resetting := d.reconcileAgentResets(ctx, windows, &acts)
 	for _, c := range inProgress {
+		if resetting[c.ID] {
+			continue
+		}
 		if hasLabel(c.Labels, humanLabel) {
 			continue
 		}
