@@ -16,6 +16,17 @@ const (
 
 	claudeLimitLine = `{"type":"assistant","timestamp":"2026-01-02T03:04:05.000Z","error":"rate_limit","isApiErrorMessage":true,"apiErrorStatus":429,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"You've hit your limit · resets 3:30pm (America/New_York)"}]}}`
 	claudeUserLine  = `{"type":"user","message":{"role":"user","content":"hello"}}`
+
+	claudeWrapUpLine     = `{"type":"user","isMeta":true,"turnCompanion":true,"usageLimitNote":"wrap_up","timestamp":"2026-01-02T03:04:05.000Z","message":{"role":"user","content":"[Usage limit reached; a short grace allowance remains, then this turn is cut off without warning. Wrap up now.]"}}`
+	claudeThinkingLine   = `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hmm"}]}}`
+	claudeToolCallLine   = `{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`
+	claudeToolResultLine = `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`
+	claudeMidTextLine    = `{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Saving progress."}]}}`
+	claudeNoStopLine     = `{"type":"assistant","message":{"role":"assistant","stop_reason":null,"content":[{"type":"text","text":"Saving progress."}]}}`
+	claudeEndTurnLine    = `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Stopping here."}]}}`
+	claudeMetaLine       = `{"type":"user","isMeta":true,"message":{"role":"user","content":"Caveat: local command"}}`
+	claudeSystemLine     = `{"type":"system","subtype":"informational","content":"Usage limit reached · set to continue automatically at 9pm"}`
+	claudeAutoLine       = `{"type":"user","isMeta":true,"origin":{"kind":"auto-continuation"},"promptSource":"system","message":{"role":"user","content":"Your claude.ai usage limit has reset. Continue the task."}}`
 )
 
 func decodeRuntimeError(t *testing.T, ev MessageEvent) runtimeErrorPayload {
@@ -92,10 +103,62 @@ func TestClaudeRateLimitLine(t *testing.T) {
 	}
 }
 
+func TestClaudeWrapUpLine(t *testing.T) {
+	for name, line := range map[string]string{
+		"note and text": claudeWrapUpLine,
+		"text only":     strings.Replace(claudeWrapUpLine, `"usageLimitNote":"wrap_up",`, ``, 1),
+		"text block": strings.NewReplacer(`"usageLimitNote":"wrap_up",`, ``, `"content":"[Usage`, `"content":[{"type":"text","text":"[Usage`,
+			`Wrap up now.]"`, `Wrap up now.]"}]`).Replace(claudeWrapUpLine),
+		"note only": strings.Replace(claudeWrapUpLine, "[Usage limit reached;", "[Reworded;", 1),
+	} {
+		events := parseClaudeEvents([]byte(line + "\n"))
+		if len(events) != 1 {
+			t.Fatalf("%s: events = %+v, want one", name, events)
+		}
+		p := decodeRuntimeError(t, events[0])
+		if p.Runtime != "claude" || p.Code != "usage_limit_wrap_up" || p.Name != "Usage limit reached" || p.Message == "" {
+			t.Errorf("%s: payload = %+v", name, p)
+		}
+		for _, text := range []string{events[0].PayloadJSON, events[0].RenderedText, RenderClaudeJSONL([]byte(line))} {
+			if strings.Contains(text, "grace allowance") {
+				t.Errorf("%s: injected prompt kept in %q", name, text)
+			}
+		}
+		if want := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC); !events[0].Ts.Equal(want) {
+			t.Errorf("%s: Ts = %s, want %s", name, events[0].Ts, want)
+		}
+	}
+
+	// The same text typed by a person, or another meta row, is a user message.
+	for _, line := range []string{
+		strings.NewReplacer(`"isMeta":true,`, ``, `"usageLimitNote":"wrap_up",`, ``).Replace(claudeWrapUpLine),
+		strings.Replace(claudeWrapUpLine, `"isMeta":true,`, ``, 1),
+		claudeMetaLine,
+		claudeAutoLine,
+	} {
+		events := parseClaudeEvents([]byte(line + "\n"))
+		if len(events) != 1 || events[0].Role != "user" || events[0].PayloadJSON != line {
+			t.Errorf("%s produced %+v, want one unchanged user event", line, events)
+		}
+	}
+}
+
 func TestActiveUsageLimit(t *testing.T) {
 	claude := func(lines ...string) []MessageEvent { return parseClaudeEvents([]byte(strings.Join(lines, "\n"))) }
 	codex := func(lines ...string) []MessageEvent { return parseCodexEvents([]byte(strings.Join(lines, "\n"))) }
 	row := func(role string) MessageEvent { return MessageEvent{Role: role, PayloadJSON: `{}`} }
+	// wrapUp is a turn that got the wrap-up prompt at seq 3, then lines.
+	wrapUp := func(lines ...string) []MessageEvent {
+		return claude(append([]string{claudeUserLine, claudeToolCallLine, claudeWrapUpLine}, lines...)...)
+	}
+	longTurn := func(pairs int) []string {
+		var lines []string
+		for range pairs {
+			lines = append(lines, claudeToolCallLine, claudeToolResultLine)
+		}
+		return append(lines, claudeEndTurnLine)
+	}
+	pastedWrapUp := strings.NewReplacer(`"isMeta":true,`, ``, `"usageLimitNote":"wrap_up",`, ``).Replace(claudeWrapUpLine)
 
 	for _, tc := range []struct {
 		name     string
@@ -116,6 +179,25 @@ func TestActiveUsageLimit(t *testing.T) {
 			`{"type":"user","message":{"role":"user","content":"<command-name>/rate-limit-options</command-name>"}}`,
 			`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<local-command-stdout></local-command-stdout>"}]}}`,
 		), "claude", 2},
+		{"claude auto-continuation after the limit", claude(claudeUserLine, claudeLimitLine, claudeAutoLine), "", 0},
+		{"claude finished turn after the limit", claude(claudeUserLine, claudeLimitLine, claudeEndTurnLine), "", 0},
+		{"claude finished turn without a limit", claude(claudeUserLine, claudeToolCallLine, claudeToolResultLine, claudeEndTurnLine), "", 0},
+		{"wrap-up finished", wrapUp(claudeToolResultLine, claudeThinkingLine, claudeMidTextLine, claudeToolCallLine, claudeToolResultLine, claudeEndTurnLine), "claude", 3},
+		{"wrap-up finished, then local rows", wrapUp(claudeEndTurnLine, claudeSystemLine, claudeMetaLine), "claude", 3},
+		{"wrap-up just injected", wrapUp(), "", 0},
+		{"wrap-up in a tool call", wrapUp(claudeToolCallLine), "", 0},
+		{"wrap-up after a tool result", wrapUp(claudeToolCallLine, claudeToolResultLine), "", 0},
+		{"wrap-up in reasoning", wrapUp(claudeThinkingLine), "", 0},
+		{"wrap-up text before a tool call", wrapUp(claudeMidTextLine), "", 0},
+		{"wrap-up text without a stop reason", wrapUp(claudeNoStopLine), "", 0},
+		{"wrap-up then auto-continuation", wrapUp(claudeEndTurnLine, claudeAutoLine), "", 0},
+		{"wrap-up then a finished auto-continuation", wrapUp(claudeEndTurnLine, claudeAutoLine, claudeEndTurnLine), "", 0},
+		{"wrap-up then new prompt", wrapUp(claudeEndTurnLine, claudeUserLine), "", 0},
+		{"wrap-up then a finished new turn", wrapUp(claudeEndTurnLine, claudeUserLine, claudeEndTurnLine), "", 0},
+		{"wrap-up cut off by a hard limit", wrapUp(claudeToolCallLine, claudeToolResultLine, claudeLimitLine), "claude", 6},
+		{"wrap-up in a long turn", wrapUp(longTurn(90)...), "claude", 3},
+		{"wrap-up beyond the scan cap", wrapUp(longTurn(usageLimitScanRows)...), "", 0},
+		{"pasted wrap-up text", claude(pastedWrapUp, claudeEndTurnLine), "", 0},
 		{"opencode error", []MessageEvent{{Role: RoleRuntimeError, PayloadJSON: `{"type":"runtime_error","name":"APIError","statusCode":429}`}}, "", 0},
 		{"assistant after", append(codex(codexLimitLine), row("assistant")), "", 0},
 		{"reasoning after", append(codex(codexLimitLine), row("reasoning")), "", 0},

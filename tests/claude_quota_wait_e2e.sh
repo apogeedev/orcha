@@ -14,13 +14,15 @@
 # are a fake `claude` (tests/testdata/fake_claude_quota/claude) that paints
 # the menu and logs every keystroke it receives. No real account is used.
 #
-# TWO TEST SEAMS WITHOUT TOUCHING PRODUCTION CODE. The daemon reads Claude
-# usage from a hardcoded endpoint (cached for 2 minutes) and its stuck
-# threshold is a 10-minute constant, with no config or environment override.
+# TEST SEAMS WITHOUT TOUCHING PRODUCTION CODE. The daemon reads Claude
+# usage from a hardcoded endpoint (cached for 2 minutes), its stuck threshold
+# is a 10-minute constant and it continues a limit only once it is 5 minutes
+# old, with no config or environment override.
 # The harness builds its OWN copy of the daemon with `go build -overlay`,
-# swapping in patched copies of internal/webapi/usage.go and
-# internal/dispatch/dispatch.go generated under /tmp: the usage endpoint points
-# at a local mock, the usage cache TTL is 1s and the stuck threshold is 6s.
+# swapping in patched copies of internal/webapi/usage.go,
+# internal/dispatch/dispatch.go and internal/dispatch/quota_wait.go generated
+# under /tmp: the usage endpoint points at a local mock, the usage cache TTL is
+# 1s, the stuck threshold is 6s and the minimum limit age is 1s.
 # Nothing in the repository is modified, and the build fails loudly if the
 # patched constants are no longer found.
 #
@@ -122,6 +124,9 @@ patches = {
         (r'DefaultStuckThreshold = 10 \* time\.Minute',
          'DefaultStuckThreshold = %s * time.Second' % stuck),
     ],
+    "internal/dispatch/quota_wait.go": [
+        (r'quotaContinueMinAge = 5 \* time\.Minute', 'quotaContinueMinAge = 1 * time.Second'),
+    ],
 }
 replace = {}
 os.makedirs(out, exist_ok=True)
@@ -139,7 +144,7 @@ json.dump({"Replace": replace}, open(os.path.join(out, "overlay.json"), "w"))
 PY
 (cd "$REPO_ROOT" && go build -overlay "${LOG_DIR}/overlay/overlay.json" -o "$ORCHA_BIN" ./cmd/orcha) \
   || fail "go build with the overlay failed"
-note "built $ORCHA_BIN (usage -> 127.0.0.1:${MOCK_PORT}, stuck threshold ${STUCK_THRESHOLD_S}s, usage TTL 1s)"
+note "built $ORCHA_BIN (usage -> 127.0.0.1:${MOCK_PORT}, stuck threshold ${STUCK_THRESHOLD_S}s, usage TTL 1s, minimum limit age 1s)"
 
 # ---------------------------------------------------------------------------
 step "start the mocked Claude usage endpoint"

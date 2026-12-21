@@ -98,6 +98,34 @@ func TestAgentsQuotaStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("finished wrap-up turn", func(t *testing.T) {
+		store := openWebAPITestStore(t)
+		if err := store.AppendSyntheticMessages(context.Background(), "orcha-123", []conversation.MessageEvent{
+			{Role: conversation.RoleRuntimeError, PayloadJSON: `{"type":"runtime_error","runtime":"claude","name":"Usage limit reached","code":"usage_limit_wrap_up","message":"wrap up"}`},
+			{Role: "tool_call", PayloadJSON: `{}`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		get := func() Agent {
+			agents := getAgents(t, newTmux("❯ \n"), &fakeLister{inFlight: []Record{record}}, WithUsageLimits(store))
+			if len(agents) != 1 {
+				t.Fatalf("agents = %#v", agents)
+			}
+			return agents[0]
+		}
+		if a := get(); a.Status != "running" || a.UsageLimit != nil {
+			t.Fatalf("still wrapping up: status = %q, usageLimit = %+v; want running and none", a.Status, a.UsageLimit)
+		}
+		if err := store.AppendSyntheticMessages(context.Background(), "orcha-123", []conversation.MessageEvent{
+			{Role: "assistant", PayloadJSON: `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Stopping here."}]}}`},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if a := get(); a.Status != "quota" || a.UsageLimit == nil || a.UsageLimit.Provider != "claude" {
+			t.Fatalf("status = %q, usageLimit = %+v; want quota from claude", a.Status, a.UsageLimit)
+		}
+	})
+
 	t.Run("permission prompt still input", func(t *testing.T) {
 		store := openWebAPITestStore(t)
 		seedClaudeUsageLimit(t, store, "orcha-123")

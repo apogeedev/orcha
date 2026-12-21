@@ -23,6 +23,11 @@ const quotaContinuePrompt = "go on"
 // usage-limit menu to close after Escape before giving up for this pass.
 const quotaEscapeTimeout = 3 * time.Second
 
+// quotaContinueMinAge is how old a limit must be before it is continued.
+// Claude usage is cached for a couple of minutes, so right after a limit it can
+// still read below 100%, and a continuation would only hit the limit again.
+const quotaContinueMinAge = 5 * time.Minute
+
 // maxClaudeQuotaReset bounds a parsed reset time. Claude's longest usage
 // window is seven days, so a later reset is a stale one parsed into the
 // future (e.g. a yearless reset that already passed) and falls back instead.
@@ -37,7 +42,8 @@ const (
 // It reports true when the worker is quota-waiting, in which case the caller
 // must skip every recycle path: the live window holds the conversation, so
 // the worker keeps its window, session and card claim, and orcha sends one
-// continuation once usage drops below 100%.
+// continuation once usage drops below 100% and the limit is at least
+// quotaContinueMinAge old.
 //
 // visible is the worker's visible pane, already known not to await a human.
 func (d *Dispatcher) superviseClaudeQuota(ctx context.Context, c bdd.Card, w *worker, visible string) bool {
@@ -143,6 +149,9 @@ func (d *Dispatcher) continueAfterQuota(ctx context.Context, c bdd.Card, w *work
 	limit := d.activeClaudeUsageLimit(ctx, c.ID)
 	if limit == nil {
 		return
+	}
+	if d.now().Sub(limit.Ts) < quotaContinueMinAge {
+		return // the usage reading may predate the limit; keep waiting
 	}
 	d.mu.Lock()
 	sent := w.quotaContinueSentFor == limit.Seq

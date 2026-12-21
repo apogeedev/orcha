@@ -526,3 +526,94 @@ func TestQuotaWaitReplacedLimitSwitchesSeq(t *testing.T) {
 		t.Fatalf("prompts = %v, want none when the Seq changed under us", prompts)
 	}
 }
+
+// Usage is cached, so right after a limit it can still read below 100%. The
+// continuation waits until the limit is quotaContinueMinAge old.
+func TestQuotaWaitHoldsContinuationForFreshLimit(t *testing.T) {
+	for _, pane := range []string{claudeReadyPane, claudeQuotaMenuPane} {
+		q := newQuotaHarness(t, claudeAt(99), true)
+		q.setPane(pane)
+		q.tmux.onKey = func(window, key string) {
+			if key == "Escape" {
+				q.tmux.panes[window] = claudeReadyPane
+			}
+		}
+		limit := claudeLimit(21)
+		limit.Ts = q.d.now()
+		q.limits.set(limit)
+
+		q.supervise()
+		q.advance(quotaContinueMinAge - time.Second)
+		q.supervise()
+		if keys, prompts := q.sent(); len(keys) != 0 || len(prompts) != 0 {
+			t.Fatalf("sent keys = %v, prompts = %v for a fresh limit, want none", keys, prompts)
+		}
+		if n := q.notesContaining("waiting for quota"); n != 1 || !q.w.quotaWaiting {
+			t.Fatalf("wait notes = %d, waiting = %v, want one and true", n, q.w.quotaWaiting)
+		}
+		q.assertKept(t)
+
+		q.advance(time.Second)
+		q.supervise()
+		q.supervise()
+		if _, prompts := q.sent(); len(prompts) != 1 || prompts[0] != "go on" {
+			t.Fatalf("prompts = %v, want one \"go on\"", prompts)
+		}
+	}
+}
+
+// A wrap-up turn goes through the real store: no limit while Claude is still
+// working, a quota wait past the watchdog threshold once the turn finished,
+// one continuation when usage frees up, and none after Claude resumed itself.
+func TestQuotaWaitWrapUpTurn(t *testing.T) {
+	const (
+		prompt   = `{"type":"user","message":{"role":"user","content":"hello"}}`
+		toolCall = `{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`
+		endTurn  = `{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Stopping here."}]}}`
+		auto     = `{"type":"user","isMeta":true,"origin":{"kind":"auto-continuation"},"message":{"role":"user","content":"Continue the task."}}`
+		wrapUp   = `{"type":"runtime_error","runtime":"claude","name":"Usage limit reached","code":"usage_limit_wrap_up","message":"wrap up"}`
+	)
+	for _, resumed := range []bool{false, true} {
+		usage := claudeAt(99)
+		f := newClaudeLimitFixture(t)
+		f.h.d.cfg.Usage = usage
+		f.h.tmux.panes[f.w.window] = claudeReadyPane
+		prompts := func() int {
+			f.h.tmux.mu.Lock()
+			defer f.h.tmux.mu.Unlock()
+			return len(f.h.tmux.prompts[f.w.window])
+		}
+
+		limit := row(conversation.RoleRuntimeError, wrapUp)
+		limit.Ts = f.h.d.now().Add(-time.Hour)
+		f.appendRows(row("user", prompt), limit, row("tool_call", toolCall))
+		f.supervise()
+		f.assertNotRecycled(t, "still wrapping up")
+		if n := prompts(); n != 0 {
+			t.Fatalf("prompts while wrapping up = %d, want 0", n)
+		}
+
+		usage.set(agentcfg.FamilyClaude, 100)
+		f.appendRows(row("tool_result", `{}`), row("assistant", endTurn))
+		for range 5 {
+			f.supervise()
+			f.h.advance(4 * time.Minute)
+		}
+		f.assertWaiting(t, "wrapped up")
+		if n := prompts(); n != 0 {
+			t.Fatalf("prompts at full usage = %d, want 0", n)
+		}
+
+		want := 1
+		if resumed {
+			f.appendRows(row("user", auto))
+			want = 0
+		}
+		usage.set(agentcfg.FamilyClaude, 99)
+		f.supervise()
+		f.supervise()
+		if n := prompts(); n != want {
+			t.Fatalf("resumed %v: prompts = %d, want %d", resumed, n, want)
+		}
+	}
+}

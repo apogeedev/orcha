@@ -350,6 +350,13 @@ Process supervision remains necessary:
   as a missing/abandoned runtime and reconciled through the table above;
 - rate limits delay dispatch for that runtime without changing durable card
   state;
+- a Claude worker stopped on its usage limit keeps its window, session and
+  claim and waits for quota. This covers a turn that failed on the limit and a
+  turn that Claude wrapped up normally after its "usage limit reached" notice;
+  a wrap-up counts only once that turn has finished. The daemon sends one
+  "go on" when usage is known to be below 100% and the limit is at least 5
+  minutes old, and nothing if a new prompt or Claude's own auto-continuation
+  already moved the session on;
 - pending TUI input may be nudged by the runtime adapter;
 - repeated spawn, worktree, or finalization failure is escalated with
   `HumanCard` and a diagnostic note.

@@ -353,7 +353,7 @@ type jsonlContentBlock struct {
 }
 
 func renderJSONLEvent(b *strings.Builder, line []byte) {
-	if limit, ok := claudeRateLimitError(line); ok {
+	if limit, ok := claudeUsageLimitError(line); ok {
 		b.WriteString(limit.rendered())
 		return
 	}
@@ -563,7 +563,7 @@ func claudeLineToEvent(line []byte) (MessageEvent, bool) {
 		}
 	}
 
-	if limit, ok := claudeRateLimitError(line); ok {
+	if limit, ok := claudeUsageLimitError(line); ok {
 		return MessageEvent{
 			Role:         RoleRuntimeError,
 			PayloadJSON:  limit.json(),

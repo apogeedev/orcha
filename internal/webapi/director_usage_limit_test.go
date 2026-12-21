@@ -177,6 +177,25 @@ func TestDirectorUsageLimit(t *testing.T) {
 	}
 }
 
+// A Claude turn that wrapped up normally after the usage-limit notice reports
+// the limit once it has finished, until Claude continues by itself.
+func TestDirectorUsageLimit_ClaudeWrapUp(t *testing.T) {
+	f := newUsageLimitFixture(t, "claude")
+	f.ingest(
+		`{"type":"user","message":{"role":"user","content":"hello"}}`,
+		`{"type":"user","isMeta":true,"usageLimitNote":"wrap_up","message":{"role":"user","content":"[Usage limit reached; a short grace allowance remains."}}`,
+		`{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`,
+	)
+	f.check("")
+	f.ingest(
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`,
+		`{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Stopping here."}]}}`,
+	)
+	f.check("claude")
+	f.ingest(`{"type":"user","isMeta":true,"origin":{"kind":"auto-continuation"},"message":{"role":"user","content":"Continue the task."}}`)
+	f.check("")
+}
+
 func TestDirectorUsageLimit_CodexObjectErrorInfo(t *testing.T) {
 	f := newUsageLimitFixture(t, "codex")
 	f.ingest(`{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"stream failed","codex_error_info":{"response_stream_disconnected":{"http_status_code":502}}}}}`)
