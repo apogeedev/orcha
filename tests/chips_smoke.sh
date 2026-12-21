@@ -55,11 +55,11 @@ smoke_role_rune qa "[role] QA — smoke — verification" \
 smoke_conventions_rune "Throwaway conventions for the chips smoke test."
 
 # max-active=1: keeps the negative-case card (below) parked in Ready rather
-# than dispatched. Dispatch always assigns default runtime:/model:/effort:
-# labels on claim (persistAgentLabels, spawn.go), even when the classifier's
-# LLM endpoint is unreachable, so the only way to observe a truly bare card
-# is one that never gets claimed at all.
-smoke_write_config 1 "$(smoke_fake_agent_yaml "${LOG_DIR}/bin")" 2s
+# than dispatched. Dispatch writes runtime:/model:/effort: labels at launch, so the
+# negative fixture must stay queued.
+smoke_write_config 1 "$(smoke_fake_agent_yaml "${LOG_DIR}/bin")
+    model: opus
+    effort: high" 2s
 note "config written: $CONFIG_PATH"
 
 # ---------------------------------------------------------------------------
@@ -68,11 +68,11 @@ step "start 'orcha daemon' in detached tmux session $DAEMON_SESSION"
 smoke_start_daemon
 
 # ---------------------------------------------------------------------------
-step "dispatch a card pre-labeled role:/runtime:/model:/effort:"
+step "dispatch a card with explicit role and agent labels"
 # ---------------------------------------------------------------------------
 IMPL_ID=$(sbdd_create "Print a hello banner" \
   "Print hello from the chips smoke test." 2 \
-  role:programmer runtime:claude model:opus effort:high)
+  role:programmer agent:claude)
 [[ -n "$IMPL_ID" ]] || fail "could not create the labeled card"
 note "labeled card: $IMPL_ID"
 
@@ -84,11 +84,11 @@ note "dispatched window: $WIN_NAME"
 poll_until 20 1 "card $IMPL_ID to be in_progress" \
   sbdd_status_is "$IMPL_ID" in_progress
 
-for label in role:programmer runtime:claude model:opus effort:high; do
-  sbdd_has_label "$IMPL_ID" "$label" \
-    || fail "$IMPL_ID lost the pre-existing label $label after dispatch"
+for label in role:programmer agent:claude runtime:claude model:opus effort:high; do
+  poll_until 20 1 "$IMPL_ID to carry $label after launch" \
+    sbdd_has_label "$IMPL_ID" "$label"
 done
-note "dispatched card still carries role:/runtime:/model:/effort: labels (acceptance #2)"
+note "dispatch preserved role:/agent: and recorded runtime:/model:/effort:"
 
 # ---------------------------------------------------------------------------
 step "negative case: a card with no runtime: label"
@@ -96,7 +96,7 @@ step "negative case: a card with no runtime: label"
 # max-active=1 is already saturated by the dispatched card above, so this one
 # is parked in Ready and never claimed/dispatched — the only state in which a
 # card can still have zero role:/runtime:/model:/effort: labels (dispatch
-# always assigns defaults on claim, see the note above smoke_write_config).
+# records launch metadata after spawning).
 NO_RUNTIME_ID=$(sbdd_create "Untouched card, no runtime label" \
   "Exists only to prove the API/chip omit a runtime with no runtime: label." 3)
 [[ -n "$NO_RUNTIME_ID" ]] || fail "could not create the no-runtime card"
@@ -136,6 +136,8 @@ for col in groups.values():
             found = issue
 if found is None:
     sys.exit("card %s not present in any /api/status column" % want_id)
+if found.get("agentOverride") != "claude":
+    sys.exit("agentOverride = %r, want 'claude'" % found.get("agentOverride"))
 if found.get("runtime") != "claude":
     sys.exit("runtime = %r, want 'claude'" % found.get("runtime"))
 if found.get("model") != "opus":
@@ -183,6 +185,8 @@ agents = resp if isinstance(resp, list) else resp.get("agents", [])
 found = next((a for a in agents if a.get("card_id") == want_id or a.get("issueId") == want_id), None)
 if found is None:
     sys.exit("card %s not present in /api/agents (agents: %r)" % (want_id, agents))
+if found.get("agentOverride") != "claude":
+    sys.exit("agentOverride = %r, want 'claude'" % found.get("agentOverride"))
 if found.get("runtime") != "claude":
     sys.exit("runtime = %r, want 'claude'" % found.get("runtime"))
 if found.get("model") != "opus":
@@ -204,6 +208,8 @@ python3 - "$ISSUE_RESP" <<'PYEOF' \
   || { printf '%s\n' "$ISSUE_RESP" >&2; fail "GET /api/issue/${IMPL_ID} did not carry model/effort"; }
 import json, sys
 data = json.loads(sys.argv[1])
+if data.get("agentOverride") != "claude":
+    sys.exit("agentOverride = %r, want 'claude'" % data.get("agentOverride"))
 if data.get("runtime") != "claude":
     sys.exit("runtime = %r, want 'claude'" % data.get("runtime"))
 if data.get("model") != "opus":

@@ -11,7 +11,7 @@
 # What it exercises:
 #   1. `orcha init` bootstraps a throwaway project (bdd workspace + git repo).
 #   2. `orcha daemon` (detached tmux window) reconciles bdd every pass.
-#   3. A card labeled `role:programmer` / `runtime:claude` is claimed and
+#   3. A card labeled `role:programmer` / `agent:claude` is claimed and
 #      dispatched into a tmux window named '[programmer] <card-id> ...'.
 #   4. The dispatched pane shows the 2.0 implementer kickoff prompt (rune
 #      preamble, `bdd show <id>`, the awaiting_review submission contract), and
@@ -22,8 +22,8 @@
 #   6. A `review-approved` verdict makes the daemon close the review card,
 #      merge-finalize the implementation, and close it.
 #   7. The closed card's worktree is swept and its worktree field cleared.
-#   8. A card with no `role:` / `runtime:` labels is routed by the local-LLM
-#      classifier, which persists its choice as labels.
+#   8. A card with no `role:` label is routed by the local-LLM classifier,
+#      which persists the role. Dispatch records the launched runtime family.
 #
 # Requirements: bdd, tmux, git, python3, curl, go (unless ORCHA_BIN is set).
 # Step 8 additionally needs a reachable llama-server; it is skipped when the
@@ -93,7 +93,7 @@ step "labeled card is claimed and dispatched to a [programmer] window"
 # ---------------------------------------------------------------------------
 IMPL_ID=$(sbdd_create "Print a hello banner" \
   "Print hello from the orcha daemon smoke test." 2 \
-  role:programmer runtime:claude)
+  role:programmer agent:claude)
 [[ -n "$IMPL_ID" ]] || fail "could not create the implementation card"
 note "implementation card: $IMPL_ID"
 
@@ -307,7 +307,7 @@ poll_until 90 5 "the worktree field on $IMPL_ID to be cleared" \
 note "worktree swept: $WORKTREE"
 
 # ---------------------------------------------------------------------------
-step "unlabeled card is classified and its role/runtime persisted as labels"
+step "unlabeled card is classified and dispatch records the classified role and launched family"
 # ---------------------------------------------------------------------------
 if [[ "$CLASSIFIER_AVAILABLE" != "1" ]]; then
   note "SKIP: llama endpoint unreachable at ${LLAMA_URL}"
@@ -328,12 +328,9 @@ labels = json.load(sys.stdin).get("labels", [])
 print(next((l.split(":", 1)[1] for l in labels if l.startswith("role:")), ""))')
   [[ -n "$ART_ROLE" ]] \
     || fail "classifier did not persist a role: label on $ART_ID"
-  sbdd show "$ART_ID" --json | python3 -c '
-import json, sys
-labels = json.load(sys.stdin).get("labels", [])
-sys.exit(0 if any(l.startswith("runtime:") for l in labels) else 1)' \
-    || fail "classifier did not persist a runtime: label on $ART_ID"
-  note "classifier persisted role:${ART_ROLE} and a runtime: label"
+  poll_until 20 1 "dispatch to record runtime:claude on $ART_ID" \
+    sbdd_has_label "$ART_ID" runtime:claude
+  note "classifier persisted role:${ART_ROLE}; dispatch recorded runtime:claude"
 
   case "$ART_WIN" in
     "[${ART_ROLE}] ${ART_ID}"*) ;;

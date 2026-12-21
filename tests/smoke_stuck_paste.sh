@@ -20,7 +20,7 @@
 #      and the worktree directory removed — i.e. dispatchable again.
 #
 # Requirements: bdd, tmux, git, python3, go (unless ORCHA_BIN is set).
-# No LLM is required: the card carries explicit role:/runtime: labels, so the
+# No LLM is required: the card carries explicit role:/agent: labels, so the
 # classifier never runs.
 #
 # Environment overrides:
@@ -66,7 +66,7 @@ step "create a card and wait for it to be claimed and dispatched"
 # ---------------------------------------------------------------------------
 CARD_ID=$(sbdd_create "Stuck kickoff recovery probe" \
   "Handled by a never-ready fake claude; the daemon must recover this card." 2 \
-  role:programmer runtime:claude)
+  role:programmer agent:claude)
 [[ -n "$CARD_ID" ]] || fail "could not create the probe card"
 note "probe card: $CARD_ID"
 

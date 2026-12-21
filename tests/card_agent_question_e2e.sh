@@ -3,7 +3,7 @@
 # the web API and the worker survives the stuck-pane watchdog (bdd orcha-ob4arx).
 #
 # Scenario (mirrors the bug report): default-agent is claude, no agent named
-# codex-x exists, and a card labelled role:programmer runtime:codex-x is
+# codex-x exists, and a card labelled role:programmer agent:codex-x is
 # dispatched. The real Claude Code worker is told to ask one single-select
 # question with 3 options.
 #
@@ -200,7 +200,7 @@ ORCHA_BIN="${LOG_DIR}/orcha"
 note "claude: $(claude --version)"
 
 # ---------------------------------------------------------------------------
-step "bootstrap isolated project and dispatch the runtime:codex-x card"
+step "bootstrap isolated project and dispatch the agent:codex-x card"
 # ---------------------------------------------------------------------------
 smoke_orcha_init
 smoke_conventions_rune "Throwaway test project. Do exactly what the card says and nothing else."
@@ -222,7 +222,7 @@ question \"Which fruit should the test use?\", header \"Fruit\", options with la
 Apple, Banana, Cherry in that order.
 After the answer arrives, reply with exactly CHOSEN=<label> and then stop.
 Do not edit files, do not run bdd, do not submit or update this card." \
-  2 role:programmer runtime:codex-x)
+  2 role:programmer agent:codex-x)
 [[ -n "$CARD" ]] || fail "could not create the card"
 note "card: $CARD"
 smoke_wait_window "$CARD" 60

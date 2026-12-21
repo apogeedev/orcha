@@ -304,8 +304,8 @@ note "director session: $SESSION_ID"
 # ---------------------------------------------------------------------------
 step "create the worker card (usage-limit menu) and the negative card (permission menu)"
 # ---------------------------------------------------------------------------
-WORKER_ID=$(sbdd_create "Quota wait probe" "Worker stopped on the usage limit (fake claude shows the usage-limit menu)." 2 role:programmer runtime:claude)
-PERM_ID=$(sbdd_create "Permission probe" "Worker on a genuine permission menu (the fake claude picks it from the card name)." 2 role:programmer runtime:claude)
+WORKER_ID=$(sbdd_create "Quota wait probe" "Worker stopped on the usage limit (fake claude shows the usage-limit menu)." 2 role:programmer agent:claude)
+PERM_ID=$(sbdd_create "Permission probe" "Worker on a genuine permission menu (the fake claude picks it from the card name)." 2 role:programmer agent:claude)
 [[ -n "$WORKER_ID" && -n "$PERM_ID" ]] || fail "could not create the probe cards"
 note "worker card: $WORKER_ID  permission card: $PERM_ID"
 smoke_wait_window "$WORKER_ID" 60

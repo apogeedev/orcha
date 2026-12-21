@@ -16,8 +16,7 @@
 #
 # Requirements: bdd, tmux, git, curl, python3, go (unless ORCHA_BIN is set),
 # and the claude CLI (the test skips cleanly without it). No LLM is needed:
-# the AC5 card carries explicit role:/runtime: labels, so the classifier never
-# runs.
+# the AC5 card has an explicit role, so the classifier never runs.
 #
 # Environment overrides:
 #   ORCHA_BIN         path to a pre-built orcha binary
@@ -40,6 +39,8 @@ fi
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=lib/orcha_smoke.sh
 source "${REPO_ROOT}/tests/lib/orcha_smoke.sh"
+# shellcheck source=lib/director_plan_approval.sh
+source "${REPO_ROOT}/tests/lib/director_plan_approval.sh"
 
 LLAMA_URL=${LLAMA_URL:-http://127.0.0.1:8083}
 CLASSIFIER_MODEL=${CLASSIFIER_MODEL:-gemma-4-e4b}
@@ -242,21 +243,22 @@ smoke_orcha_init
 # Roles are runes in 2.0. AC5's card is labeled role:programmer explicitly, so
 # this rune is only what a realistic project would have.
 smoke_role_rune programmer "[role] Programmer — working-indicator e2e" \
-  "Role rune for programmer work in the working-indicator e2e test."
+  "Follow the test card description. Leave the card in progress and do not use bdd."
 smoke_conventions_rune "Throwaway conventions for the working indicator e2e test."
 
-# AC4 needs claude-director with permission-mode: auto so Bash tool calls raise
+# AC4 needs claude-director with permission_mode: auto so Bash tool calls raise
 # permission_request events.
 smoke_write_config 1 "$(cat <<'YAML'
 agents:
   - name: claude-director
-    permission-mode: auto
+    permission_mode: auto
 YAML
 )"
 
 # ---------------------------------------------------------------------------
 step "start 'orcha daemon --web-addr 127.0.0.1:0' in detached tmux session"
 # ---------------------------------------------------------------------------
+pa_claude_accept_trust_dialog "$(pa_resolved_dir "$PROJECT_DIR")"
 smoke_start_daemon
 
 poll_until 15 1 "GET /api/director/configs to return 200" \
@@ -266,7 +268,7 @@ note "API is up"
 # AC1 + AC2 + AC3: director Working indicator (running → idle → running resets)
 # ---------------------------------------------------------------------------
 # Use a long prompt to keep the agent busy long enough to observe "running".
-LONG_PROMPT="List the numbers from 1 to 30, one per line (just the numbers, no extra text). This is an automated e2e test."
+LONG_PROMPT="List the numbers from 1 to 200, one per line (just the numbers, no extra text). This is an automated e2e test."
 
 step "AC1/AC2/AC3: create director session with a long-running prompt"
 
@@ -308,16 +310,19 @@ while (( $(date +%s) < DEADLINE )); do
     note "  working.elapsedSeconds=${E}"
     if (( ELAPSED_SAMPLE_1 < 0 )); then
       ELAPSED_SAMPLE_1=$E
-    elif (( GOT_TWO_SAMPLES == 0 )); then
+    elif (( E > ELAPSED_SAMPLE_1 )); then
       ELAPSED_SAMPLE_2=$E
       GOT_TWO_SAMPLES=1
     fi
+  else
+    # Elapsed time restarts after an idle interval. Sample one active burst.
+    ELAPSED_SAMPLE_1=-1
   fi
   # Exit only once we have seen windowStatus=running AND collected two elapsed samples.
   if [[ "$SAW_RUNNING" == "1" && "$GOT_TWO_SAMPLES" == "1" ]]; then
     break
   fi
-  sleep 2
+  sleep 1
 done
 
 [[ "$SAW_RUNNING" == "1" ]] \
@@ -423,7 +428,7 @@ note "AC3 PASS: elapsedSeconds=${NEW_ELAPSED} (reset near 0 at start of new burs
 # AC4: pending prompt / AskUserQuestion shows "attention", not "running"
 # ---------------------------------------------------------------------------
 # A separate session with a Bash command will hit the permission gate
-# (permission-mode: auto).  While waiting for user approval the window
+# (permission_mode: auto).  While waiting for user approval the window
 # status must be "attention" and working.active must be false.
 
 step "AC4: create session that will trigger Bash permission gate"
@@ -477,13 +482,12 @@ if [[ "$RUN_WORKER_AC5" != "1" ]]; then
 else
   step "AC5: create a worker card and observe the working field in conversation messages"
 
-  # role: and runtime: labels are authoritative in 2.0, so the LLM classifier
-  # never runs for this card and no llama server is needed.
+  # The explicit role bypasses the LLM classifier.
   # Director sessions do NOT consume dispatch slots (only worker windows count
   # against dispatch.max-active), so max-active:1 poses no conflict here.
   WORKER_ID=$(sbdd_create "Count from 1 to 30 slowly" \
     "Print each number from 1 to 30, one per line, taking your time. This is an automated working-indicator e2e test." 2 \
-    role:programmer runtime:claude)
+    role:programmer agent:claude)
   [[ -n "$WORKER_ID" ]] || fail "could not create the AC5 worker card"
   note "worker card: $WORKER_ID"
 
@@ -493,8 +497,9 @@ else
     bash -c "tmux list-windows -t '$TARGET_SESSION' -F '#{window_name}' 2>/dev/null \
              | grep -qE '${WORKER_ID}'"
 
-  WORKER_WIN=$(tmux list-windows -t "$TARGET_SESSION" -F '#{window_name}' 2>/dev/null \
-    | grep "$WORKER_ID" | head -1)
+  WORKER_NAME=$(smoke_window_for "$WORKER_ID")
+  [[ -n "$WORKER_NAME" ]] || fail "no dispatch window resolved for $WORKER_ID"
+  WORKER_WIN=$(tmux display-message -p -t "$TARGET_SESSION:=$WORKER_NAME" '#{window_id}')
   note "dispatch window: $WORKER_WIN"
 
   # Poll GET /api/conversation/{bdID}/messages for working.active==true.
@@ -518,10 +523,7 @@ else
     || { tail -20 "$DAEMON_LOG" >&2; fail "AC5 FAIL: worker conversation working.active never became true for $WORKER_ID"; }
   note "worker conversation shows working.active=true"
 
-  # Wait for the worker pane to go static (same pane-static approach as AC2):
-  # capture-pane -S -50 on the worker tmux window, stable for 4 consecutive
-  # seconds.  WORKER_WIN is the window name (not @N ID), so we pass the project
-  # session name for targeting.
+  # Wait for four consecutive seconds with an unchanged pane checksum.
   note "  waiting for worker pane to go static (up to 90s)…"
   WORKER_PANE_STATIC_AT=$(wait_for_pane_static "$TARGET_SESSION" "$WORKER_WIN" 90 4) \
     || { tail -20 "$DAEMON_LOG" >&2; fail "AC5 FAIL: worker pane did not go static within 90s"; }

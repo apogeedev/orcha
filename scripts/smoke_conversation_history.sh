@@ -8,11 +8,11 @@
 # survives both window teardown and a daemon restart.
 #
 # Agent windows are captured from the Claude Code JSONL transcript (the
-# capture_state row holds a claude-jsonl: sentinel, not a pipe-pane logfile),
+# capture_state row points to the transcript),
 # so the reaper deletes the capture row but never the transcript itself.
 #
 # Requirements: bdd, tmux, git, sqlite3, python3, go (unless ORCHA_BIN is set).
-# No LLM is needed: the dispatched card carries explicit role:/runtime: labels,
+# No LLM is needed: the dispatched card carries explicit role:/agent: labels,
 # so the classifier never runs.
 #
 # Environment overrides:
@@ -119,7 +119,7 @@ step "dispatch a synthetic card and wait for ingest"
 # down (and with it, the conversation capture) on its own.
 CARD_ID=$(sbdd_create "Conversation history marker" \
   "The smoke runtime records ${MARKER} in its transcript and then idles." 2 \
-  role:programmer runtime:claude orcha-selftest "$SMOKE_LABEL")
+  role:programmer agent:claude orcha-selftest "$SMOKE_LABEL")
 [[ -n "$CARD_ID" ]] || fail "could not create the synthetic card"
 note "synthetic card: $CARD_ID"
 

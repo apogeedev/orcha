@@ -11,7 +11,7 @@
 # real repo workspace.
 #
 # What it exercises:
-#   1. A `runtime:opencode` card is claimed and dispatched into an agent window.
+#   1. A `agent:opencode` card is claimed and dispatched into an agent window.
 #   2. The persistent worker contract of OpenCode 1.19.6: `serve` bootstrap,
 #      authenticated session creation titled with the correlation ID, the TUI in
 #      `--auto` on that session, and one prompt_async kickoff sent only after the
@@ -30,8 +30,8 @@
 #      against a silent fallback to unverified send-keys delivery.
 #
 # Requirements: bdd, tmux, git, python3, sqlite3, curl, go (unless ORCHA_BIN is
-# set). No LLM is needed: every card carries explicit role:/runtime: labels, so
-# the classifier never runs.
+# set). No LLM is needed: every card has an explicit role, so the
+# classifier never runs.
 #
 # Environment overrides:
 #   ORCHA_BIN  path to a pre-built orcha binary
@@ -165,7 +165,7 @@ smoke_write_fake_opencode "${LOG_DIR}/opencode"
 step "bootstrap isolated project $PROJECT_DIR"
 # ---------------------------------------------------------------------------
 # The LLM endpoint is pointed at a closed port: this suite must never reach a
-# classifier, and a card without role:/runtime: labels would be a bug here.
+# classifier, and every fixture must specify a role.
 smoke_orcha_init --llama-url "http://127.0.0.1:1"
 
 smoke_role_rune programmer "[role] Programmer — opencode smoke — Go implementation" \
@@ -207,13 +207,13 @@ step "start 'orcha daemon' in detached tmux session $DAEMON_SESSION"
 smoke_start_daemon
 
 # ---------------------------------------------------------------------------
-step "a runtime:opencode card is claimed and dispatched"
+step "an agent:opencode card is claimed and dispatched"
 # ---------------------------------------------------------------------------
 # orcha-selftest makes awaiting_review finalize without a review round, so the
 # lifecycle completes without a second (claude) fake runtime for the reviewer.
 CARD_ID=$(sbdd_create "Exercise the opencode dispatcher" \
   "Launch under the fake opencode runtime and idle." 2 \
-  role:programmer runtime:opencode orcha-selftest "$SMOKE_LABEL")
+  role:programmer agent:opencode orcha-selftest "$SMOKE_LABEL")
 [[ -n "$CARD_ID" ]] || fail "could not create the opencode card"
 note "opencode card: $CARD_ID"
 
@@ -372,7 +372,7 @@ step "NEGATIVE: a pane-visible kickoff with no database turn is not ready"
 # to unverified send-keys and this step fails.
 NEG_ID=$(sbdd_create "Pane-only opencode delivery" \
   "The runtime paints the kickoff but records no database turn." 2 \
-  role:programmer runtime:opencode-paneonly "$SMOKE_LABEL")
+  role:programmer agent:opencode-paneonly "$SMOKE_LABEL")
 [[ -n "$NEG_ID" ]] || fail "could not create the pane-only card"
 note "pane-only card: $NEG_ID"
 
@@ -412,7 +412,7 @@ step "OpenCode premature stop: orcha continues the same session"
 # not release the card back to the ready queue and redispatch fresh.
 CONT_ID=$(sbdd_create "Exercise the opencode premature-stop continuation" \
   "Simulate a normal stop before the tool call, then verify orcha continues the same session." 2 \
-  role:programmer runtime:opencode-prematurestop orcha-selftest "$SMOKE_LABEL")
+  role:programmer agent:opencode-prematurestop orcha-selftest "$SMOKE_LABEL")
 [[ -n "$CONT_ID" ]] || fail "could not create the premature-stop card"
 note "premature-stop card: $CONT_ID"
 

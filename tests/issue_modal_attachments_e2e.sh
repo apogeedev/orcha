@@ -8,19 +8,8 @@
 # workspace and its own tmux session — never the live daemon, never the real
 # repo workspace.
 #
-# The fixture cards carry pre-set role:/runtime: labels so the daemon's LLM
-# classifier is never consulted (dispatch.Dispatcher.resolveRoleRuntime skips
-# straight to agentForRuntime when both labels are already present). This
-# matters even with dispatch.max-active: 0 in config: Dispatcher.New defaults
-# any MaxActive <= 0 to DefaultMaxActive (1), so a card left without role:/
-# runtime: labels IS still picked up for dispatch and, in this hermetic setup
-# with no reachable LLM and no role runes, fails classification 3 times and
-# gets auto-escalated with the `human` label — which then makes bdd's
-# readiness predicate exclude it, so it silently vanishes from every
-# dashboard column mid-test. Pre-labeling plus a fake claude binary (see
-# smoke_write_fake_claude) sidesteps that raceable-looking-but-not-actually-
-# fixable-by-speed failure mode entirely: dispatch still runs, but against a
-# harmless stub that never leaves the fixture card's window.
+# Explicit roles bypass LLM classification. An agent override selects the
+# fake Claude worker if a fixture is dispatched while the browser tests run.
 #
 # What it exercises, driven by
 # tools/browser-tests/tests/issue-modal-attachments.spec.js:
@@ -86,7 +75,7 @@ smoke_conventions_rune "Throwaway conventions for the issue-modal attachments e2
 smoke_write_fake_claude "${LOG_DIR}/bin" ready
 
 # max-active 1 with a fake claude agent (see the note above): the fixture
-# cards below always carry role:/runtime: labels, so if the daemon dispatches
+# cards below always carry role:/agent: labels, so if the daemon dispatches
 # them it only ever hands them to the harmless fake binary, never a real
 # agent.
 smoke_write_config 1 "$(smoke_fake_agent_yaml "${LOG_DIR}/bin")"
@@ -106,7 +95,7 @@ step "seed a card with two distinct image attachments and one non-image attachme
 CARD_TITLE="Attachment display test card ${TS}"
 CARD_ID=$(sbdd_create "$CARD_TITLE" \
   "Seeded by tests/issue_modal_attachments_e2e.sh to exercise card modal image attachments and the lightbox." \
-  2 role:qa runtime:claude)
+  2 role:qa agent:claude)
 [[ -n "$CARD_ID" ]] || fail "could not create the fixture card"
 note "fixture card: $CARD_ID"
 
@@ -128,7 +117,7 @@ step "seed a card with no attachments"
 EMPTY_CARD_TITLE="Attachment display test card (no attachments) ${TS}"
 EMPTY_CARD_ID=$(sbdd_create "$EMPTY_CARD_TITLE" \
   "Seeded by tests/issue_modal_attachments_e2e.sh to guard against an empty Attachments section rendering." \
-  2 role:qa runtime:claude)
+  2 role:qa agent:claude)
 [[ -n "$EMPTY_CARD_ID" ]] || fail "could not create the empty-attachments card"
 note "empty-attachments card: $EMPTY_CARD_ID"
 

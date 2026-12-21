@@ -15,7 +15,7 @@
 #     `--silent` prints just the new ID on create.
 #   - `awaiting_review` is a built-in bdd status; no custom status registration.
 #   - Roles are runes (`role/<tag>`, kind `role`), never cards.
-#   - Role and runtime selection read only the `role:` / `runtime:` labels.
+#   - The `role:` label selects the role, and `agent:` overrides the agent.
 #
 # Usage:
 #   source "$(dirname "${BASH_SOURCE[0]}")/lib/orcha_smoke.sh"
@@ -461,6 +461,15 @@ smoke_write_fake_claude() {
       cat >"${dir}/claude" <<'FAKE_READY'
 #!/usr/bin/env bash
 # Fake claude (mode: ready) for orcha smoke tests.
+# Orcha may register capture against the exact session ID passed to Claude.
+session_id=''
+while (( $# )); do
+    if [[ "$1" == "--session-id" ]]; then
+        session_id="$2"
+        break
+    fi
+    shift
+done
 printf 'Claude Code v0.0.0\n'
 # U+276F HEAVY RIGHT-POINTING ANGLE QUOTATION MARK — matches claudeInputMarker.
 printf '\xe2\x9d\xaf '
@@ -491,14 +500,13 @@ fi
 
 tmpfile=$(mktemp)
 printf '%s' "$full_kickoff" >"$tmpfile"
-python3 - "$jsonl_dir" "$tmpfile" "${ORCHA_SMOKE_MARKER:-}" "$(cd "$PWD" && pwd -P)" <<'PYEOF'
+python3 - "$jsonl_dir" "$tmpfile" "${ORCHA_SMOKE_MARKER:-}" "$(cd "$PWD" && pwd -P)" "$session_id" <<'PYEOF'
 import json, os, sys, time, uuid
-outdir, content_file, marker, cwd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+outdir, content_file, marker, cwd, session_id = sys.argv[1:]
 with open(content_file) as f:
     content = f.read()
 os.remove(content_file)
-# `cwd` and `timestamp` are what conversation.discoverClaudeJSONLFile probes to
-# bind a transcript to a capture; without them the sentinel never resolves.
+# Include cwd and timestamp for sessions that use transcript discovery.
 now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 events = [{
     'type': 'user',
@@ -513,7 +521,7 @@ if marker:
         'timestamp': now,
         'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': marker}]},
     })
-with open(os.path.join(outdir, str(uuid.uuid4()) + '.jsonl'), 'w') as f:
+with open(os.path.join(outdir, (session_id or str(uuid.uuid4())) + '.jsonl'), 'w') as f:
     for event in events:
         f.write(json.dumps(event) + '\n')
 PYEOF
