@@ -221,15 +221,7 @@ function KanbanCard({ issue, col, onCardClick }) {
       <div style={{ fontSize: 12, color: isDone ? 'var(--fg-faint)' : 'var(--fg)', marginBottom: 6, lineHeight: 1.4, textWrap: 'pretty' }}>
         {issue.title}
       </div>
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-        <HumanChip human={issue.human} />
-        <RoleTag role={issue.role} />
-        <RuntimeChip runtime={issue.runtime} />
-        <ModelChip model={issue.model} />
-        <EffortChip effort={issue.effort} />
-        <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
-        <AgentChip agent={issue.agentOverride} />
-      </div>
+      <CardPills card={issue} />
     </div>
   );
 }
@@ -294,11 +286,7 @@ function MobileStatusChip({ issue, onClick }) {
         cursor: 'pointer', appearance: 'none', WebkitAppearance: 'none',
       }}>
       {issue.id}
-      <RuntimeChip runtime={issue.runtime} />
-      <ModelChip model={issue.model} />
-      <EffortChip effort={issue.effort} />
-      <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
-      <AgentChip agent={issue.agentOverride} />
+      <CardPills card={issue} />
       {issue.round > 0 && (
         <span style={{
           fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)',
@@ -1137,22 +1125,14 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     </div>
   );
 
-  const chipsRow = data && (data.role || data.runtime || data.model || data.effort || data.human || data.fallback || data.agentOverride) && (
-    <div style={{
-      display: 'flex', gap: 4, flexWrap: 'wrap',
+  const chipsRow = (
+    <CardPills card={data} interactive style={{
+      display: 'flex',
       padding: '8px 14px',
       borderBottom: '1px solid var(--rule)',
       background: 'var(--bg-card)',
       flexShrink: 0,
-    }}>
-      <HumanChip human={data.human} />
-      <RoleTag role={data.role} />
-      <RuntimeChip runtime={data.runtime} />
-      <ModelChip model={data.model} />
-      <EffortChip effort={data.effort} />
-      <FallbackPill fallback={data.fallback} fallbackFor={data.fallbackFor} />
-      <AgentChip agent={data.agentOverride} />
-    </div>
+    }} />
   );
 
   const bodyContent = (
@@ -1452,11 +1432,11 @@ function useRuntimes() {
     (async () => {
       try {
         const resp = await fetch('/api/runtimes', { cache: 'no-store' });
-        const body = await resp.json().catch(() => ([]));
-        if (cancelled) return;
-        setRuntimes(Array.isArray(body) ? body : []);
-      } catch (e) {
-        if (!cancelled) setRuntimes([]);
+        if (!resp.ok) return;
+        const body = await resp.json();
+        if (!cancelled && Array.isArray(body)) setRuntimes(body);
+      } catch {
+        // Leave config unknown if the request fails.
       }
     })();
     return () => { cancelled = true; };
@@ -3670,23 +3650,14 @@ function AgentView({ agent, usage }) {
   const paneIssue = {
     id: agent.id,
     status: agent.status === 'review' ? 'review' : agent.status === 'attention' ? 'failed' : agent.status,
-    runtime: agent.runtime,
-    model: agent.model,
-    effort: agent.effort,
-    fallback: agent.fallback,
-    fallbackFor: agent.fallbackFor,
   };
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <div style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+      <div style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 0 }}>
         <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, color: 'var(--fg)', fontWeight: 500 }}>{agent.window}</span>
         <span style={{ fontSize: 11, color: 'var(--fg-ghost)' }}>·</span>
-        <RoleTag role={agent.role} />
-        <RuntimeChip runtime={agent.runtime} />
-        <ModelChip model={agent.model} />
-        <EffortChip effort={agent.effort} />
-        <FallbackPill fallback={agent.fallback} fallbackFor={agent.fallbackFor} />
+        <CardPills card={agent} interactive />
         <span style={{
           fontFamily: 'JetBrains Mono, monospace', fontSize: 10,
           color: statusColors[agent.status],
@@ -4339,13 +4310,15 @@ function App() {
           {!isMobile && <><span style={{ fontSize: 11, color: 'var(--fg-ghost)' }}>·</span><span data-testid="project-name" style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-faint)' }}>{projectName || '-'}</span><UsageIndicator usage={usage} /></>}
         </div>
 
-        <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
-          {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetAgent={handleSetAgent} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
-          {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
-          {directorSessionMatch   && <DirectorSessionView usage={usage} sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
-          {activeAgent             && <AgentView agent={activeAgent} usage={usage} />}
-          {archivedMatch           && <ArchivedAgentView cardId={archivedMatch[1]} title={archivedTab?.title} />}
-        </div>
+        <CardRuntimesContext.Provider value={runtimes}>
+          <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
+            {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetAgent={handleSetAgent} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
+            {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
+            {directorSessionMatch   && <DirectorSessionView usage={usage} sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
+            {activeAgent             && <AgentView agent={activeAgent} usage={usage} />}
+            {archivedMatch           && <ArchivedAgentView cardId={archivedMatch[1]} title={archivedTab?.title} />}
+          </div>
+        </CardRuntimesContext.Provider>
       </div>
     </div>
   );

@@ -57,6 +57,10 @@
   --bad-bg:   #FDB8D4;
   --bad-bd:   #F9609E;
 
+  --override:    #8C3F4C;
+  --override-bg: #FBE8E9;
+  --override-bd: #D59DA5;
+
   --review:     #7C5CBF;
   --review-bg:  #F0EBFF;
   --review-bd:  #C4B0EE;
@@ -120,6 +124,10 @@
   --bad:      #F36D9C;
   --bad-bg:   #3A1726;
   --bad-bd:   #6C2848;
+
+  --override:    #E4A3AA;
+  --override-bg: #41282D;
+  --override-bd: #795057;
 
   --review:     #B49EE8;
   --review-bg:  #2B2244;

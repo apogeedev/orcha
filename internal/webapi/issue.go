@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/apogeedev/bdd"
+
+	"orcha/internal/dispatch"
 )
 
 // IssueDep is one direct dependency entry returned alongside an issue detail.
@@ -32,22 +34,24 @@ type IssueDetail struct {
 	ID string `json:"id"`
 	// EffectiveAgent is the agent the worker runs on, set only on a
 	// fallback. Runtime is its family.
-	EffectiveAgent   string            `json:"effectiveAgent,omitempty"`
-	Fallback         bool              `json:"fallback"`
-	FallbackFor      string            `json:"fallbackFor,omitempty"`
-	AgentOverride    string            `json:"agentOverride,omitempty"`
-	Title            string            `json:"title"`
-	Status           string            `json:"status"`
-	Description      string            `json:"description"`
-	Deps             []IssueDep        `json:"deps"`
-	Owner            string            `json:"owner"`
-	Role             string            `json:"role,omitempty"`
-	Runtime          string            `json:"runtime,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	Effort           string            `json:"effort,omitempty"`
-	Human            bool              `json:"human,omitempty"`
-	EscalationReason string            `json:"escalationReason,omitempty"`
-	Attachments      []IssueAttachment `json:"attachments,omitempty"`
+	EffectiveAgent    string            `json:"effectiveAgent,omitempty"`
+	Fallback          bool              `json:"fallback"`
+	FallbackFor       string            `json:"fallbackFor,omitempty"`
+	AgentOverride     string            `json:"agentOverride,omitempty"`
+	LaunchedAgent     string            `json:"launchedAgent,omitempty"`
+	MaxRoundsOverride int               `json:"maxRoundsOverride,omitempty"`
+	Title             string            `json:"title"`
+	Status            string            `json:"status"`
+	Description       string            `json:"description"`
+	Deps              []IssueDep        `json:"deps"`
+	Owner             string            `json:"owner"`
+	Role              string            `json:"role,omitempty"`
+	Runtime           string            `json:"runtime,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	Effort            string            `json:"effort,omitempty"`
+	Human             bool              `json:"human,omitempty"`
+	EscalationReason  string            `json:"escalationReason,omitempty"`
+	Attachments       []IssueAttachment `json:"attachments,omitempty"`
 }
 
 // IssueShower is the subset of Lister used by the issue detail handler.
@@ -112,7 +116,9 @@ func buildIssueDetail(ctx context.Context, shower IssueShower, rec Record, logge
 		Fallback:    worker.fallback,
 		FallbackFor: worker.fallbackFor,
 
-		AgentOverride: agentOverrideOf(rec.Labels),
+		AgentOverride:     agentOverrideOf(rec.Labels),
+		LaunchedAgent:     worker.name,
+		MaxRoundsOverride: dispatch.MaxRoundsOverride(rec.Labels),
 
 		ID:          rec.ID,
 		Title:       rec.Title,

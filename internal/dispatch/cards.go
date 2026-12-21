@@ -75,15 +75,21 @@ func effortOf(c bdd.Card) string { return labelValue(c.Labels, effortLabelPrefix
 // override-max-rounds:<N> label. ok is false when the label is absent or
 // its value is not a positive integer.
 func maxRoundsOverrideOf(c bdd.Card) (int, bool) {
-	raw := labelValue(c.Labels, overrideMaxRoundsLabelPrefix)
+	n := MaxRoundsOverride(c.Labels)
+	return n, n > 0
+}
+
+// MaxRoundsOverride returns the per-card review cap, or zero without a valid override.
+func MaxRoundsOverride(labels []string) int {
+	raw := labelValue(labels, overrideMaxRoundsLabelPrefix)
 	if raw == "" {
-		return 0, false
+		return 0
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
-		return 0, false
+		return 0
 	}
-	return n, true
+	return n
 }
 
 // reviewTargetOf returns the implementation card ID a review card points at

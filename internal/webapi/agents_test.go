@@ -82,8 +82,8 @@ func TestAgentsHandlerBuildsAgentsFromTmuxAndRecords(t *testing.T) {
 	// no Role at all rather than falling back to the window name's bracket
 	// tag.
 	want := []Agent{
-		{ID: "orcha-123", IssueID: "orcha-123", CardID: "orcha-123", Role: "programmer", Runtime: "claude", Status: "running", Window: "orcha:1"},
-		{ID: "orcha-456", IssueID: "orcha-456", CardID: "orcha-456", Role: "qa", Runtime: "codex", Status: "review", Window: "orcha:2"},
+		{ID: "orcha-123", IssueID: "orcha-123", CardID: "orcha-123", Role: "programmer", Runtime: "claude", LaunchedRuntime: "claude", Status: "running", Window: "orcha:1"},
+		{ID: "orcha-456", IssueID: "orcha-456", CardID: "orcha-456", Role: "qa", Runtime: "codex", LaunchedRuntime: "codex", Status: "review", Window: "orcha:2"},
 		{ID: "orcha-789", IssueID: "orcha-789", CardID: "orcha-789", Status: "attention", Window: "orcha:3"},
 	}
 	if !reflect.DeepEqual(agents, want) {

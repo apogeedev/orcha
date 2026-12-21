@@ -64,12 +64,14 @@ type Issue struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	// FallbackFor names the agent replaced at launch.
-	Fallback      bool   `json:"fallback"`
-	FallbackFor   string `json:"fallbackFor,omitempty"`
-	AgentOverride string `json:"agentOverride,omitempty"`
-	Round         int    `json:"round,omitempty"`
-	Window        string `json:"window,omitempty"`
-	Human         bool   `json:"human,omitempty"`
+	Fallback          bool   `json:"fallback"`
+	FallbackFor       string `json:"fallbackFor,omitempty"`
+	AgentOverride     string `json:"agentOverride,omitempty"`
+	LaunchedAgent     string `json:"launchedAgent,omitempty"`
+	MaxRoundsOverride int    `json:"maxRoundsOverride,omitempty"`
+	Round             int    `json:"round,omitempty"`
+	Window            string `json:"window,omitempty"`
+	Human             bool   `json:"human,omitempty"`
 }
 
 // Stats is the headline counts row.
@@ -286,7 +288,9 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 			Fallback:    worker.fallback,
 			FallbackFor: worker.fallbackFor,
 
-			AgentOverride: agentOverrideOf(r.Labels),
+			AgentOverride:     agentOverrideOf(r.Labels),
+			LaunchedAgent:     worker.name,
+			MaxRoundsOverride: dispatch.MaxRoundsOverride(r.Labels),
 		}
 		switch mode {
 		case roundAlways:

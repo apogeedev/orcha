@@ -108,10 +108,6 @@ function AgentPane({ issue, window: win, terminalDark = true, cardId, readOnly =
             show reasoning
           </label>
         )}
-        {issue && <RuntimeChip runtime={issue.runtime} />}
-        {issue && <ModelChip model={issue.model} />}
-        {issue && <EffortChip effort={issue.effort} />}
-        {issue && <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />}
       </div>
 
       {/* Pane output */}

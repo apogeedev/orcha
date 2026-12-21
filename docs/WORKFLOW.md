@@ -477,7 +477,10 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
 - **Dashboard.** PATCH `/api/issue/{id}` accepts `{"agent":"<name>"}`. Choose
   Default or send `{"agent":""}` to clear the override. The API exposes the
   choice as `agentOverride` and the fallback's replaced agent as
-  `fallbackFor`. A pending choice leaves the launch metadata intact.
+  `fallbackFor`. Status, issue detail, and agent responses expose the latest
+  launched agent as `launchedAgent` and a valid per-card review cap as
+  `maxRoundsOverride`. The agent response exposes the card's runtime label as
+  `launchedRuntime` for display. A pending choice leaves the launch metadata intact.
 - **Directors.** Director sessions never fall back.
 
 ## 12. Removed 1.x mechanisms

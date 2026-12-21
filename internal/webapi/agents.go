@@ -82,20 +82,25 @@ type AgentAssignment struct {
 
 // Agent is the per-window payload returned by GET /api/agents.
 type Agent struct {
-	ID            string                    `json:"id"`
-	IssueID       string                    `json:"issueId"`
-	CardID        string                    `json:"card_id"`
-	Role          string                    `json:"role"`
-	Runtime       string                    `json:"runtime"`
-	Model         string                    `json:"model,omitempty"`
-	Effort        string                    `json:"effort,omitempty"`
-	Fallback      bool                      `json:"fallback"`
-	AgentOverride string                    `json:"agentOverride,omitempty"`
-	FallbackFor   string                    `json:"fallbackFor,omitempty"`
-	Status        string                    `json:"status"`
-	Window        string                    `json:"window"`
-	ResetTarget   string                    `json:"resetTarget,omitempty"`
-	PendingPrompt *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
+	ID                string `json:"id"`
+	IssueID           string `json:"issueId"`
+	CardID            string `json:"card_id"`
+	Role              string `json:"role"`
+	Runtime           string `json:"runtime"`
+	Model             string `json:"model,omitempty"`
+	Effort            string `json:"effort,omitempty"`
+	Fallback          bool   `json:"fallback"`
+	AgentOverride     string `json:"agentOverride,omitempty"`
+	LaunchedAgent     string `json:"launchedAgent,omitempty"`
+	MaxRoundsOverride int    `json:"maxRoundsOverride,omitempty"`
+	Human             bool   `json:"human,omitempty"`
+	// LaunchedRuntime is the card's runtime label. Runtime describes the live window.
+	LaunchedRuntime string                    `json:"launchedRuntime"`
+	FallbackFor     string                    `json:"fallbackFor,omitempty"`
+	Status          string                    `json:"status"`
+	Window          string                    `json:"window"`
+	ResetTarget     string                    `json:"resetTarget,omitempty"`
+	PendingPrompt   *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 	// UsageLimit is the provider usage-limit failure the card's conversation
 	// is stopped on (same shape as a director session's usageLimit).
 	UsageLimit *directorUsageLimitJSON `json:"usageLimit,omitempty"`
@@ -578,29 +583,33 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		}
 		displayWindow := session + ":" + strconv.Itoa(win.Index)
 		issueID := firstNonEmpty(win.CardID, issueIDFromWindow(win.Name))
-		role := ""
-		runtimeName := ""
-		model := ""
-		effort := ""
-		fallback := false
-		agentOverride := ""
-		fallbackFor := ""
-		status := "attention"
+		agent := Agent{
+			ID:          firstNonEmpty(issueID, displayWindow),
+			IssueID:     issueID,
+			CardID:      issueID,
+			Status:      "attention",
+			Window:      displayWindow,
+			ResetTarget: targets[win.Instance],
+		}
 		if record, ok := recordByIssue[issueID]; ok {
-			role = resolveRole(record.Labels)
 			worker := workerAgentOf(record.Labels)
-			runtimeName = liveWindowRuntime(lister, record.Labels, worker.name)
-			model = resolveModel(record.Labels)
-			effort = resolveEffort(record.Labels)
-			fallback = worker.fallback
-			agentOverride = agentOverrideOf(record.Labels)
-			fallbackFor = worker.fallbackFor
-			status = agentStatus(record, win.Path)
+			agent.Role = resolveRole(record.Labels)
+			agent.Runtime = liveWindowRuntime(lister, record.Labels, worker.name)
+			agent.LaunchedRuntime = resolveRuntime(record.Labels)
+			agent.LaunchedAgent = worker.name
+			agent.Model = resolveModel(record.Labels)
+			agent.Effort = resolveEffort(record.Labels)
+			agent.Fallback = worker.fallback
+			agent.FallbackFor = worker.fallbackFor
+			agent.AgentOverride = agentOverrideOf(record.Labels)
+			agent.MaxRoundsOverride = dispatch.MaxRoundsOverride(record.Labels)
+			agent.Human = isHumanLabeled(record.Labels)
+			agent.Status = agentStatus(record, win.Path)
 		}
 		var pendingPrompt *tuipending.PendingPrompt
 		awaitingInput := false
 		quotaMenu := false
-		switch runtimeName {
+		switch agent.Runtime {
 		case string(agentruntime.Claude):
 			if pane, pErr := tmuxClient.CapturePane(ctx, session, win.ID, agentPaneCaptureLines); pErr == nil {
 				awaitingInput = tuipending.AwaitingInput(agentruntime.Claude, pane)
@@ -644,28 +653,14 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		// treats an active Claude limit record the same as the visible menu.
 		claudeLimit := usageLimit != nil && usageLimit.Provider == string(agentruntime.Claude)
 		switch {
-		case awaitingInput && status == "running":
-			status = "input"
-		case runtimeName == string(agentruntime.Claude) && (quotaMenu || claudeLimit) && status == "running":
-			status = "quota"
+		case awaitingInput && agent.Status == "running":
+			agent.Status = "input"
+		case agent.Runtime == string(agentruntime.Claude) && (quotaMenu || claudeLimit) && agent.Status == "running":
+			agent.Status = "quota"
 		}
-		agents = append(agents, Agent{
-			Fallback:      fallback,
-			AgentOverride: agentOverride,
-			FallbackFor:   fallbackFor,
-			ID:            firstNonEmpty(issueID, displayWindow),
-			IssueID:       issueID,
-			CardID:        issueID,
-			Role:          role,
-			Runtime:       runtimeName,
-			Model:         model,
-			Effort:        effort,
-			Status:        status,
-			Window:        displayWindow,
-			ResetTarget:   targets[win.Instance],
-			PendingPrompt: pendingPrompt,
-			UsageLimit:    usageLimit,
-		})
+		agent.PendingPrompt = pendingPrompt
+		agent.UsageLimit = usageLimit
+		agents = append(agents, agent)
 	}
 	slices.SortFunc(agents, func(a, b Agent) int {
 		ai, aok := displayWindowIndex(a.Window)
