@@ -5,12 +5,21 @@
 const { test, expect } = require('@playwright/test');
 
 const DONE_TOTAL = 62; // exercises the existing 50+ cap convention
+const EDGE_MODEL = 'long-model-name-for-the-card-at-the-right-edge-of-the-board';
+const IN_PROGRESS = {
+  id: 'orcha-inprog-1', title: 'In progress issue', role: 'programmer', human: true,
+  agentOverride: 'codex-sol', maxRoundsOverride: 15, launchedAgent: 'claude-worker',
+  runtime: 'claude', model: 'provider/archive/historical-model', effort: 'high',
+  fallback: true, fallbackFor: 'codex-sol', round: 2,
+};
+
 function doneIssues() {
   return Array.from({ length: DONE_TOTAL }, (_, i) => {
     const id = `orcha-done-${DONE_TOTAL - i}`;
-    return i === 0
-      ? { id, title: `Done issue ${id}`, runtime: 'codex' }
-      : { id, title: `Done issue ${id}` };
+    const issue = { id, title: `Done issue ${id}` };
+    if (i === 0) return { ...issue, runtime: 'codex' };
+    if (i === 2) return { ...issue, launchedAgent: 'codex-reviewer', model: `provider/${EDGE_MODEL}` };
+    return issue;
   });
 }
 
@@ -20,12 +29,16 @@ async function mockStatusApis(page, overrides = {}) {
       stats: { ready: 1, inFlight: 1, maxActive: 4, completed: DONE_TOTAL },
       issues: {
         ready: [{ id: 'orcha-ready-1', title: 'Ready issue', human: false, agentOverride: 'codex-sol' }],
-        inProgress: [{ id: 'orcha-inprog-1', title: 'In progress issue', role: 'programmer', runtime: 'claude', agentOverride: 'codex-sol', fallback: true, fallbackFor: 'codex-sol', round: 2 }],
-        inReview: [{ id: 'orcha-review-1', title: 'Human review issue', human: true, runtime: 'claude' }],
+        inProgress: [IN_PROGRESS],
+        inReview: [{ id: 'orcha-review-1', title: 'Human review issue', human: true, launchedAgent: 'codex-worker', runtime: 'codex' }],
         done: doneIssues(),
       },
     },
     '/api/agents': [],
+    '/api/runtimes': [
+      { name: 'codex-sol', runtime: 'codex', model: 'provider/current/configured-model', effort: 'low' },
+      { name: 'claude-worker', runtime: 'claude', model: 'provider/current/reconfigured-model', effort: 'medium' },
+    ],
     '/api/usage': { claude: null, codex: null },
     '/api/agents/search': { results: [] },
   }, overrides);
@@ -36,12 +49,12 @@ async function mockStatusApis(page, overrides = {}) {
       const id = decodeURIComponent(path.slice('/api/issue/'.length));
       const issue = id === 'orcha-ready-1'
         ? {
-            id, title: `Detail for ${id}`, owner: 'V', role: 'programmer', agentOverride: 'codex-sol', human: true,
+            id, title: `Detail for ${id}`, owner: 'tester', role: 'programmer', agentOverride: 'codex-sol', human: true,
             escalationReason: 'Needs a human decision', description: 'Detailed mobile modal description',
             deps: [{ id: 'orcha-dependency-1', title: 'Dependency detail', status: 'open' }],
             attachments: [{ uuid: 'mobile-image', filename: 'mobile-proof.png', mimeType: 'image/png', size: 3 }],
           }
-        : { id, title: `Detail for ${id}`, owner: 'V', description: 'Dependency body', deps: [] };
+        : { id, title: `Detail for ${id}`, owner: 'tester', description: 'Dependency body', deps: [] };
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(issue) });
       return;
     }
@@ -80,73 +93,133 @@ async function loadDesktopStatus(page) {
   await expect(page.getByTestId('kanban-card').first()).toBeVisible();
 }
 
-test('mobile cards show agent overrides and launched runtime families', async ({ page }) => {
+function statusCard(page, testId, id) {
+  return page.locator(`[data-testid="${testId}"][data-issue-id="${id}"]`);
+}
+
+async function expectStatusPills(card) {
+  const pills = id => card(id).getByTestId(/-pill$/);
+  await expect(pills('orcha-ready-1')).toHaveText(['override:codex-sol']);
+  await expect(pills('orcha-inprog-1')).toHaveText([
+    '[programmer]', 'needs human', 'override:codex-sol', 'max-rounds:15', 'claude-worker', 'fallback',
+  ]);
+  await expect(pills('orcha-review-1')).toHaveText(['needs human', 'codex-worker']);
+  await expect(pills('orcha-done-62')).toHaveText(['codex']);
+  await expect(card('orcha-done-62').getByTestId('agent-pill')).toHaveAttribute('data-runtime', 'codex');
+  await expect(card('orcha-done-61')).toBeVisible();
+  await expect(pills('orcha-done-61')).toHaveCount(0);
+}
+
+test('mobile cards show pills in order and omit missing metadata', async ({ page }) => {
   await loadMobileStatus(page);
-  const chip = id => page.locator(`[data-testid="mobile-status-chip"][data-issue-id="${id}"]`);
-
-  const ready = chip('orcha-ready-1');
-  await expect(ready.getByTestId('agent-chip')).toHaveText('agent:codex-sol');
-  await expect(ready.getByTestId('runtime-family-pill')).toHaveCount(0);
-
-  const inProgress = chip('orcha-inprog-1');
-  await expect(inProgress.getByTestId('agent-chip')).toHaveText('agent:codex-sol');
-  await expect(inProgress.getByTestId('runtime-family-pill')).toHaveText('claude');
-
-  const inReview = chip('orcha-review-1');
-  await expect(inReview.getByTestId('agent-chip')).toHaveCount(0);
-  await expect(inReview.getByTestId('runtime-family-pill')).toHaveText('claude');
-  for (const card of [ready, inProgress, inReview]) {
-    expect((await card.boundingBox()).height).toBeGreaterThanOrEqual(44);
-  }
-
+  const card = id => statusCard(page, 'mobile-status-chip', id);
   const doneStep = page.locator('[data-testid="mobile-status-step"][data-step="done"]');
   await doneStep.locator('div').first().click();
-  const labeledDone = chip('orcha-done-62');
-  await expect(labeledDone.getByTestId('runtime-family-pill')).toHaveText('codex');
-  await expect(labeledDone.getByTestId('agent-chip')).toHaveCount(0);
-  expect((await labeledDone.boundingBox()).height).toBeGreaterThanOrEqual(44);
-  await expect(chip('orcha-done-61').getByTestId('runtime-family-pill')).toHaveCount(0);
+
+  await expectStatusPills(card);
+  for (const id of ['orcha-ready-1', 'orcha-inprog-1', 'orcha-review-1', 'orcha-done-62']) {
+    expect((await card(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  }
 });
 
-test('tapping the mobile agent chip opens the same issue', async ({ page }) => {
+test('pressing a mobile Status pill opens its issue and clears the tooltip', async ({ page }) => {
   await loadMobileStatus(page);
+  const override = statusCard(page, 'mobile-status-chip', 'orcha-ready-1').getByTestId('override-pill');
+  const tooltip = page.getByTestId('pill-tooltip');
+  await override.hover();
+  await expect(tooltip).toBeVisible();
+  await override.click();
 
-  const chip = page.locator('[data-testid="mobile-status-chip"][data-issue-id="orcha-ready-1"]');
-  await chip.getByTestId('agent-chip').click();
   const modal = page.getByTestId('issue-modal');
-  await expect(modal).toBeVisible();
   await expect(modal).toContainText('Detail for orcha-ready-1');
+  await expect(tooltip).toHaveCount(0);
 });
 
-test('desktop cards show overrides, runtime families, and fallback indicators', async ({ page }) => {
+test('desktop cards show pills in order and omit missing metadata', async ({ page }) => {
   await loadDesktopStatus(page);
-  const card = id => page.locator(`[data-testid="kanban-card"][data-issue-id="${id}"]`);
+  await expectStatusPills(id => statusCard(page, 'kanban-card', id));
+});
 
-  const ready = card('orcha-ready-1');
-  await expect(ready.getByTestId('agent-chip')).toHaveText('agent:codex-sol');
-  await expect(ready.getByTestId('runtime-family-pill')).toHaveCount(0);
+test('tooltips show configured override details and historical launch details', async ({ page }) => {
+  await loadDesktopStatus(page);
+  const card = statusCard(page, 'kanban-card', 'orcha-inprog-1');
+  const tooltip = page.getByTestId('pill-tooltip');
+  const lines = tooltip.locator('span');
 
-  const inProgress = card('orcha-inprog-1');
-  await expect(inProgress.getByTestId('agent-chip')).toHaveText('agent:codex-sol');
-  await expect(inProgress.getByTestId('runtime-family-pill')).toHaveText('claude');
-  await expect(inProgress.getByTestId('fallback-pill')).toBeVisible();
+  await card.getByTestId('override-pill').hover();
+  await expect(lines).toHaveText([
+    'agent:codex-sol', 'runtime: codex', 'model: configured-model', 'effort: low',
+  ]);
+  await card.getByTestId('agent-pill').hover();
+  await expect(lines).toHaveText(['runtime: claude', 'model: historical-model', 'effort: high']);
+  await card.getByTestId('role-pill').hover();
+  await expect(lines).toHaveText(['role:programmer']);
+  await card.getByTestId('max-rounds-pill').hover();
+  await expect(lines).toHaveText(['override-max-rounds:15']);
+  await card.getByTestId('fallback-pill').hover();
+  await expect(tooltip).toHaveCount(0);
+});
 
-  const inReview = card('orcha-review-1');
-  await expect(inReview.getByTestId('agent-chip')).toHaveCount(0);
-  await expect(inReview.getByTestId('runtime-family-pill')).toHaveText('claude');
-  await expect(inReview.getByTestId('fallback-pill')).toHaveCount(0);
+test('launched-agent colors match within a runtime and differ across runtimes', async ({ page }) => {
+  await loadDesktopStatus(page);
+  const agent = id => statusCard(page, 'kanban-card', id).getByTestId('agent-pill');
+  const worker = agent('orcha-review-1');
+  const reviewer = agent('orcha-done-60');
+  const claude = agent('orcha-inprog-1');
 
-  const labeledDone = card('orcha-done-62');
-  await expect(labeledDone.getByTestId('runtime-family-pill')).toHaveText('codex');
-  await expect(labeledDone.getByTestId('agent-chip')).toHaveCount(0);
-  const unlabeledDone = card('orcha-done-61');
-  await expect(unlabeledDone.getByTestId('agent-chip')).toHaveCount(0);
-  await expect(unlabeledDone.getByTestId('runtime-family-pill')).toHaveCount(0);
+  await expect(worker).toHaveText('codex-worker');
+  await expect(worker).toHaveAttribute('data-runtime', 'codex');
+  await expect(reviewer).toHaveText('codex-reviewer');
+  await expect(reviewer).toHaveAttribute('data-runtime', 'codex');
+  await expect(claude).toHaveAttribute('data-runtime', 'claude');
 
-  await ready.getByTestId('agent-chip').click();
+  const color = await worker.evaluate(pill => getComputedStyle(pill).backgroundColor);
+  await expect(reviewer).toHaveCSS('background-color', color);
+  await expect(claude).not.toHaveCSS('background-color', color);
+});
+
+test('the edge tooltip stays fully visible and disappears when its Status card opens', async ({ page }) => {
+  await loadDesktopStatus(page);
+  const agent = statusCard(page, 'kanban-card', 'orcha-done-60').getByTestId('agent-pill');
+  const tooltip = page.getByTestId('pill-tooltip');
+  await agent.hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.locator('span')).toHaveText(['runtime: codex', `model: ${EDGE_MODEL}`]);
+
+  const anchor = await agent.boundingBox();
+  const box = await tooltip.boundingBox();
+  const viewport = await page.evaluate(() => ({
+    width: document.documentElement.clientWidth,
+    height: document.documentElement.clientHeight,
+  }));
+  // The unadjusted position would put this tooltip beyond the right edge.
+  expect(anchor.x + box.width).toBeGreaterThan(viewport.width);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  await expect(page.locator('body > [data-testid="pill-tooltip"]')).toBeVisible();
+
+  await agent.click();
+  await expect(page.getByTestId('issue-modal')).toContainText('Detail for orcha-done-60');
+  await expect(tooltip).toHaveCount(0);
+});
+
+test('Tab opens a tooltip on a focused issue popup pill', async ({ page }) => {
+  await loadDesktopStatus(page);
+  await statusCard(page, 'kanban-card', 'orcha-ready-1').click();
   const modal = page.getByTestId('issue-modal');
-  await expect(modal).toBeVisible();
   await expect(modal).toContainText('Detail for orcha-ready-1');
+
+  const override = modal.getByTestId('override-pill');
+  await modal.getByTestId('human-pill').focus();
+  await page.keyboard.press('Tab');
+  await expect(override).toBeFocused();
+  const tooltip = page.getByRole('tooltip');
+  await expect(tooltip.locator('span')).toHaveText([
+    'agent:codex-sol', 'runtime: codex', 'model: configured-model', 'effort: low',
+  ]);
+  await expect(override).toHaveAttribute('aria-describedby', await tooltip.getAttribute('id'));
 });
 
 test('shows correct step counts and in-progress max from stats.maxActive', async ({ page }) => {

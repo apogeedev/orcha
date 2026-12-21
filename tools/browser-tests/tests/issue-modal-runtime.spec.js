@@ -45,38 +45,38 @@ async function changeAgent(page, modal, cardId, current, next) {
 test('desktop agent dialog sets an override and clears it with Default', async ({ page }) => {
   const modal = await openCard(page, AGENT_CARD_ID);
   await expect(modal).not.toHaveAttribute('data-mobile', 'true');
-  const chip = boardCard(page, AGENT_CARD_ID).getByTestId('agent-chip');
-  await expect(chip).toHaveCount(0);
+  const override = boardCard(page, AGENT_CARD_ID).getByTestId('override-pill');
+  await expect(override).toHaveCount(0);
 
   await page.evaluate(() => { window.agentDialogTestPage = true; });
   await changeAgent(page, modal, AGENT_CARD_ID, 'Default', 'claude');
-  await expect(modal.getByTestId('agent-chip')).toHaveText('agent:claude');
+  await expect(modal.getByTestId('override-pill')).toHaveText('override:claude');
   await page.keyboard.press('Escape');
   await expect(modal).not.toBeAttached();
-  await expect(chip).toHaveText('agent:claude', { timeout: 15_000 });
+  await expect(override).toHaveText('override:claude', { timeout: 15_000 });
 
   await boardCard(page, AGENT_CARD_ID).click();
   await changeAgent(page, modal, AGENT_CARD_ID, 'claude', '');
-  await expect(modal.getByTestId('agent-chip')).toHaveCount(0);
+  await expect(modal.getByTestId('override-pill')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(modal).not.toBeAttached();
-  await expect(chip).toHaveCount(0, { timeout: 15_000 });
+  await expect(override).toHaveCount(0, { timeout: 15_000 });
 
   expect(await page.evaluate(() => window.agentDialogTestPage)).toBe(true);
   await page.reload({ waitUntil: 'networkidle' });
   await expect(boardCard(page, AGENT_CARD_ID)).toBeVisible();
-  await expect(chip).toHaveCount(0);
+  await expect(override).toHaveCount(0);
 });
 
 test('review card dialog replaces its own override', async ({ page }) => {
   const modal = await openCard(page, REVIEW_CARD_ID);
-  await expect(modal.getByTestId('agent-chip')).toHaveText('agent:claude');
+  await expect(modal.getByTestId('override-pill')).toHaveText('override:claude');
   await changeAgent(page, modal, REVIEW_CARD_ID, 'claude', 'opencode-qa');
-  await expect(modal.getByTestId('agent-chip')).toHaveText('agent:opencode-qa');
+  await expect(modal.getByTestId('override-pill')).toHaveText('override:opencode-qa');
   await page.keyboard.press('Escape');
   await expect(modal).not.toBeAttached();
-  await expect(boardCard(page, REVIEW_CARD_ID).getByTestId('agent-chip'))
-    .toHaveText('agent:opencode-qa', { timeout: 15_000 });
+  await expect(boardCard(page, REVIEW_CARD_ID).getByTestId('override-pill'))
+    .toHaveText('override:opencode-qa', { timeout: 15_000 });
 });
 
 test('mobile issue modal offers the agent control', async ({ page }) => {
