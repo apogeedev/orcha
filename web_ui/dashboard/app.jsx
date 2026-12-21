@@ -1683,9 +1683,18 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
   const selectedConfig = configs ? configs.find(c => c.name === configValue) : null;
   const { attachments, handleFiles, removeAttachment, takeIds, uploadAttachment, anyUploading } = useAttachments();
   const [dragOver, setDragOver] = React.useState(false);
+  const textareaRef = React.useRef(null);
   const fileInputRef = React.useRef(null);
   const isEmpty = (!value || !value.trim()) && attachments.length === 0;
   const canSend = !isEmpty && !anyUploading;
+
+  React.useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    const end = textarea.value.length;
+    if (end === 0) return;
+    textarea.setSelectionRange(end, end);
+    textarea.scrollTop = textarea.scrollHeight;
+  }, []);
 
   function handleSendClick() {
     if (!canSend) return;
@@ -1764,6 +1773,7 @@ function PromptBox({ value, onChange, onSend, configValue, configs, onConfigChan
       />
 
       <textarea
+        ref={textareaRef}
         value={value}
         onChange={e => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
