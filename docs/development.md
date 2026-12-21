@@ -39,32 +39,20 @@ make run ARGS="daemon --once"   # one-shot dispatch; exits after processing the 
 make run ARGS="version"
 ```
 
-## Runtime hints
+## Card agent selection
 
-A card carries a `runtime:<name>` label to route dispatch to a specific agent,
-and a `role:<name>` label to pick which role implements it. Nothing is parsed
-from the title or description — see `docs/WORKFLOW.md` §3 and §11 for the
-complete label vocabulary.
+A card uses the project's `default_agent` unless it has an explicit
+`agent:<name>` override. Use `role:<name>` to select the role. If the role is
+missing, the local LLM classifier supplies it.
 
 ```bash
-bdd create "refactor dispatcher" --label role:programmer --label runtime:codex
+bdd create "refactor dispatcher" --label role:programmer --label agent:codex
 ```
 
-`runtime:<name>` is not a fixed enum — it selects a configured agent name,
-matched case-insensitively. The built-in agent names are `claude`, `codex`,
-`claude-director`, and `codex-director`; `claude`, `codex`, and the director
-pair have built-in defaults even if `agents:` omits them. `opencode`-family
-agents have no built-in default and must be explicitly declared in `agents:`
-before a `runtime:opencode...` label can dispatch to one. See
-`docs/config.md` ("Built-in Defaults" and "`role:` / `runtime:` labels") for
-the full agent configuration model. A `runtime:<name>` label where `<name>`
-is not a configured agent name causes the card to be **skipped** — it is not
-silently fallen back to the default.
-
-When a card is missing a `role:` or `runtime:` label, the local-LLM
-classifier picks a value and the daemon persists its choice as the label, so
-classification happens at most once per card; if the classifier is
-unavailable, dispatch defaults to `claude`.
+The override selects a configured agent name. OpenCode agents must be declared
+in `agents:`. Unknown names log a warning and use `default_agent`. Orcha
+writes the runtime family, model and effort when it launches the agent.
+See [card role and agent labels](config.md#card-role-and-agent-labels).
 
 ## Conversation history
 

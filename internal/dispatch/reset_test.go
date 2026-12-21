@@ -123,7 +123,7 @@ func TestAgentResetReevaluatesUsageAndUsesCurrentRuntime(t *testing.T) {
 		if got := h.workerAgent(id); got != "codex-test" {
 			t.Fatalf("replacement agent = %s", got)
 		}
-		wantLabels(t, h, id, "runtime:claude", "fallback-agent:codex-test", "launched-agent:codex-test", "model:test-model")
+		wantLabels(t, h, id, "runtime:codex", "launched-fallback-for:claude", "fallback-agent:codex-test", "launched-agent:codex-test", "model:test-model")
 	})
 
 	t.Run("backoff and a runtime edit while queued", func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestAgentResetReevaluatesUsageAndUsesCurrentRuntime(t *testing.T) {
 		h.pass()
 		h.requestReset(id)
 		h.pass()
-		h.overrideRuntime(id, "claude", "codex-test")
+		h.setAgentOverride(id, "codex-test")
 		h.d.setBackoff(agentruntime.Codex, h.d.now().Add(time.Hour))
 		h.pass()
 		if h.tmux.windowCount() != 0 || h.d.resets[id].Instance == "" {
@@ -144,10 +144,7 @@ func TestAgentResetReevaluatesUsageAndUsesCurrentRuntime(t *testing.T) {
 		if got := h.workerAgent(id); got != "codex-test" {
 			t.Fatalf("replacement agent = %s", got)
 		}
-		wantLabels(t, h, id, "runtime:codex-test", "launched-agent:codex-test", "model:test-model")
-		if hasLabel(h.card(id).Labels, RuntimeOverrideLabel) {
-			t.Fatal("successful replacement left the runtime override pending")
-		}
+		wantLabels(t, h, id, "runtime:codex", "agent:codex-test", "launched-agent:codex-test", "model:test-model")
 	})
 }
 
@@ -157,11 +154,11 @@ func TestAgentResetReviewerAndLifecycle(t *testing.T) {
 	h.pass()
 	review := h.reviewCardsFor(impl.ID)[0]
 	old, _ := h.requestReset(review.ID)
-	h.overrideRuntime(impl.ID, "claude", "codex-test")
+	h.setAgentOverride(review.ID, "codex-rev")
 	h.pass()
 	h.pass()
 	if win, ok := h.tmux.windowNamed(review.ID); !ok || win.ID == old.ID || h.workerAgent(review.ID) != "codex-rev" {
-		t.Fatalf("reviewer was not re-derived on the same review card: %+v", win)
+		t.Fatalf("review override was not applied on the same review card: %+v", win)
 	}
 	if cards := h.reviewCardsFor(impl.ID); len(cards) != 1 || verdictOf(cards[0]) != "" {
 		t.Fatalf("review lifecycle changed: %+v", cards)
@@ -222,7 +219,7 @@ func TestAgentResetRetiresOpenCodeContinuation(t *testing.T) {
 	h := newHarness(t, func(cfg *Config) {
 		cfg.TurnFinishEvents = events
 	})
-	id := h.newImpl("Fresh OpenCode session", "role:programmer", "runtime:opencode").ID
+	id := h.newImpl("Fresh OpenCode session", "role:programmer", "agent:opencode").ID
 	h.pass()
 	events.add(id, "previous-stop", "stop")
 	h.requestReset(id)
@@ -297,5 +294,27 @@ func TestAgentResetDoesNotCloseReusedWindowID(t *testing.T) {
 	}
 	if err := h.d.RequestAgentReset(h.ctx, id, target); !errors.Is(err, ErrResetConflict) {
 		t.Fatalf("target from old tmux server = %v", err)
+	}
+}
+
+func TestClearingAgentOverrideKeepsResumeAgentUntilReset(t *testing.T) {
+	h := newHarness(t, nil)
+	impl := h.newImpl("Work", "role:programmer", "agent:codex")
+	h.pass()
+	h.setAgentOverride(impl.ID, "")
+	h.resubmitForNextRound(impl.ID)
+	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex" {
+		t.Fatalf("resume agent = %q, want codex", got)
+	}
+	h.requestReset(impl.ID)
+	h.pass()
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "claude" {
+		t.Fatalf("reset agent = %q, want claude", got)
+	}
+	if c := h.card(impl.ID); agentOf(*c) != "" {
+		t.Fatalf("daemon wrote an override: %v", c.Labels)
 	}
 }

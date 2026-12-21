@@ -131,7 +131,7 @@ func rateLimitPayload(retryAfter string) string {
 func TestOpencodeRateLimitRecyclesAndBacksOff(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("rate limited work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("rate limited work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:msg_1", rateLimitPayload("120"))
 
@@ -165,7 +165,7 @@ func TestOpencodeRateLimitRecyclesAndBacksOff(t *testing.T) {
 func TestOpencodeRateLimitFallbackWhenMetadataAbsent(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("rate limited work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("rate limited work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:msg_1", rateLimitPayload(""))
 
@@ -186,7 +186,7 @@ func TestOpencodeRateLimitFallbackWhenMetadataAbsent(t *testing.T) {
 func TestOpencodeBackoffIsProviderScoped(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("rate limited work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("rate limited work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:msg_1", rateLimitPayload("120"))
 	h.d.handleOpencodeRuntimeErrors(h.ctx, c.ID, w)
@@ -218,7 +218,7 @@ func TestOpencodeBackoffIsProviderScoped(t *testing.T) {
 func TestOpencodeTransientFailureRecyclesAndResumes(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("transient work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("transient work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:msg_5xx", `{"type":"runtime_error","name":"APIError","statusCode":503,`+
 		`"isRetryable":true,"providerID":"openrouter","modelID":"anthropic/claude","message":"upstream unavailable"}`)
@@ -248,7 +248,7 @@ func TestOpencodeTransientFailureRecyclesAndResumes(t *testing.T) {
 func TestOpencodePermanentFailureEscalatesWithoutRecycleLoop(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, func(cfg *Config) { cfg.MaxOpFailures = 2 })
-	c := h.newImpl("misconfigured work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("misconfigured work", "role:programmer", "agent:opencode-router")
 
 	payload := func(n int) string {
 		return `{"type":"runtime_error","name":"ProviderAuthError","statusCode":401,"isRetryable":false,` +
@@ -291,7 +291,7 @@ func TestOpencodePermanentFailureEscalatesWithoutRecycleLoop(t *testing.T) {
 func TestOpencodeAbortedMessageIsHistoryOnly(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("aborted work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("aborted work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:aborted", `{"type":"runtime_error","name":"MessageAbortedError",`+
 		`"providerID":"openrouter","modelID":"anthropic/claude","message":"aborted"}`)
@@ -317,7 +317,7 @@ func TestOpencodeAbortedMessageIsHistoryOnly(t *testing.T) {
 func TestOpencodeSameSourceErrorHandledOnce(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("rate limited work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("rate limited work", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:msg_1", rateLimitPayload("120"))
 	h.d.handleOpencodeRuntimeErrors(h.ctx, c.ID, w)
@@ -354,7 +354,7 @@ func TestOpencodeAdoptedWorkerAfterRestartSkipsHandledErrors(t *testing.T) {
 	}
 
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("restarted work", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("restarted work", "role:programmer", "agent:opencode-router")
 	// Re-key the pre-claimed error onto whatever card ID bdd handed out.
 	errs.mu.Lock()
 	errs.rows[c.ID] = errs.rows["tst-1"]
@@ -379,7 +379,7 @@ func TestOpencodeBootstrapFailureIsClassified(t *testing.T) {
 	h := opencodeHarness(t, errs, func(cfg *Config) {
 		cfg.ReadyPollInterval = time.Millisecond
 	})
-	c := h.newImpl("bootstrap failure", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("bootstrap failure", "role:programmer", "agent:opencode-router")
 	agent, _ := h.d.cfg.Registry.Get("opencode-router")
 
 	window := h.tmux.addWindow("[programmer] " + c.ID)
@@ -411,7 +411,7 @@ func TestOpencodeBootstrapFailureIsClassified(t *testing.T) {
 func TestOpencodeRecoveryIgnoresOtherFamilies(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("claude work", "role:programmer", "runtime:claude")
+	c := h.newImpl("claude work", "role:programmer", "agent:claude")
 	agent, _ := h.d.cfg.Registry.Get("claude")
 	window := h.tmux.addWindow("[programmer] " + c.ID)
 	w := &worker{cardID: c.ID, window: window, role: "programmer", agent: agent, kind: workerImplementer}
@@ -431,7 +431,7 @@ func TestOpencodeRecoveryIgnoresOtherFamilies(t *testing.T) {
 func TestOpencodeNoteMessageIsSanitized(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
-	c := h.newImpl("leaky provider message", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("leaky provider message", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 	errs.add(c.ID, "oc:msgerr:leak", `{"type":"runtime_error","name":"APIError","statusCode":429,`+
 		`"providerID":"openrouter","modelID":"anthropic/claude",`+
@@ -454,7 +454,7 @@ func TestOpencodeNoteMessageIsSanitized(t *testing.T) {
 func TestOpencodeSecondErrorInBatchSurvivesRecycle(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, func(cfg *Config) { cfg.MaxOpFailures = 1 })
-	c := h.newImpl("two failures in one batch", "role:programmer", "runtime:opencode-router")
+	c := h.newImpl("two failures in one batch", "role:programmer", "agent:opencode-router")
 	w := h.opencodeWorker(c.ID, "opencode-router")
 
 	errs.add(c.ID, "oc:msgerr:msg_5xx", `{"type":"runtime_error","name":"APIError","statusCode":503,`+

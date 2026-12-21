@@ -60,8 +60,6 @@ recommended option over open prose. Bundle related questions in one call.
 A few patterns that are usually worth asking when ambiguous:
 
 - Which role owns this? (`role:programmer` vs `role:it` vs `role:qa`)
-- Should this card override the project's `default_agent` with a specific
-  runtime, or leave `runtime:` unset so the default applies?
 - What's the acceptance signal? ("daemon starts", "smoke script passes",
   "unit test green", a specific log line, etc.)
 - Is this one card or several with blocking parent/child edges?
@@ -87,7 +85,7 @@ Make each card a complete brief.
 
 ### Title
 
-Titles are **plain prose** — no bracket-tag grammar. Role and runtime
+Titles are **plain prose** — no bracket-tag grammar. Role and agent
 selection are read only from labels (below); nothing is parsed from the
 title or description.
 
@@ -115,13 +113,7 @@ bdd create "<short imperative summary>" \
 
 - `--label role:<name>` — `<name>` ∈ `programmer`, `it`, `qa` (Director itself
   does not implement, so it never labels a card `role:director`).
-- `--label runtime:<name>` is an override only. Add it only when the user
-  explicitly requests that runtime; otherwise omit it so the project's
-  `default_agent` applies. Never infer a runtime from task complexity.
-  `<name>` is a configured agent name from the project config (e.g. `claude`,
-  `codex`, `opencode-glm`) — not a fixed enum. Omitting the label is the
-  normal case, not an oversight: cards with no `runtime:` label fall through
-  to the local-LLM classifier, which persists its pick as the label once.
+- `--label agent:<name>`: only when the user explicitly asks for a specific agent. Otherwise omit it (the default applies); never choose one yourself. Never set `runtime:`, `model:` or `effort:`; orcha owns those.
 
 **Description** must include:
 - *Why this card exists* — the user's underlying goal in one or two sentences.

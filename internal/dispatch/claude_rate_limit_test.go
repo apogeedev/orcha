@@ -65,7 +65,7 @@ func newClaudeLimitFixture(t *testing.T) *claudeLimitFixture {
 	h := newHarness(t, func(cfg *Config) { cfg.ConversationStore = conv })
 	logs := &syncBuffer{}
 	h.d.logger = slog.New(slog.NewTextHandler(logs, nil))
-	c := h.newImpl("Claude limit", "role:programmer", "runtime:claude")
+	c := h.newImpl("Claude limit", "role:programmer", "agent:claude")
 	if _, err := conv.GetOrCreateConversation(h.ctx, c.ID, c.Title, ""); err != nil {
 		t.Fatal(err)
 	}

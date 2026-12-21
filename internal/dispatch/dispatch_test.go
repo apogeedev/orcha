@@ -340,16 +340,15 @@ type classifierStub struct {
 	role    string
 	allowed bool
 	calls   int
-	agent   *agentcfg.Agent
 }
 
-func (c *classifierStub) Classify(_ context.Context, title, _ string, _ []roles.Role) (string, *agentcfg.Agent, error) {
+func (c *classifierStub) Classify(_ context.Context, title, _ string, _ []roles.Role) (string, error) {
 	c.calls++
 	if !c.allowed {
 		c.t.Errorf("classifier invoked for %q; labeled cards must not classify", title)
-		return "", nil, errors.New("classifier must not run")
+		return "", errors.New("classifier must not run")
 	}
-	return c.role, c.agent, nil
+	return c.role, nil
 }
 
 type harness struct {
@@ -392,7 +391,7 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 		git:       newStubGit(),
 		registry:  registry,
 	}
-	h.classifier = &classifierStub{t: t, role: "programmer", agent: registry.Default()}
+	h.classifier = &classifierStub{t: t, role: "programmer"}
 	start := time.Now()
 	h.now = &start
 
@@ -548,7 +547,7 @@ func (h *harness) card(id string) *bdd.Card {
 func (h *harness) newImpl(title string, labels ...string) *bdd.Card {
 	h.t.Helper()
 	if labels == nil {
-		labels = []string{"role:programmer", "runtime:claude"}
+		labels = []string{"role:programmer"}
 	}
 	c, err := h.store.CreateCard(h.ctx, bdd.CreateCard{
 		Title:     title,
@@ -566,6 +565,10 @@ func (h *harness) newImpl(title string, labels ...string) *bdd.Card {
 // the daemon and agent would, without running the loop.
 func (h *harness) submitImpl(c *bdd.Card) *bdd.Card {
 	h.t.Helper()
+	agent := h.d.requestedAgent(*c, "")
+	if _, err := h.store.AddLabel(h.ctx, c.ID, launchedAgentLabelPrefix+agent.Name); err != nil {
+		h.t.Fatal(err)
+	}
 	if _, err := h.store.ClaimCard(h.ctx, c.ID, "claude"); err != nil {
 		h.t.Fatalf("ClaimCard(%s) error = %v", c.ID, err)
 	}
@@ -707,7 +710,7 @@ func TestLaunchOptionsDaemonWorkspaceOverridesAgentEnvs(t *testing.T) {
 func TestLabeledCardSkipsClassifier(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	h.newImpl("Labeled work") // role:programmer runtime:claude
+	h.newImpl("Labeled work")
 	h.pass()
 	if h.classifier.calls != 0 {
 		t.Fatalf("classifier calls = %d, want 0 for labeled card", h.classifier.calls)
@@ -715,13 +718,13 @@ func TestLabeledCardSkipsClassifier(t *testing.T) {
 }
 
 // TestPreLabeledCardStillGetsModelEffortLabels verifies that a card which
-// already carries role:/runtime: labels before dispatch (the common case for
+// already carries a role: label before dispatch (the common case for
 // Director-authored cards) still gets model:/effort: labels written on
 // spawn — the early-return path in resolveRoleRuntime must not skip this.
 func TestPreLabeledCardStillGetsModelEffortLabels(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	impl := h.newImpl("Labeled work") // role:programmer runtime:claude
+	impl := h.newImpl("Labeled work")
 	h.pass()
 
 	c := h.card(impl.ID)
@@ -731,40 +734,6 @@ func TestPreLabeledCardStillGetsModelEffortLabels(t *testing.T) {
 	}
 	if !hasLabel(c.Labels, effortLabelPrefix+agent.Effort) {
 		t.Errorf("labels %v missing persisted %s%s", c.Labels, effortLabelPrefix, agent.Effort)
-	}
-}
-
-// TestModelEffortLabelsNotDuplicatedOnRedispatch verifies re-dispatching a
-// card that already carries model:/effort: labels does not add duplicate or
-// conflicting labels — the write is guarded by "no label with this prefix
-// already present", not by "we just classified".
-func TestModelEffortLabelsNotDuplicatedOnRedispatch(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, nil)
-	impl := h.newImpl("Pre-labeled work", "role:programmer", "runtime:claude", "model:custom-model", "effort:low")
-	h.pass()
-
-	c := h.card(impl.ID)
-	if !hasLabel(c.Labels, "model:custom-model") {
-		t.Errorf("labels %v lost the pre-existing model:custom-model", c.Labels)
-	}
-	if !hasLabel(c.Labels, "effort:low") {
-		t.Errorf("labels %v lost the pre-existing effort:low", c.Labels)
-	}
-	if hasLabel(c.Labels, "model:sonnet") {
-		t.Errorf("labels %v gained a conflicting default model label", c.Labels)
-	}
-	if hasLabel(c.Labels, "effort:medium") {
-		t.Errorf("labels %v gained a conflicting default effort label", c.Labels)
-	}
-	count := 0
-	for _, l := range c.Labels {
-		if strings.HasPrefix(strings.ToLower(l), modelLabelPrefix) {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Errorf("model label count = %d, want 1 (no duplicates), labels=%v", count, c.Labels)
 	}
 }
 
@@ -1922,7 +1891,7 @@ func TestReviewCardInReadyViewNeverGetsImplementerKickoff(t *testing.T) {
 func TestMirrorableFilterLabels(t *testing.T) {
 	t.Parallel()
 	got := mirrorableFilterLabels(
-		[]string{"pilot", " ", "role:qa", "runtime:claude", "review-of:x", "review-approved", "review-changes-needed", "human", "orcha-selftest", "override:codex", " Override:claude ", "pilot", "extra"},
+		[]string{"pilot", " ", "role:qa", "runtime:claude", "review-of:x", "review-approved", "review-changes-needed", "human", "orcha-selftest", "agent:codex", " Agent:claude ", "effort:high", "model:other", "launched-agent:codex", "fallback-agent:codex", "launched-fallback-for:claude", "override-max-rounds:10", "pilot", "extra"},
 		[]string{"review-of:i", "role:qa", "runtime:codex"},
 	)
 	want := []string{"pilot", "extra"}

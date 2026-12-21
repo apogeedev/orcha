@@ -68,83 +68,55 @@ func (d *Dispatcher) effectiveAgent(ctx context.Context, cardID string, requeste
 	return current
 }
 
-// launchedAgentOf returns the agent the card was last launched with: the one
-// named by fallback-agent: when present (and still configured), otherwise the
-// runtime: agent. While a runtime override is pending, runtime: names the NEXT
-// agent, so the recorded launched-agent: wins: it owns the submitted work (and
-// so its reviewer) and any OpenCode session.
+// launchedAgentOf resolves the configured agent of the latest window.
 func (d *Dispatcher) launchedAgentOf(c bdd.Card) *agentcfg.Agent {
-	if hasLabel(c.Labels, RuntimeOverrideLabel) {
-		if a, ok := d.cfg.Registry.Get(labelValue(c.Labels, launchedAgentLabelPrefix)); ok {
-			return a
-		}
-	}
-	if a, ok := d.cfg.Registry.Get(fallbackAgentOf(c)); ok {
-		return a
-	}
-	return d.agentForRuntime(runtimeOf(c))
+	return d.agentForRuntime(labelValue(c.Labels, launchedAgentLabelPrefix))
 }
 
-// windowAgentOf returns the agent running in the card's live window. Unlike
-// launchedAgentOf it ignores runtime edits, which only affect the next launch.
-// The window is named by the launched-agent: record, or without one by
-// fallback-agent:, else runtime:. A name that is not configured, a stale record
-// included, means the default agent: the dashboard resolves the family the same
-// way, and the two must agree on what the pane is.
 func (d *Dispatcher) windowAgentOf(c bdd.Card) *agentcfg.Agent {
-	name := labelValue(c.Labels, launchedAgentLabelPrefix)
-	if name == "" {
-		name = fallbackAgentOf(c)
-	}
-	if name == "" {
-		name = runtimeOf(c)
-	}
-	return d.agentForRuntime(name)
+	return d.launchedAgentOf(c)
 }
 
-// recordLaunchedAgent persists the identity windowAgentOf reads. Best effort:
-// the window already exists.
-func (d *Dispatcher) recordLaunchedAgent(ctx context.Context, cardID string, agent *agentcfg.Agent) {
-	c, err := d.store.GetCard(ctx, cardID)
-	if err == nil {
-		err = d.setLabelValue(ctx, c, launchedAgentLabelPrefix, agent.Name)
+// lastRequestedAgentOf returns the previous launch's choice before fallback.
+func lastRequestedAgentOf(c bdd.Card) string {
+	if from := labelValue(c.Labels, FallbackFromLabelPrefix); from != "" {
+		return from
 	}
-	if err != nil {
-		d.logger.Warn("launch.agent_record_failed", slog.String("card", cardID), slog.Any("err", err))
+	return labelValue(c.Labels, launchedAgentLabelPrefix)
+}
+
+// recordLaunch persists metadata in one update after the window is created.
+func (d *Dispatcher) recordLaunch(ctx context.Context, c bdd.Card, agent *agentcfg.Agent, requested string) {
+	var in bdd.UpdateCard
+	syncAgentLabels(&in, c.Labels, agent)
+	applyFallbackLabels(&in, c.Labels, requested, agent)
+	if len(in.AddLabels)+len(in.RemoveLabels) == 0 {
+		return
+	}
+	if _, err := d.store.UpdateCard(ctx, c.ID, in); err != nil {
+		d.opFailed(ctx, c.ID, "labels", err)
+	} else {
+		d.opSucceeded(c.ID, "labels")
 	}
 }
 
-// runtimeMu orders runtime edits against window launches in this process.
+// runtimeMu orders agent edits against window launches in this process.
 var runtimeMu sync.Mutex
 
-// LockRuntime blocks worker launches and other runtime edits until unlock is
-// called. The dashboard holds it while changing a card's runtime:.
+// LockRuntime blocks worker launches and other agent edits until unlock is
+// called. The dashboard holds it while changing a card's agent:.
 func LockRuntime() (unlock func()) {
 	runtimeMu.Lock()
 	return runtimeMu.Unlock
 }
 
-// applyFallbackLabels records the outcome of a launch decision on the card. A
-// fallback launch sets fallback-agent: and points model:/effort: at the
-// effective agent; a regular launch clears whatever an earlier fallback left.
-// switched asks for model:/effort: to be rewritten even without a fallback
-// record, because they may be missing or describe another agent.
-func (d *Dispatcher) applyFallbackLabels(ctx context.Context, c *bdd.Card, requested, effective *agentcfg.Agent, switched bool) error {
-	if effective.Name != requested.Name {
-		// fallback-agent: goes first so a partial failure is still cleaned up
-		// by a later regular launch.
-		if err := d.setLabelValue(ctx, c, fallbackAgentLabelPrefix, effective.Name); err != nil {
-			return err
-		}
-		return d.replaceAgentLabels(ctx, c, effective)
+// applyFallbackLabels records the fallback and the agent it replaced.
+func applyFallbackLabels(in *bdd.UpdateCard, labels []string, requested string, effective *agentcfg.Agent) {
+	if requested != "" && effective.Name != requested {
+		setLabelValue(in, labels, fallbackAgentLabelPrefix, effective.Name)
+		setLabelValue(in, labels, FallbackFromLabelPrefix, requested)
+		return
 	}
-	if !switched && fallbackAgentOf(*c) == "" {
-		return nil
-	}
-	// model:/effort: may still show another agent; restore them before
-	// dropping the label that says so.
-	if err := d.replaceAgentLabels(ctx, c, requested); err != nil {
-		return err
-	}
-	return d.removeLabelsWithPrefix(ctx, c, fallbackAgentLabelPrefix)
+	removeLabelsWithPrefix(in, labels, fallbackAgentLabelPrefix)
+	removeLabelsWithPrefix(in, labels, FallbackFromLabelPrefix)
 }

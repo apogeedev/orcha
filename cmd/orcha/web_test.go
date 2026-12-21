@@ -97,7 +97,7 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 	base := "http://" + srv.Addr
 
 	ctx := context.Background()
-	card, err := store.CreateCard(ctx, bdd.CreateCard{Title: "impl card", Type: bdd.CardTypeTask, CreatedBy: "test"})
+	card, err := store.CreateCard(ctx, bdd.CreateCard{Title: "impl card", Type: bdd.CardTypeTask, CreatedBy: "test", Labels: []string{"runtime:claude"}})
 	if err != nil {
 		t.Fatalf("CreateCard: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 		}
 	}
 
-	// PATCH /api/issue/{id} replaces the runtime label and returns the
+	// PATCH /api/issue/{id} sets the agent override and returns the
 	// refreshed detail.
 	patch := func(id, payload string) (int, []byte) {
 		req, err := http.NewRequest(http.MethodPatch, base+"/api/issue/"+id, strings.NewReader(payload))
@@ -142,7 +142,7 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode, b
 	}
-	status, body := patch(card.ID, `{"runtime":"codex-director"}`)
+	status, body := patch(card.ID, `{"agent":"codex-director"}`)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200; body=%s", status, body)
 	}
@@ -150,11 +150,11 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 	if err := json.Unmarshal(body, &detail); err != nil {
 		t.Fatalf("decode detail: %v", err)
 	}
-	if detail["runtimeAgent"] != "codex-director" {
-		t.Errorf("runtimeAgent = %v, want codex-director", detail["runtimeAgent"])
+	if detail["agentOverride"] != "codex-director" {
+		t.Errorf("agentOverride = %v, want codex-director", detail["agentOverride"])
 	}
-	if detail["runtime"] != "codex" {
-		t.Errorf("family runtime = %v, want codex", detail["runtime"])
+	if detail["runtime"] != "claude" {
+		t.Errorf("family runtime = %v, want claude", detail["runtime"])
 	}
 	fresh, err := store.GetCard(ctx, card.ID)
 	if err != nil {
@@ -162,15 +162,15 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 	}
 	rtCount := 0
 	for _, l := range fresh.Labels {
-		if strings.HasPrefix(strings.ToLower(l), "runtime:") {
+		if strings.HasPrefix(strings.ToLower(l), "agent:") {
 			rtCount++
-			if l != "runtime:codex-director" {
-				t.Errorf("runtime label = %q, want runtime:codex-director", l)
+			if l != "agent:codex-director" {
+				t.Errorf("agent label = %q, want agent:codex-director", l)
 			}
 		}
 	}
 	if rtCount != 1 {
-		t.Errorf("runtime label count = %d, want 1; labels = %v", rtCount, fresh.Labels)
+		t.Errorf("agent label count = %d, want 1; labels = %v", rtCount, fresh.Labels)
 	}
 
 	// GET /api/issue/{id} still serves through the prefix route and now
@@ -187,14 +187,14 @@ func TestStartWebServer_RuntimeEndpoints(t *testing.T) {
 	if err := json.Unmarshal(body, &detail); err != nil {
 		t.Fatalf("decode issue detail: %v", err)
 	}
-	if detail["runtimeAgent"] != "codex-director" || detail["runtime"] != "codex" {
-		t.Errorf("issue detail runtimeAgent/runtime = %v/%v, want codex-director/codex", detail["runtimeAgent"], detail["runtime"])
+	if detail["agentOverride"] != "codex-director" || detail["runtime"] != "claude" {
+		t.Errorf("issue detail agentOverride/runtime = %v/%v, want codex-director/claude", detail["agentOverride"], detail["runtime"])
 	}
 
 	// Rejections still surface the JSON error body through the real server.
-	status, body = patch(card.ID, `{"runtime":"nope"}`)
+	status, body = patch(card.ID, `{"agent":"nope"}`)
 	if status != http.StatusBadRequest || !strings.Contains(string(body), `"error"`) {
-		t.Errorf("unknown-runtime PATCH: status = %d body = %s, want 400 with error field", status, body)
+		t.Errorf("unknown-agent PATCH: status = %d body = %s, want 400 with error field", status, body)
 	}
 }
 

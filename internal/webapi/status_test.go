@@ -133,15 +133,15 @@ func TestStatusHandler_ParsesAndCounts(t *testing.T) {
 	}
 }
 
-func TestStatusHandler_RuntimeAgentLabel(t *testing.T) {
+func TestStatusHandler_AgentOverrideLabel(t *testing.T) {
 	t.Parallel()
 	lister := &fakeLister{
 		ready: []Record{
-			{ID: "orcha-custom", Title: "custom agent", Status: "open", Labels: []string{"runtime:codex-sol"}},
+			{ID: "orcha-custom", Title: "custom agent", Status: "open", Labels: []string{"agent:codex-sol"}},
 		},
 		inFlight: []Record{
 			{ID: "orcha-unlabeled", Title: "unlabeled", Status: "in_progress"},
-			{ID: "orcha-fallback", Title: "fallback", Status: "in_progress", Labels: []string{"runtime:codex-sol", "fallback-agent:claude-director"}},
+			{ID: "orcha-fallback", Title: "fallback", Status: "in_progress", Labels: []string{"agent:codex-sol", "runtime:claude", "fallback-agent:claude-director", "launched-fallback-for:codex-sol"}},
 		},
 	}
 
@@ -154,18 +154,18 @@ func TestStatusHandler_RuntimeAgentLabel(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 
-	if got := resp.Issues.Ready[0]; got.RuntimeAgent != "codex-sol" || got.Runtime != "codex" {
-		t.Errorf("ready[0] runtimeAgent=%q runtime=%q, want codex-sol/codex", got.RuntimeAgent, got.Runtime)
+	if got := resp.Issues.Ready[0]; got.AgentOverride != "codex-sol" || got.Runtime != "" {
+		t.Errorf("ready[0] agentOverride=%q runtime=%q, want codex-sol/empty", got.AgentOverride, got.Runtime)
 	}
 	byID := make(map[string]Issue, len(resp.Issues.InProgress))
 	for _, i := range resp.Issues.InProgress {
 		byID[i.ID] = i
 	}
-	if got := byID["orcha-unlabeled"]; got.RuntimeAgent != "" || got.Runtime != "" {
-		t.Errorf("unlabeled runtimeAgent=%q runtime=%q, want both empty", got.RuntimeAgent, got.Runtime)
+	if got := byID["orcha-unlabeled"]; got.AgentOverride != "" || got.Runtime != "" {
+		t.Errorf("unlabeled agentOverride=%q runtime=%q, want both empty", got.AgentOverride, got.Runtime)
 	}
-	if got := byID["orcha-fallback"]; got.RuntimeAgent != "codex-sol" || got.Runtime != "claude" || !got.Fallback {
-		t.Errorf("fallback runtimeAgent=%q runtime=%q fallback=%v, want codex-sol/claude/true", got.RuntimeAgent, got.Runtime, got.Fallback)
+	if got := byID["orcha-fallback"]; got.AgentOverride != "codex-sol" || got.Runtime != "claude" || !got.Fallback {
+		t.Errorf("fallback agentOverride=%q runtime=%q fallback=%v, want codex-sol/claude/true", got.AgentOverride, got.Runtime, got.Fallback)
 	}
 
 	var raw struct {
@@ -181,12 +181,12 @@ func TestStatusHandler_RuntimeAgentLabel(t *testing.T) {
 		if err := json.Unmarshal(obj["id"], &id); err != nil {
 			t.Fatalf("unmarshal id: %v", err)
 		}
-		_, hasRuntimeAgent := obj["runtimeAgent"]
-		if id == "orcha-unlabeled" && hasRuntimeAgent {
-			t.Error("unlabeled issue JSON contains runtimeAgent key, want it omitted")
+		_, hasAgentOverride := obj["agentOverride"]
+		if id == "orcha-unlabeled" && hasAgentOverride {
+			t.Error("unlabeled issue JSON contains agentOverride key, want it omitted")
 		}
-		if id != "orcha-unlabeled" && !hasRuntimeAgent {
-			t.Errorf("%s issue JSON missing runtimeAgent key", id)
+		if id != "orcha-unlabeled" && !hasAgentOverride {
+			t.Errorf("%s issue JSON missing agentOverride key", id)
 		}
 	}
 }
@@ -607,16 +607,16 @@ func TestResolveRuntime(t *testing.T) {
 			want:   "opencode",
 		},
 		{
-			name:   "agent name prefixed by a family resolves to that family",
+			name:   "agent name is not a runtime family",
 			labels: []string{"runtime:claude-director"},
 			title:  "do thing",
-			want:   "claude",
+			want:   "",
 		},
 		{
-			name:   "codex-flavored agent name resolves to codex family",
+			name:   "another agent name is not a family",
 			labels: []string{"runtime:codex-mini"},
 			title:  "do thing",
-			want:   "codex",
+			want:   "",
 		},
 	}
 	for _, tc := range cases {

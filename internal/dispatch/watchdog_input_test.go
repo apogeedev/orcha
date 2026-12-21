@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/apogeedev/bdd"
 	"time"
 
 	"orcha/internal/agentruntime"
@@ -75,7 +77,7 @@ func TestWatchdogSparesWorkerAwaitingInput(t *testing.T) {
 // inputWatch is a supervised worker driven directly through superviseWorker.
 func inputWatch(t *testing.T, h *harness, runtimeLabel string) (*worker, func()) {
 	t.Helper()
-	c := h.newImpl("waits on a question", "role:programmer", "runtime:"+runtimeLabel)
+	c := h.newImpl("waits on a question", "role:programmer", "agent:"+runtimeLabel)
 	w := &worker{
 		cardID: c.ID,
 		window: h.tmux.addWindow("[programmer] " + c.ID),
@@ -180,9 +182,11 @@ func TestPendingInputOutranksOpencodeRuntimeError(t *testing.T) {
 // with the family of the runtime: agent.
 func TestAdoptStaleLaunchRecordSparesPendingInput(t *testing.T) {
 	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(0))
-	impl := h.newImpl("waits on a question", "role:programmer", "runtime:codex-test")
+	impl := h.newImpl("waits on a question", "role:programmer", "agent:codex-test")
 	h.pass()
-	if err := h.d.setLabelValue(h.ctx, h.card(impl.ID), launchedAgentLabelPrefix, "claude-removed"); err != nil {
+	var in bdd.UpdateCard
+	setLabelValue(&in, h.card(impl.ID).Labels, launchedAgentLabelPrefix, "claude-removed")
+	if _, err := h.store.UpdateCard(h.ctx, impl.ID, in); err != nil {
 		t.Fatal(err)
 	}
 	h.d.removeWorker(impl.ID) // daemon restart with the window still alive

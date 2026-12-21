@@ -73,7 +73,7 @@ func newQuotaHarness(t *testing.T, usage *fakeUsage, withUsage bool) *quotaHarne
 			c.Usage = usage
 		}
 	})
-	c := h.newImpl("waits on quota", "role:programmer", "runtime:claude")
+	c := h.newImpl("waits on quota", "role:programmer", "agent:claude")
 	w := &worker{
 		cardID: c.ID,
 		window: h.tmux.addWindow("[programmer] " + c.ID),

@@ -123,7 +123,7 @@ func TestIssueDetailHandler_RoleRuntimeModelEffortFromLabels(t *testing.T) {
 	rec := Record{
 		ID:     "orcha-77",
 		Title:  "test card",
-		Labels: []string{"role:programmer", "runtime:claude-director", "model:opus", "effort:high"},
+		Labels: []string{"role:programmer", "runtime:claude", "launched-agent:claude-director", "model:opus", "effort:high"},
 	}
 	lister := &fakeLister{shown: map[string]Record{"orcha-77": rec}}
 	h := IssueDetailHandler(lister, nil)

@@ -37,7 +37,7 @@ func TestAgentsRuntimeFollowsLaunchedAgent(t *testing.T) {
 		{"stale record beats configured runtime", []string{"runtime:codex-test", "launched-agent:codex-gone"}, "claude", true},
 		{"stale record beats configured fallback", []string{"runtime:claude", "fallback-agent:codex-test", "launched-agent:codex-gone"}, "claude", true},
 		{"no runtime label", nil, "claude", true},
-		{"configured runtime", []string{"runtime:codex-test"}, "codex", false},
+		{"launched agent", []string{"runtime:codex", "launched-agent:codex-test"}, "codex", false},
 		{"record wins over runtime", []string{"runtime:claude", "launched-agent:codex-test"}, "codex", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

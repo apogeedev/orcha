@@ -400,7 +400,7 @@ func executeDaemon(ctx context.Context, logger *slog.Logger, counter *countingHa
 			SendVerifiedPrompts: true,
 		},
 		store,
-		classifier.NewWithRegistry(llmRoleDecider{client: llm.New(cfg.LLM.BaseURL, cfg.LLM.Model)}, cfg.Registry),
+		classifier.New(llmRoleDecider{client: llm.New(cfg.LLM.BaseURL, cfg.LLM.Model)}),
 		roles.NewDiscoverer(projectDir, roles.WithStore(store)),
 		tmuxClient,
 		nil,

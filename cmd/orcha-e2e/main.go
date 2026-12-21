@@ -372,12 +372,12 @@ func (i *instance) bddOut(ctx context.Context, bddBin string, args ...string) (s
 // ---------------------------------------------------------------------------
 
 // selftestLabels is the complete label set the harness puts on its card: the
-// self-test bypass plus the authoritative role/runtime selection. Nothing is
+// self-test bypass plus the role and agent selection. Nothing is
 // encoded in the title — 2.0 parses no bracket-tag grammar.
 func selftestLabels(runtimeName agentruntime.Name) []string {
 	labels := []string{selftestLabel, "role:" + selftestRole}
 	if name := strings.TrimSpace(string(runtimeName)); name != "" {
-		labels = append(labels, "runtime:"+name)
+		labels = append(labels, "agent:"+name)
 	}
 	return labels
 }

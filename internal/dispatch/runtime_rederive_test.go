@@ -1,12 +1,5 @@
 package dispatch
 
-// Tests for the runtime-change semantics of orcha-fwohu4: a card's runtime:
-// label may be changed by a human between review rounds, and the change only
-// takes effect on the NEXT dispatch — the reviewer is re-derived from the
-// implementation card's current runtime at review dispatch, and the model:/
-// effort: labels follow the agent actually launched on a resume. No live
-// window is ever touched by a label change.
-
 import (
 	"encoding/json"
 	"os"
@@ -74,17 +67,11 @@ func countLabelMutations(t *testing.T, h *harness, cardID, prefix string) int {
 	return n
 }
 
-// TestReviewRuntimeReDerivedFromImplRuntime covers acceptance 1, 2 and the
-// resume half of 5: after a human upgrades the implementation card's runtime
-// between review rounds, the reopened review is dispatched with the agent
-// named by that runtime's configured reviewer — not the stale runtime: label
-// the review card has carried since round 1 — the review card's runtime:
-// label is rewritten before the claim and spawn, and the resumed implementer
-// itself launches under the new runtime.
-func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
+// Each round uses the reviewer configured for the agent that completed it.
+func TestReviewAgentRederivedAfterImplementationAgentChanges(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil)
-	impl := h.newImpl("Upgrade work", "role:programmer", "runtime:claude", "model:sonnet", "effort:medium")
+	impl := h.newImpl("Upgrade work", "role:programmer", "agent:claude", "model:sonnet", "effort:medium")
 	h.submitImpl(impl)
 
 	h.pass() // round 1: review card created and dispatched (claude's reviewer: codex)
@@ -97,21 +84,12 @@ func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
 		t.Fatalf("setup: round-1 review labels %v missing runtime:codex", h.card(review.ID).Labels)
 	}
 
+	h.setAgentOverride(impl.ID, "codex")
 	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
-	h.pass() // settle the round-1 resume (same pass as, or after, verdict consumption)
-
-	// The human upgrades the implementation to codex for the next round;
-	// codex's configured reviewer is claude.
-	if _, err := h.store.RemoveLabel(h.ctx, impl.ID, "runtime:claude"); err != nil {
-		t.Fatalf("RemoveLabel(runtime:claude): %v", err)
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex" {
+		t.Fatalf("resumed implementer = %q, want codex", got)
 	}
-	if _, err := h.store.AddLabel(h.ctx, impl.ID, "runtime:codex"); err != nil {
-		t.Fatalf("AddLabel(runtime:codex): %v", err)
-	}
-
-	// Round 2: the reopened review still carries round 1's runtime:codex;
-	// its next dispatch must re-derive the reviewer from the implementation's
-	// new runtime and rewrite the label before claim and spawn.
 	h.resubmitForNextRound(impl.ID)
 
 	reopened := h.card(review.ID)
@@ -122,21 +100,6 @@ func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
 		t.Fatalf("setup: reopened review labels %v lost the stale runtime:codex; test no longer exercises the bug", reopened.Labels)
 	}
 
-	// The rewrite must land before the claim and window spawn: the reviewer
-	// never reads a card still labelled with the previous runtime.
-	h.tmux.onSpawn = func(cardID string) {
-		if cardID != review.ID {
-			return
-		}
-		c := h.card(cardID)
-		if !hasLabel(c.Labels, "runtime:claude") {
-			t.Errorf("at spawn time review labels %v missing runtime:claude; rewrite must precede the claim", c.Labels)
-		}
-		if hasLabel(c.Labels, "runtime:codex") {
-			t.Errorf("at spawn time review labels %v still carry the stale runtime:codex", c.Labels)
-		}
-		assertAgentLabels(t, c.Labels, "sonnet", "medium")
-	}
 	h.pass() // dispatches the reopened review with the re-derived reviewer
 
 	rc := h.card(review.ID)
@@ -153,18 +116,6 @@ func TestReviewRuntimeReDerivedFromImplRuntime(t *testing.T) {
 		t.Fatalf("runtime label count = %d, want exactly 1: %v", n, rc.Labels)
 	}
 
-	// The round-2 changes-needed resume is the implementer's first run with
-	// the new runtime: it launches codex and model:/effort: follow it.
-	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
-	h.pass() // settle the round-2 resume (same pass as, or after, verdict consumption)
-
-	implCard := h.card(impl.ID)
-	if implCard.Status != bdd.StatusInProgress {
-		t.Fatalf("impl status after round-2 resume = %s, want in_progress", implCard.Status)
-	}
-	if !hasLabel(implCard.Labels, "model:gpt-6.2-sol") || hasLabel(implCard.Labels, "model:sonnet") {
-		t.Fatalf("impl labels after resume = %v, want model:sonnet replaced by model:gpt-6.2-sol", implCard.Labels)
-	}
 }
 
 // TestReviewDispatchQuietWhenRuntimeAlreadyCorrect covers acceptance 3: when
@@ -234,19 +185,12 @@ func TestReviewDispatchRecordsReviewerModelEffort(t *testing.T) {
 		t.Fatalf("setup: codex agent needs a model and effort: %+v", codex)
 	}
 
-	spawned := false
-	h.tmux.onSpawn = func(cardID string) {
-		c := h.card(cardID)
-		if reviewTargetOf(*c) != impl.ID {
-			return
-		}
-		spawned = true
-		assertAgentLabels(t, c.Labels, strings.ToLower(codex.Model), strings.ToLower(codex.Effort))
-	}
 	h.pass()
-	if !spawned {
-		t.Fatal("reviewer was not spawned")
+	reviews := h.reviewCardsFor(impl.ID)
+	if len(reviews) != 1 || h.workerAgent(reviews[0].ID) != "codex" {
+		t.Fatalf("reviewer was not spawned: %v", reviews)
 	}
+	assertAgentLabels(t, h.card(reviews[0].ID).Labels, strings.ToLower(codex.Model), strings.ToLower(codex.Effort))
 }
 
 // Labels can be stale with a correct runtime:, after a config change between
@@ -258,7 +202,7 @@ func TestReviewDispatchReplacesStaleModelEffort(t *testing.T) {
 		agentcfg.Agent{Name: "codex-bare", Family: agentcfg.FamilyCodex, Model: "gpt-5.6-terra"},
 	)
 	h := newHarness(t, func(cfg *Config) { cfg.Registry = reg })
-	impl := h.submitImpl(h.newImpl("Stale review labels", "role:programmer", "runtime:claude-author"))
+	impl := h.submitImpl(h.newImpl("Stale review labels", "role:programmer", "agent:claude-author"))
 
 	h.pass()
 	reviews := h.reviewCardsFor(impl.ID)
@@ -302,7 +246,7 @@ func TestReviewRuntimeEmptyReviewerFallsBackToRegistryDefault(t *testing.T) {
 	})
 	h := newHarness(t, func(cfg *Config) { cfg.Registry = reg })
 
-	impl := h.newImpl("Solo work", "role:programmer", "runtime:claude-solo")
+	impl := h.newImpl("Solo work", "role:programmer", "agent:claude-solo")
 	h.submitImpl(impl)
 	// Hand-create the review card with a deliberately stale runtime label,
 	// as if created in an earlier round under a different impl runtime.
@@ -346,7 +290,7 @@ func TestResumeReplacesStaleModelEffortLabels(t *testing.T) {
 	h := newHarness(t, func(cfg *Config) { cfg.Registry = reg })
 
 	// Labels left behind by a previous round under the old runtime.
-	impl := h.newImpl("Refresh work", "role:programmer", "runtime:codex-max", "model:sonnet", "effort:medium")
+	impl := h.newImpl("Refresh work", "role:programmer", "agent:codex-max", "model:sonnet", "effort:medium")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "test"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -379,15 +323,15 @@ func TestResumeReplacesStaleModelEffortLabels(t *testing.T) {
 	}
 }
 
-// TestResumeLeavesLabelsUntouchedWhenAgentConfigEmpty covers the other half
+// TestResumeClearsLabelsWhenAgentConfigEmpty covers the other half
 // of acceptance 5: an agent config with an empty Model/Effort writes nothing
 // and removes nothing on resume.
-func TestResumeLeavesLabelsUntouchedWhenAgentConfigEmpty(t *testing.T) {
+func TestResumeClearsLabelsWhenAgentConfigEmpty(t *testing.T) {
 	t.Parallel()
 	reg := mustRegistryWithAgent(t, agentcfg.Agent{Name: "claude-bare", Family: agentcfg.FamilyClaude})
 	h := newHarness(t, func(cfg *Config) { cfg.Registry = reg })
 
-	impl := h.newImpl("Bare agent work", "role:programmer", "runtime:claude-bare", "model:custom-model", "effort:low")
+	impl := h.newImpl("Bare agent work", "role:programmer", "agent:claude-bare", "model:custom-model", "effort:low")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "test"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -406,14 +350,11 @@ func TestResumeLeavesLabelsUntouchedWhenAgentConfigEmpty(t *testing.T) {
 	if c.Status != bdd.StatusInProgress {
 		t.Fatalf("status = %s, want in_progress (respawned)", c.Status)
 	}
-	if !hasLabel(c.Labels, "model:custom-model") || !hasLabel(c.Labels, "effort:low") {
-		t.Fatalf("labels = %v, want model:custom-model and effort:low untouched", c.Labels)
+	if n := countLabels(c.Labels, modelLabelPrefix); n != 0 {
+		t.Fatalf("model label count = %d, want 0: %v", n, c.Labels)
 	}
-	if n := countLabels(c.Labels, modelLabelPrefix); n != 1 {
-		t.Fatalf("model label count = %d, want 1: %v", n, c.Labels)
-	}
-	if n := countLabels(c.Labels, effortLabelPrefix); n != 1 {
-		t.Fatalf("effort label count = %d, want 1: %v", n, c.Labels)
+	if n := countLabels(c.Labels, effortLabelPrefix); n != 0 {
+		t.Fatalf("effort label count = %d, want 0: %v", n, c.Labels)
 	}
 }
 
@@ -437,7 +378,7 @@ func TestResumeNormalizesDuplicateModelEffortLabelsDesiredFirst(t *testing.T) {
 	// Desired values first, stale duplicates after: the ordering that hid
 	// the bug when only the first matching label was consulted.
 	impl := h.newImpl("Duplicate labels, desired first",
-		"role:programmer", "runtime:codex-max",
+		"role:programmer", "launched-agent:codex-max",
 		"model:gpt-5.6-terra", "model:sonnet",
 		"effort:high", "effort:medium",
 	)
@@ -484,7 +425,7 @@ func TestReviewRuntimeRewriteRemovesExtraStaleRuntimeLabel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil) // codex → reviewer claude
 
-	impl := h.newImpl("Duplicate runtime on review", "role:programmer", "runtime:codex")
+	impl := h.newImpl("Duplicate runtime on review", "role:programmer", "agent:codex")
 	h.submitImpl(impl)
 	// Sorted order puts the desired runtime:claude before the stale
 	// runtime:codex — the ordering that hid the bug when only the first
@@ -541,7 +482,7 @@ func TestResumeRemovesWhitespacePaddedStaleLabels(t *testing.T) {
 	// sorted, and a leading space sorts before letters, so the padded stale
 	// model label is ordered BEFORE the desired one here.
 	impl := h.newImpl("Padded stale labels",
-		"role:programmer", "runtime:codex-max",
+		"role:programmer", "launched-agent:codex-max",
 		"model:gpt-5.6-terra", " model:sonnet ",
 		" effort:medium ",
 	)
@@ -587,7 +528,7 @@ func TestReviewRuntimeRewriteRemovesWhitespacePaddedRuntimeLabel(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, nil) // claude → reviewer codex
 
-	impl := h.newImpl("Padded runtime on review", "role:programmer", "runtime:claude")
+	impl := h.newImpl("Padded runtime on review", "role:programmer", "agent:claude")
 	h.submitImpl(impl)
 	// Hand-create the review card with the stale runtime label stored with
 	// surrounding whitespace, as bdd permits.
@@ -618,20 +559,23 @@ func TestReviewRuntimeRewriteRemovesWhitespacePaddedRuntimeLabel(t *testing.T) {
 	}
 }
 
-// TestFirstDispatchNeverOverwritesModelEffort pins acceptance 6 explicitly at
-// the syncAgentLabels boundary: first dispatch only fills absent prefixes and
-// leaves values a human put there before the card was first dispatched.
-func TestFirstDispatchNeverOverwritesModelEffort(t *testing.T) {
+func TestFirstDispatchReplacesLaunchMetadata(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, nil)
-	impl := h.newImpl("Human-chosen config", "role:programmer", "runtime:claude", "model:custom-model", "effort:low")
-	h.pass()
+	for _, override := range []string{"", "unknown-agent"} {
+		t.Run("override="+override, func(t *testing.T) {
+			h := newHarness(t, nil)
+			impl := h.newImpl("Work", "role:programmer", "runtime:codex", "model:stale", "effort:low")
+			h.setAgentOverride(impl.ID, override)
 
-	c := h.card(impl.ID)
-	if !hasLabel(c.Labels, "model:custom-model") || !hasLabel(c.Labels, "effort:low") {
-		t.Fatalf("labels = %v, want the human's model:/effort: values untouched on first dispatch", c.Labels)
-	}
-	if hasLabel(c.Labels, "model:sonnet") || hasLabel(c.Labels, "effort:medium") {
-		t.Fatalf("labels = %v, first dispatch overwrote human values with agent defaults", c.Labels)
+			h.pass()
+			c := h.card(impl.ID)
+			if got := h.workerAgent(impl.ID); got != "claude" || h.classifier.calls != 0 {
+				t.Fatalf("worker = %q, classifier calls = %d, want claude and no classification", got, h.classifier.calls)
+			}
+			if agentOf(*c) != override {
+				t.Fatalf("override = %q, want %q", agentOf(*c), override)
+			}
+			wantLabels(t, h, impl.ID, "runtime:claude", "launched-agent:claude", "model:sonnet", "effort:medium")
+		})
 	}
 }

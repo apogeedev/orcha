@@ -236,28 +236,20 @@ Comparison is **whitespace-normalised**: runs of whitespace (spaces, tabs, newli
 
 Reconciliation is **one-way**: `ROLES.md` → runes. `orcha doctor --fix` updates diverged runes and creates missing ones; it reports but never deletes extra `role/*` runes that have no corresponding entry in `ROLES.md`.
 
-## `role:` / `runtime:` labels
+## Card role and agent labels
 
-Card titles are plain prose — orcha 2.0 parses nothing from a title or
-description. Role and runtime selection read only two labels:
+Use `role:<name>` to set the role. The classifier supplies and persists a
+role only when that label is missing. Card titles and descriptions are plain
+prose.
 
-- `role:<name>` selects which role's agent implements the card.
-- `runtime:<name>` selects which configured agent runtime dispatches it.
+Use `agent:<name>` to select a configured agent explicitly. Agent names are
+matched case-insensitively. Without an override, implementations use
+`default_agent` and reviews use the reviewer configured for the agent that
+did the work. An unknown override logs a warning and uses `default_agent`.
 
-Both are matched case-insensitively against known values. If `runtime:<name>`
-doesn't match any configured agent name, the card is **skipped** by the
-classifier/dispatcher — same behavior as an unknown runtime today.
-
-The Director sets both labels at creation time
-(`bdd create ... --label role:programmer --label runtime:claude`). For cards
-missing either label, the local-LLM classifier picks a value and the daemon
-persists it as the label, so every dispatched card ends up explicitly
-labeled — classification happens at most once per card.
-
-The `reviewer` field on the implementing agent determines which runtime the
-review card is labeled with: when the daemon creates a review card, it sets
-`runtime:<reviewer-name>` from the implementer's agent config, not from
-anything the implementer writes.
+At launch, orcha records the runtime family in `runtime:` and the agent's
+configured model and effort in `model:` and `effort:`. See
+[the label contract](WORKFLOW.md#labels) for the launch records.
 
 ## `permission_mode` Values
 
@@ -320,7 +312,7 @@ optionally, `fallback_threshold` at the root.
   `fallback`, the chain is followed. It stops at the first agent that is below
   the threshold or has no `fallback`.
 - **Continuations.** Resumed or adopted work keeps the agent it was launched
-  with, unless the card's runtime was changed from the dashboard since; see
+  with. A changed `agent:` override takes effect on resume or reset. See
   [`WORKFLOW.md`](WORKFLOW.md) §11.
 - **Recovery.** Once an agent's usage drops below the threshold, new workers use
   the regular agent again.
@@ -345,7 +337,7 @@ agents:
 ```
 
 With `claude` at 40% (5h) and 92% (7d), its usage is 92%, so a new
-`runtime:claude` worker starts as `codex-test`. `codex-test` has no `fallback`,
+`agent:claude` worker starts as `codex-test`. `codex-test` has no `fallback`,
 so the chain ends there even if it is also near its limit. When `claude` drops
 below 90%, new workers start as `claude` again.
 
@@ -373,7 +365,7 @@ agents:
     reviewer: claude-pro            # reviewed by claude-pro instead of default claude
 ```
 
-In this setup, any card labeled `runtime:claude-pro` dispatches to the opus-powered claude agent, and its completed work is reviewed by itself. Any card labeled `runtime:codex` dispatches to the default codex agent, and its completed work is reviewed by `claude-pro`.
+In this setup, any card labeled `agent:claude-pro` dispatches to the opus-powered claude agent, and its completed work is reviewed by itself. Any card labeled `agent:codex` dispatches to the default codex agent, and its completed work is reviewed by `claude-pro`.
 
 `opencode` using a local/provider-backed model and reviewed by claude:
 
@@ -387,7 +379,7 @@ agents:
     reviewer: claude
 ```
 
-In this setup, any card labeled `runtime:opencode` dispatches to the explicitly declared opencode agent, and its completed work is reviewed by `claude`.
+In this setup, any card labeled `agent:opencode` dispatches to the explicitly declared opencode agent, and its completed work is reviewed by `claude`.
 
 ## Dashboard Email Stamping (`ask_user_email`)
 

@@ -10,7 +10,7 @@ import (
 
 func TestSuperviseCodexUsageLimitCapture(t *testing.T) {
 	h := newHarness(t, nil)
-	c := h.newImpl("Codex usage limit", "role:programmer", "runtime:codex")
+	c := h.newImpl("Codex usage limit", "role:programmer", "agent:codex")
 	w := &worker{
 		cardID: c.ID,
 		window: h.tmux.addWindow("[programmer] " + c.ID),

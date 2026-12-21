@@ -190,10 +190,6 @@ function PushPill({ state, onClick, compact }) {
 function KanbanCard({ issue, col, onCardClick }) {
   const isDone = col === 'done';
   const [hover, setHover] = React.useState(false);
-  const runtimeLabel = issue.runtimeAgent || '';
-  const showWorkerFamily = issue.runtime && (
-    !runtimeLabel || ((issue.fallback || issue.runtimeOverride) && issue.runtime !== runtimeLabel)
-  );
   return (
     <div
       data-testid="kanban-card"
@@ -228,14 +224,11 @@ function KanbanCard({ issue, col, onCardClick }) {
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
         <HumanChip human={issue.human} />
         <RoleTag role={issue.role} />
-        {runtimeLabel
-          ? <RuntimeChip runtime={issue.runtime} label={runtimeLabel} testID="runtime-label-pill" />
-          : issue.runtime && <RuntimeChip runtime={issue.runtime} testID="runtime-family-pill" />}
-        {runtimeLabel && showWorkerFamily && <RuntimeChip runtime={issue.runtime} testID="runtime-family-pill" />}
+        <RuntimeChip runtime={issue.runtime} />
         <ModelChip model={issue.model} />
         <EffortChip effort={issue.effort} />
         <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
-        <OverrideChip agent={issue.runtimeOverride} />
+        <AgentChip agent={issue.agentOverride} />
       </div>
     </div>
   );
@@ -292,7 +285,7 @@ function MobileStatusChip({ issue, onClick }) {
       data-issue-id={issue.id}
       onClick={() => onClick(issue.id)}
       style={{
-        display: 'inline-flex', alignItems: 'center', gap: 6,
+        display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', maxWidth: '100%',
         fontFamily: 'JetBrains Mono, monospace', fontSize: 12,
         color: issue.human ? 'var(--bad)' : 'var(--accent)',
         background: issue.human ? 'var(--bad-bg)' : 'var(--bg)',
@@ -301,9 +294,11 @@ function MobileStatusChip({ issue, onClick }) {
         cursor: 'pointer', appearance: 'none', WebkitAppearance: 'none',
       }}>
       {issue.id}
-      {issue.runtimeAgent && (
-        <RuntimeChip runtime={issue.runtime} label={issue.runtimeAgent} testID="runtime-label-pill" />
-      )}
+      <RuntimeChip runtime={issue.runtime} />
+      <ModelChip model={issue.model} />
+      <EffortChip effort={issue.effort} />
+      <FallbackPill fallback={issue.fallback} fallbackFor={issue.fallbackFor} />
+      <AgentChip agent={issue.agentOverride} />
       {issue.round > 0 && (
         <span style={{
           fontSize: 9, color: 'var(--review)', background: 'var(--review-bg)',
@@ -344,7 +339,7 @@ function MobileStepCard({ stepId, dot, name, sub, count, muted, chevron, onHeadC
 
 // The selected card-modal id is owned by App (it is part of the URL state);
 // StatusView receives it as a controlled prop pair.
-function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetRuntime, isMobile, onOpenDrawer, selectedCardId, onSelectCard }) {
+function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetAgent, isMobile, onOpenDrawer, selectedCardId, onSelectCard }) {
   const [optimisticPaused, setOptimisticPaused] = React.useState(null);
   const [pushState, setPushState] = React.useState('idle');
   const [pushError, setPushError] = React.useState(null);
@@ -532,7 +527,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
             directorConfigValue={directorConfigValue}
             onFixCard={onFixCard}
             runtimes={runtimes}
-            onSetRuntime={onSetRuntime}
+            onSetAgent={onSetAgent}
             mobile
           />
         )}
@@ -641,7 +636,7 @@ function StatusView({ issues, stats, loading, error, agents, onNav, onSelectArch
           directorConfigValue={directorConfigValue}
           onFixCard={onFixCard}
           runtimes={runtimes}
-          onSetRuntime={onSetRuntime}
+          onSetAgent={onSetAgent}
         />
       )}
     </div>
@@ -859,7 +854,7 @@ function FixCardModal({ cardId, configs, defaultConfigValue, onClose, onSubmit, 
   );
 }
 
-function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSuccess }) {
+function AgentModal({ cardId, currentAgent, options, onClose, onSubmit, onSuccess }) {
   const [value, setValue] = React.useState(currentAgent);
   const [listOpen, setListOpen] = React.useState(false);
   const [sending, setSending] = React.useState(false);
@@ -892,7 +887,7 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
       onClose();
       onSuccess(detail);
     } catch (e) {
-      setError(e.message || 'failed to change runtime');
+      setError(e.message || 'failed to change agent');
       setSending(false);
     }
   }
@@ -906,18 +901,18 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}>
       <div
-        data-testid="runtime-modal"
+        data-testid="agent-modal"
         onClick={e => e.stopPropagation()}
         style={{
           width: 'min(360px, calc(100vw - 32px))', background: 'var(--bg)',
           border: '1px solid var(--rule)', borderRadius: 8, padding: 18,
           boxShadow: '0 8px 24px rgba(39,40,34,0.22)',
         }}>
-        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)', marginBottom: 6 }}>Runtime {cardId}</div>
-        <div style={{ fontSize: 11, color: 'var(--fg-soft)', marginBottom: 14 }}>Applies to the next run of this card — nothing is restarted.</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--fg)', marginBottom: 6 }}>Agent {cardId}</div>
+        <div style={{ fontSize: 11, color: 'var(--fg-soft)', marginBottom: 14 }}>Applies when the card next selects an agent.</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
           <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)' }}>agent</span>
-          <ConfigPill value={value} options={options} onChange={setValue} open={listOpen} setOpen={setListOpen} />
+          <ConfigPill value={value} options={options && [{ name: '', label: 'Default' }, ...options]} emptyLabel="Default" onChange={setValue} open={listOpen} setOpen={setListOpen} />
         </div>
         {error && (
           <div style={{
@@ -933,7 +928,7 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
             style={{ border: 'none', background: 'transparent', color: 'var(--fg-soft)', cursor: sending ? 'not-allowed' : 'pointer', padding: '6px 8px' }}
           >Cancel</button>
           <button
-            data-testid="runtime-modal-save-btn"
+            data-testid="agent-modal-save-btn"
             onClick={handleSave}
             disabled={sending}
             style={{
@@ -949,7 +944,7 @@ function RuntimeModal({ cardId, currentAgent, options, onClose, onSubmit, onSucc
   );
 }
 
-function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetRuntime, mobile }) {
+function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, directorConfigs, directorConfigValue, onFixCard, runtimes, onSetAgent, mobile }) {
   const [stack, setStack] = React.useState([initialId]);
   const currentId = stack[stack.length - 1];
   const [data, setData] = React.useState(null);
@@ -958,7 +953,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
   const [convMsg, setConvMsg] = React.useState(null);
   const [lightbox, setLightbox] = React.useState(null);
   const [fixOpen, setFixOpen] = React.useState(false);
-  const [runtimeOpen, setRuntimeOpen] = React.useState(false);
+  const [agentOpen, setAgentOpen] = React.useState(false);
   const [resetState, setResetState] = React.useState({});
   const resetRequests = React.useRef(new Set());
   const convAbortRef = React.useRef(null);
@@ -1001,13 +996,13 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
   React.useEffect(() => {
     function onKey(e) {
       if (e.key !== 'Escape') return;
-      if (lightbox || fixOpen || runtimeOpen) return;
+      if (lightbox || fixOpen || agentOpen) return;
       e.preventDefault();
       onClose();
     }
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, lightbox, fixOpen, runtimeOpen]);
+  }, [onClose, lightbox, fixOpen, agentOpen]);
 
   const goBack = () => setStack(s => s.length > 1 ? s.slice(0, -1) : s);
   const pushDep = (id) => setStack(s => [...s, id]);
@@ -1110,16 +1105,16 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
             padding: '2px 6px', lineHeight: 1, whiteSpace: 'nowrap',
           }}>Reset Agent</button>
       )}
-      {data && data.status !== 'closed' && onSetRuntime && (
+      {data && data.status !== 'closed' && onSetAgent && (
         <button
-          data-testid="issue-modal-runtime-btn"
-          onClick={() => setRuntimeOpen(true)}
-          title="Change the runtime used for this card's next run"
+          data-testid="issue-modal-agent-btn"
+          onClick={() => setAgentOpen(true)}
+          title="Change the agent used for this card's next run"
           style={{
             border: 'none', background: 'transparent', cursor: 'pointer',
             fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
             padding: '2px 6px', lineHeight: 1,
-          }}>runtime</button>
+          }}>agent</button>
       )}
       {onNav && onSelectArchived && agents && (
         <button
@@ -1142,7 +1137,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
     </div>
   );
 
-  const chipsRow = data && (data.role || data.runtime || data.model || data.effort || data.human || data.runtimeOverride) && (
+  const chipsRow = data && (data.role || data.runtime || data.model || data.effort || data.human || data.fallback || data.agentOverride) && (
     <div style={{
       display: 'flex', gap: 4, flexWrap: 'wrap',
       padding: '8px 14px',
@@ -1156,7 +1151,7 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
       <ModelChip model={data.model} />
       <EffortChip effort={data.effort} />
       <FallbackPill fallback={data.fallback} fallbackFor={data.fallbackFor} />
-      <OverrideChip agent={data.runtimeOverride} />
+      <AgentChip agent={data.agentOverride} />
     </div>
   );
 
@@ -1335,13 +1330,13 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
             onSuccess={onClose}
           />
         )}
-        {runtimeOpen && data && (
-          <RuntimeModal
+        {agentOpen && data && (
+          <AgentModal
             cardId={currentId}
-            currentAgent={data.runtimeAgent || ''}
+            currentAgent={data.agentOverride || ''}
             options={runtimes}
-            onClose={() => setRuntimeOpen(false)}
-            onSubmit={onSetRuntime}
+            onClose={() => setAgentOpen(false)}
+            onSubmit={onSetAgent}
             onSuccess={detail => setData(detail)}
           />
         )}
@@ -1389,13 +1384,13 @@ function IssueModal({ initialId, onClose, agents, onNav, onSelectArchived, direc
           onSuccess={onClose}
         />
       )}
-      {runtimeOpen && data && (
-        <RuntimeModal
+      {agentOpen && data && (
+        <AgentModal
           cardId={currentId}
-          currentAgent={data.runtimeAgent || ''}
+          currentAgent={data.agentOverride || ''}
           options={runtimes}
-          onClose={() => setRuntimeOpen(false)}
-          onSubmit={onSetRuntime}
+          onClose={() => setAgentOpen(false)}
+          onSubmit={onSetAgent}
           onSuccess={detail => setData(detail)}
         />
       )}
@@ -1487,7 +1482,7 @@ function ParamPill({ k, v }) {
   );
 }
 
-function ConfigPill({ value, options, onChange, open, setOpen }) {
+function ConfigPill({ value, options, onChange, open, setOpen, emptyLabel = 'config' }) {
   const ref = React.useRef(null);
 
   React.useEffect(() => {
@@ -1516,7 +1511,7 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
           alignItems: 'center',
           gap: 4,
         }}>
-        {value || 'config'}
+        {value || emptyLabel}
         <span style={{ fontSize: 9 }}>▾</span>
       </button>
       {open && (
@@ -1559,7 +1554,7 @@ function ConfigPill({ value, options, onChange, open, setOpen }) {
               onMouseEnter={e => { if (opt.name !== value) e.currentTarget.style.background = 'var(--bg-panel)'; }}
               onMouseLeave={e => { if (opt.name !== value) e.currentTarget.style.background = 'transparent'; }}
             >
-              {opt.name}
+              {opt.label || opt.name}
             </button>
           ))}
         </div>
@@ -4152,11 +4147,11 @@ function App() {
     setNav('director:' + body.id);
   }
 
-  async function handleSetRuntime(cardId, runtime) {
+  async function handleSetAgent(cardId, agent) {
     const resp = await fetch('/api/issue/' + encodeURIComponent(cardId), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ runtime }),
+      body: JSON.stringify({ agent }),
     });
     const body = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(body.error || ('HTTP ' + resp.status));
@@ -4335,7 +4330,7 @@ function App() {
         </div>
 
         <div style={{ flex: 1, overflow: 'hidden', display: 'flex', minHeight: 0 }}>
-          {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetRuntime={handleSetRuntime} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
+          {nav === 'status'        && <StatusView issues={status.issues} stats={status.stats} loading={status.loading} error={status.error} agents={agents} onNav={handleNav} onSelectArchived={onSelectArchived} directorConfigs={directorConfigs} directorConfigValue={directorConfigValue} onFixCard={handleFixCard} runtimes={runtimes} onSetAgent={handleSetAgent} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} selectedCardId={selectedCardId} onSelectCard={setSelectedCardId} />}
           {nav === 'director'      && <DirectorLanding configs={directorConfigs} planMode={directorPlanMode} onPlanModeChange={setDirectorPlanMode} configValue={directorConfigValue} onConfigChange={setDirectorConfigValue} onSubmit={handleDirectorSubmit} />}
           {directorSessionMatch   && <DirectorSessionView usage={usage} sessionId={directorSessionMatch[1]} isMobile={isMobile} onOpenDrawer={() => setDrawerOpen(true)} attentionCount={mobileAttentionCount} />}
           {activeAgent             && <AgentView agent={activeAgent} usage={usage} />}

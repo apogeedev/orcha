@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/apogeedev/bdd"
+	"orcha/internal/tmux"
 )
 
-// TestRuntimeLabelValue covers reading the runtime:<agent-name> label, the
+// TestRuntimeLabelValue covers reading the runtime:<family> label, the
 // sole source of truth for a card's runtime identity — window titles must
 // never be parsed for this.
 func TestRuntimeLabelValue(t *testing.T) {
@@ -20,7 +21,8 @@ func TestRuntimeLabelValue(t *testing.T) {
 	}{
 		{"claude", []string{"role:programmer", "runtime:claude"}, "claude"},
 		{"codex", []string{"runtime:codex", "model:gpt-5"}, "codex"},
-		{"custom opencode agent", []string{"runtime:opencode-glm"}, "opencode-glm"},
+		{"agent name in runtime label", []string{"runtime:opencode-glm"}, ""},
+		{"pending override", []string{"agent:codex", "runtime:opencode"}, "opencode"},
 		{"missing", []string{"role:programmer"}, ""},
 		{"empty label list", nil, ""},
 		{"empty value", []string{"runtime:"}, ""},
@@ -35,7 +37,7 @@ func TestRuntimeLabelValue(t *testing.T) {
 	}
 }
 
-func TestTmuxWorkerSource_AgentNameForCard(t *testing.T) {
+func TestTmuxWorkerSource_AgentNameForWindow(t *testing.T) {
 	store := newTestTrackerStore(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
@@ -51,7 +53,7 @@ func TestTmuxWorkerSource_AgentNameForCard(t *testing.T) {
 	opencodeCard, err := store.CreateCard(ctx, bdd.CreateCard{
 		Title:  "opencode worker",
 		Type:   bdd.CardTypeTask,
-		Labels: []string{"role:programmer", "runtime:opencode-glm"},
+		Labels: []string{"role:programmer", "runtime:opencode", "launched-agent:opencode-glm"},
 	})
 	if err != nil {
 		t.Fatalf("CreateCard: %v", err)
@@ -67,31 +69,28 @@ func TestTmuxWorkerSource_AgentNameForCard(t *testing.T) {
 
 	src := &tmuxWorkerSource{session: "test", store: store, logger: logger}
 
-	if got := src.agentNameForCard(ctx, claudeCard.ID); got != "claude" {
+	if got := src.agentNameForWindow(ctx, tmux.Window{CardID: claudeCard.ID}); got != "claude" {
 		t.Errorf("agentNameForCard(claude card) = %q, want %q", got, "claude")
 	}
-	if got := src.agentNameForCard(ctx, opencodeCard.ID); got != "opencode-glm" {
-		t.Errorf("agentNameForCard(opencode card) = %q, want %q", got, "opencode-glm")
+	if got := src.agentNameForWindow(ctx, tmux.Window{CardID: opencodeCard.ID}); got != "opencode" {
+		t.Errorf("agentNameForCard(opencode card) = %q, want %q", got, "opencode")
 	}
-	if got := src.agentNameForCard(ctx, noRuntimeCard.ID); got != "" {
+	if got := src.agentNameForWindow(ctx, tmux.Window{CardID: noRuntimeCard.ID}); got != "" {
 		t.Errorf("agentNameForCard(no runtime label) = %q, want empty", got)
 	}
-	if got := src.agentNameForCard(ctx, "nonexistent-card"); got != "" {
+	if got := src.agentNameForWindow(ctx, tmux.Window{CardID: "nonexistent-card"}); got != "" {
 		t.Errorf("agentNameForCard(missing card) = %q, want empty", got)
 	}
 
 	// Empty cardID (stale pre-CardID window) must not touch the store at all
 	// and must not panic.
-	if got := src.agentNameForCard(ctx, ""); got != "" {
+	if got := src.agentNameForWindow(ctx, tmux.Window{CardID: ""}); got != "" {
 		t.Errorf("agentNameForCard(empty cardID) = %q, want empty", got)
 	}
 }
 
-// TestTmuxWorkerSource_CachesBetweenCalls verifies the cardID->agent lookup
-// is cached: once resolved, a later label change on the card does not change
-// the cached result, proving the store isn't re-queried on every call (the
-// acceptance criterion barring per-tick full-card scans).
-func TestTmuxWorkerSource_CachesBetweenCalls(t *testing.T) {
+// A replacement window uses its own launch record.
+func TestTmuxWorkerSource_CacheIsScopedToWindowInstance(t *testing.T) {
 	store := newTestTrackerStore(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
@@ -107,15 +106,23 @@ func TestTmuxWorkerSource_CachesBetweenCalls(t *testing.T) {
 
 	src := &tmuxWorkerSource{session: "test", store: store, logger: logger}
 
-	if got := src.agentNameForCard(ctx, card.ID); got != "claude" {
+	window := tmux.Window{CardID: card.ID, Instance: "first"}
+	if got := src.agentNameForWindow(ctx, window); got != "claude" {
 		t.Fatalf("first lookup = %q, want %q", got, "claude")
 	}
 
-	if _, err := store.AddLabel(ctx, card.ID, "runtime:codex"); err != nil {
-		t.Fatalf("AddLabel: %v", err)
+	src.cache = map[string]string{window.Instance: "claude"}
+	if _, err := store.UpdateCard(ctx, card.ID, bdd.UpdateCard{
+		AddLabels: []string{"runtime:codex"}, RemoveLabels: []string{"runtime:claude"},
+	}); err != nil {
+		t.Fatal(err)
 	}
 
-	if got := src.agentNameForCard(ctx, card.ID); got != "claude" {
-		t.Errorf("cached lookup = %q, want stale cached %q (store must not be re-queried)", got, "claude")
+	if got := src.agentNameForWindow(ctx, window); got != "claude" {
+		t.Errorf("cached lookup = %q, want claude", got)
+	}
+	window.Instance = "replacement"
+	if got := src.agentNameForWindow(ctx, window); got != "codex" {
+		t.Errorf("replacement lookup = %q, want codex", got)
 	}
 }

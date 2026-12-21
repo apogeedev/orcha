@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,7 +124,7 @@ func TestFallbackNewImplementation(t *testing.T) {
 				}
 				return
 			}
-			wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
+			wantLabels(t, h, impl.ID, "runtime:codex", "launched-fallback-for:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
 			opts := h.d.launchOptions(h.d.getWorker(impl.ID).agent)
 			if opts.Model != "test-model" || opts.Effort != "low" || opts.Env["FALLBACK_ENV"] != "1" {
 				t.Fatalf("launch options = %+v, want codex-test's", opts)
@@ -205,7 +204,7 @@ func TestFallbackStickyResumeAndReviewer(t *testing.T) {
 	if got := h.workerAgent(impl.ID); got != "codex-test" {
 		t.Fatalf("resume agent = %s, want codex-test", got)
 	}
-	wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test", "model:test-model")
+	wantLabels(t, h, impl.ID, "runtime:codex", "launched-fallback-for:claude", "fallback-agent:codex-test", "model:test-model")
 
 	// Daemon restart: adoption uses the fallback agent.
 	h.d.removeWorker(impl.ID)
@@ -256,7 +255,7 @@ func TestReviewRoundFallsBackAndRecovers(t *testing.T) {
 	if got := h.workerAgent(review.ID); got != "codex" {
 		t.Fatalf("round 2 reviewer = %s, want codex", got)
 	}
-	if c := h.card(review.ID); fallbackAgentOf(*c) != "" {
+	if c := h.card(review.ID); fallbackAgentOf(*c) != "" || labelValue(c.Labels, FallbackFromLabelPrefix) != "" {
 		t.Fatalf("stale fallback label: %v", c.Labels)
 	}
 	wantLabels(t, h, review.ID, "model:gpt-6.2-sol")
@@ -265,7 +264,7 @@ func TestReviewRoundFallsBackAndRecovers(t *testing.T) {
 func TestFreshLaunchRemovesStaleFallbackLabel(t *testing.T) {
 	t.Parallel()
 	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(10))
-	impl := h.newImpl("Work", "role:programmer", "runtime:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
+	impl := h.newImpl("Work", "role:programmer", "runtime:codex", "launched-fallback-for:claude", "fallback-agent:codex-test", "model:test-model", "effort:low")
 	h.pass()
 	if got := h.workerAgent(impl.ID); got != "claude" {
 		t.Fatalf("worker agent = %s, want claude", got)
@@ -290,25 +289,23 @@ func (u *hookUsage) Usage(ctx context.Context, family agentcfg.Family) (int, boo
 	return u.fakeUsage.Usage(ctx, family)
 }
 
-var editSeq atomic.Int64
-
-func (h *harness) overrideRuntime(id, from, to string) {
+func (h *harness) setAgentOverride(id, name string) {
 	h.t.Helper()
-	in := bdd.UpdateCard{
-		AddLabels:    []string{"runtime:" + to, RuntimeOverrideLabel, fmt.Sprintf("%s%d", RuntimeEditLabelPrefix, editSeq.Add(1))},
-		RemoveLabels: []string{"runtime:" + from, "fallback-agent:codex-test"},
-	}
-	for _, l := range h.card(id).Labels {
-		if strings.HasPrefix(l, RuntimeEditLabelPrefix) {
-			in.RemoveLabels = append(in.RemoveLabels, l)
+	var in bdd.UpdateCard
+	for _, label := range h.card(id).Labels {
+		if strings.HasPrefix(label, AgentLabelPrefix) && label != AgentLabelPrefix+name {
+			in.RemoveLabels = append(in.RemoveLabels, label)
 		}
+	}
+	if name != "" {
+		in.AddLabels = []string{AgentLabelPrefix + name}
 	}
 	if _, err := h.store.UpdateCard(h.ctx, id, in); err != nil {
 		h.t.Fatal(err)
 	}
 }
 
-func TestRuntimeChangeDuringUsageLookup(t *testing.T) {
+func TestAgentChangeDuringUsageLookup(t *testing.T) {
 	t.Parallel()
 	usage := &hookUsage{fakeUsage: claudeAt(95)}
 	h := newHarness(t, func(cfg *Config) {
@@ -317,7 +314,7 @@ func TestRuntimeChangeDuringUsageLookup(t *testing.T) {
 		cfg.FallbackThreshold = 90
 	})
 	impl := h.newImpl("Work")
-	usage.hook = func() { h.overrideRuntime(impl.ID, "claude", "claude-director") }
+	usage.hook = func() { h.setAgentOverride(impl.ID, "claude-director") }
 	h.pass()
 	if w := h.d.getWorker(impl.ID); w != nil {
 		t.Fatalf("stale decision launched %s", w.agent.Name)
@@ -331,7 +328,7 @@ func TestRuntimeChangeDuringUsageLookup(t *testing.T) {
 	}
 }
 
-func TestRuntimeOverrideReevaluatedOnceOnResume(t *testing.T) {
+func TestAgentOverrideReevaluatedOnceOnResume(t *testing.T) {
 	t.Parallel()
 	usage := claudeAt(95)
 	reg := fallbackRegistry(t, func(m map[string]*agentcfg.Agent) {
@@ -342,19 +339,16 @@ func TestRuntimeOverrideReevaluatedOnceOnResume(t *testing.T) {
 	h.pass()
 	h.resubmitForNextRound(impl.ID)
 	h.pass()
-	h.overrideRuntime(impl.ID, "claude", "claude-director")
-	if _, err := h.store.AddLabel(h.ctx, impl.ID, OverrideDisplayLabelPrefix+"claude-director"); err != nil {
-		t.Fatal(err)
-	}
+	h.setAgentOverride(impl.ID, "claude-director")
 	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
 	h.pass()
 	if got := h.workerAgent(impl.ID); got != "codex-rev" {
 		t.Fatalf("resume agent = %s, want codex-rev", got)
 	}
-	wantLabels(t, h, impl.ID, "runtime:claude-director", "fallback-agent:codex-rev", "model:rev-model", "override:claude-director")
+	wantLabels(t, h, impl.ID, "runtime:codex", "fallback-agent:codex-rev", "model:rev-model", "agent:claude-director", "launched-fallback-for:claude-director")
 	c := h.card(impl.ID)
-	if hasLabel(c.Labels, RuntimeOverrideLabel) || effortOf(*c) != "" {
-		t.Fatalf("labels = %v, want no override marker and no effort", c.Labels)
+	if effortOf(*c) != "" {
+		t.Fatalf("labels = %v, want no effort", c.Labels)
 	}
 
 	usage.set(agentcfg.FamilyClaude, 10)
@@ -383,12 +377,10 @@ func TestAgentSwitchClearsUnsetLabels(t *testing.T) {
 	})
 	t.Run("fresh launch after override", func(t *testing.T) {
 		h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(10))
-		impl := h.newImpl("Work", "role:programmer", "runtime:claude", RuntimeOverrideLabel, "model:test-model", "effort:low")
+		impl := h.newImpl("Work", "role:programmer", "agent:claude", "model:test-model", "effort:low")
 		h.pass()
 		wantLabels(t, h, impl.ID, "model:sonnet", "effort:medium")
-		if c := h.card(impl.ID); hasLabel(c.Labels, RuntimeOverrideLabel) {
-			t.Fatalf("override marker not consumed: %v", c.Labels)
-		}
+		wantLabels(t, h, impl.ID, "agent:claude")
 	})
 }
 
@@ -406,7 +398,7 @@ func (w *hookWorktrees) Acquire(ctx context.Context, spec gitworktree.Spec) (git
 	return w.WorktreeManager.Acquire(ctx, spec)
 }
 
-func TestRuntimeChangeDuringWorktreeSetup(t *testing.T) {
+func TestAgentChangeDuringWorktreeSetup(t *testing.T) {
 	t.Parallel()
 	for _, resume := range []bool{false, true} {
 		t.Run(fmt.Sprintf("resume=%v", resume), func(t *testing.T) {
@@ -423,7 +415,7 @@ func TestRuntimeChangeDuringWorktreeSetup(t *testing.T) {
 			fired := false
 			trees.hook = func() {
 				fired = true
-				h.overrideRuntime(impl.ID, "claude", "claude-director")
+				h.setAgentOverride(impl.ID, "claude-director")
 			}
 			if resume {
 				h.applyVerdict(impl.ID, verdictChangesNeededLabel)
@@ -444,23 +436,28 @@ func TestRuntimeChangeDuringWorktreeSetup(t *testing.T) {
 			if c.Assignee != "claude-director" && !resume {
 				t.Fatalf("assignee = %q", c.Assignee)
 			}
-			wantLabels(t, h, impl.ID, "runtime:claude-director", "model:"+h.d.agentForRuntime("claude-director").Model)
+			wantLabels(t, h, impl.ID, "runtime:claude", "agent:claude-director", "model:"+h.d.agentForRuntime("claude-director").Model)
 		})
 	}
 }
 
-func TestAdoptKeepsLaunchedAgentAfterRuntimeChange(t *testing.T) {
+func TestAdoptKeepsLaunchedAgentAfterOverrideChange(t *testing.T) {
 	t.Parallel()
 	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(95))
 	impl := h.newImpl("Work")
 	h.pass()
-	h.overrideRuntime(impl.ID, "claude", "claude-director")
+	h.setAgentOverride(impl.ID, "claude-director")
 
-	h.d.removeWorker(impl.ID) // daemon restart with the window still alive
-	h.pass()
+	h.d.removeWorker(impl.ID)
+	// A live window found at spawn time predates the resume decision.
+	if !h.d.startResume(h.ctx, resumeItem{card: *h.card(impl.ID), kind: resumeRespawn}) {
+		t.Fatal("resume did not adopt the existing window")
+	}
 	if got := h.workerAgent(impl.ID); got != "codex-test" {
 		t.Fatalf("adopted agent = %s, want codex-test", got)
 	}
+	wantLabels(t, h, impl.ID, "agent:claude-director", "runtime:codex", "launched-agent:codex-test",
+		"fallback-agent:codex-test", "launched-fallback-for:claude")
 
 	h.resubmitForNextRound(impl.ID)
 	h.pass()
@@ -476,7 +473,7 @@ func TestFirstReviewAfterLiveOverrideUsesLaunchedAgent(t *testing.T) {
 	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(95))
 	impl := h.newImpl("Work")
 	h.pass()
-	h.overrideRuntime(impl.ID, "claude", "claude-director") // implementer still live
+	h.setAgentOverride(impl.ID, "claude-director") // implementer still live
 
 	h.resubmitForNextRound(impl.ID)
 	h.pass()
@@ -488,7 +485,7 @@ func TestFirstReviewAfterLiveOverrideUsesLaunchedAgent(t *testing.T) {
 	if got := h.workerAgent(review); got != "codex-rev" {
 		t.Fatalf("reviewer = %s, want codex-rev (codex-test did the work)", got)
 	}
-	wantLabels(t, h, review, "runtime:codex-rev")
+	wantLabels(t, h, review, "runtime:codex", "launched-agent:codex-rev")
 
 	h.applyVerdict(impl.ID, verdictChangesNeededLabel)
 	h.pass()
@@ -503,131 +500,63 @@ func TestFirstReviewAfterLiveOverrideUsesLaunchedAgent(t *testing.T) {
 	}
 }
 
-// A runtime edited away and back keeps its name; the launch it interrupts must
-// still be redone, so the labels describe what actually runs.
-func TestRuntimeRoundTripDuringWorktreeSetup(t *testing.T) {
+func TestReviewAgentOverrideChangesDuringUsageLookup(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		usage  int
-		resume bool
-	}{{95, false}, {95, true}, {10, false}, {10, true}} {
-		t.Run(fmt.Sprintf("usage=%d resume=%v", tc.usage, tc.resume), func(t *testing.T) {
-			usage := claudeAt(tc.usage)
-			h := fallbackHarness(t, fallbackRegistry(t, nil), usage)
-			trees := &hookWorktrees{WorktreeManager: h.d.worktrees}
-			h.d.worktrees = trees
-			impl := h.newImpl("Work")
-			if tc.resume {
-				h.pass()
-				h.resubmitForNextRound(impl.ID)
-				h.pass()
-			}
-			fired := false
-			trees.hook = func() {
-				fired = true
-				h.overrideRuntime(impl.ID, "claude", "claude-director")
-				h.overrideRuntime(impl.ID, "claude-director", "claude")
-			}
-			if tc.resume {
-				h.applyVerdict(impl.ID, verdictChangesNeededLabel)
-			} else {
-				h.pass()
-			}
-			if !fired {
-				t.Fatal("worktree setup never ran")
-			}
-			if w := h.d.getWorker(impl.ID); w != nil {
-				t.Fatalf("stale decision launched %s", w.agent.Name)
-			}
-			h.pass()
-			want, wantFallback := "claude", ""
-			if tc.usage >= 90 {
-				want, wantFallback = "codex-test", "codex-test"
-			}
-			if got := h.workerAgent(impl.ID); got != want {
-				t.Fatalf("worker agent = %s, want %s", got, want)
-			}
-			c := h.card(impl.ID)
-			if got := fallbackAgentOf(*c); got != wantFallback || hasLabel(c.Labels, RuntimeOverrideLabel) {
-				t.Fatalf("labels = %v, want fallback %q and no override", c.Labels, wantFallback)
-			}
-
-			usage.set(agentcfg.FamilyClaude, 100-tc.usage)
-			h.resubmitForNextRound(impl.ID)
-			h.pass()
-			h.applyVerdict(impl.ID, verdictChangesNeededLabel)
-			h.pass()
-			if got := h.workerAgent(impl.ID); got != want {
-				t.Fatalf("resume agent = %s, want sticky %s", got, want)
-			}
+	usage := &hookUsage{fakeUsage: claudeAt(95)}
+	h := newHarness(t, func(cfg *Config) {
+		cfg.Registry = fallbackRegistry(t, func(agents map[string]*agentcfg.Agent) {
+			agents["claude-director"].FallbackName = "codex-rev"
 		})
+		cfg.Usage = usage
+		cfg.FallbackThreshold = 90
+	})
+	impl := h.submitImpl(h.newImpl("Work", "role:programmer", "agent:codex"))
+	review, ok := h.d.createReviewCard(h.ctx, *impl)
+	if !ok {
+		t.Fatal("review card was not created")
+	}
+	if agentOf(review) != "" || labelValue(review.Labels, runtimeLabelPrefix) != "" {
+		t.Fatalf("review was created with launch or override labels: %v", review.Labels)
+	}
+	h.setAgentOverride(review.ID, "claude")
+	usage.hook = func() { h.setAgentOverride(review.ID, "claude-director") }
+
+	h.pass()
+	if c := h.card(review.ID); c.Status != bdd.StatusOpen || labelValue(c.Labels, launchedAgentLabelPrefix) != "" {
+		t.Fatalf("stale launch affected review: status %s, labels %v", c.Status, c.Labels)
+	}
+	if w := h.d.getWorker(review.ID); w != nil {
+		t.Fatalf("stale review decision launched %s", w.agent.Name)
+	}
+
+	h.pass()
+	if got := h.workerAgent(review.ID); got != "codex-rev" {
+		t.Fatalf("reviewer = %s, want codex-rev", got)
+	}
+	wantLabels(t, h, review.ID, "agent:claude-director", "runtime:codex", "fallback-agent:codex-rev", "launched-fallback-for:claude-director")
+	h.applyVerdict(impl.ID, verdictApprovedLabel)
+	if got := agentOf(*h.card(review.ID)); got != "claude-director" {
+		t.Fatalf("closed review override = %q, want claude-director", got)
+	}
+	if got := agentOf(*h.card(impl.ID)); got != "codex" {
+		t.Fatalf("closed implementation override = %q, want codex", got)
 	}
 }
 
-// With an override already pending, a round trip leaves runtime:, the marker
-// and (for a regular launch) the fallback record as they were. The launch must
-// still be redone with current usage.
-func TestRuntimeRoundTripWithPendingOverride(t *testing.T) {
+func TestAgentChoiceRoundTripDuringWorktreeSetup(t *testing.T) {
 	t.Parallel()
-	for _, during := range []string{"usage lookup", "worktree setup"} {
-		for _, resume := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s resume=%v", during, resume), func(t *testing.T) {
-				usage := &hookUsage{fakeUsage: claudeAt(10)}
-				h := newHarness(t, func(cfg *Config) {
-					cfg.Registry = fallbackRegistry(t, nil)
-					cfg.Usage = usage
-					cfg.FallbackThreshold = 90
-				})
-				trees := &hookWorktrees{WorktreeManager: h.d.worktrees}
-				h.d.worktrees = trees
-				impl := h.newImpl("Work", "role:programmer", "runtime:claude-director")
-				if resume {
-					h.pass()
-					h.resubmitForNextRound(impl.ID)
-					h.pass()
-				}
-				h.overrideRuntime(impl.ID, "claude-director", "claude")
-
-				fired := false
-				roundTrip := func() {
-					fired = true
-					h.overrideRuntime(impl.ID, "claude", "claude-director")
-					h.overrideRuntime(impl.ID, "claude-director", "claude")
-					usage.set(agentcfg.FamilyClaude, 95)
-				}
-				if during == "usage lookup" {
-					// The lookup in progress still reports the old usage.
-					usage.hook = func() {
-						usage.hook = nil
-						roundTrip()
-						usage.set(agentcfg.FamilyClaude, 10)
-						trees.hook = func() { t.Error("stale decision reached worktree setup") }
-					}
-				} else {
-					trees.hook = roundTrip
-				}
-				if resume {
-					h.applyVerdict(impl.ID, verdictChangesNeededLabel)
-				} else {
-					h.pass()
-				}
-				if !fired {
-					t.Fatal("round trip never ran")
-				}
-				if w := h.d.getWorker(impl.ID); w != nil {
-					t.Fatalf("stale decision launched %s", w.agent.Name)
-				}
-				if c := h.card(impl.ID); !hasLabel(c.Labels, RuntimeOverrideLabel) {
-					t.Fatalf("override consumed by a voided launch: %v", c.Labels)
-				}
-				trees.hook = nil
-				usage.set(agentcfg.FamilyClaude, 95)
-				h.pass()
-				if got := h.workerAgent(impl.ID); got != "codex-test" {
-					t.Fatalf("worker agent = %s, want codex-test", got)
-				}
-				wantLabels(t, h, impl.ID, "runtime:claude", "fallback-agent:codex-test")
-			})
-		}
+	h := fallbackHarness(t, fallbackRegistry(t, nil), claudeAt(95))
+	impl := h.newImpl("Work", "role:programmer", "agent:claude")
+	h.d.worktrees = &hookWorktrees{
+		WorktreeManager: h.d.worktrees,
+		hook: func() {
+			h.setAgentOverride(impl.ID, "claude-director")
+			h.setAgentOverride(impl.ID, "claude")
+		},
 	}
+	h.pass()
+	if got := h.workerAgent(impl.ID); got != "codex-test" {
+		t.Fatalf("worker = %q after restoring original override, want codex-test", got)
+	}
+	wantLabels(t, h, impl.ID, "agent:claude", "runtime:codex", "launched-fallback-for:claude", "fallback-agent:codex-test")
 }

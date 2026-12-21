@@ -184,7 +184,7 @@ func continueHarness(t *testing.T) (*harness, *fakeTurnFinishEvents, *fakeOpenco
 		}
 	})
 
-	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode-router")
+	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode", "launched-agent:opencode-router")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "opencode-router"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestOpencodeContinueSkippedWithUnhandledRuntimeError(t *testing.T) {
 		cfg.RuntimeErrors = errs
 	})
 
-	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode-router")
+	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode", "launched-agent:opencode-router")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "opencode-router"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestOpencodeContinueSkippedWithoutResolvedSession(t *testing.T) {
 		cfg.OpencodeSessions = sessions
 	})
 
-	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode-router")
+	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode", "launched-agent:opencode-router")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "opencode-router"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -513,7 +513,7 @@ func TestOpencodeContinueCooldownIsPerCard(t *testing.T) {
 	turns.add(impl.ID, "oc:part:step1:", "stop")
 	h.pass() // impl continues and its cooldown starts
 
-	other := h.newImpl("Second opencode card", "role:programmer", "runtime:opencode-router")
+	other := h.newImpl("Second opencode card", "role:programmer", "runtime:opencode", "launched-agent:opencode-router")
 	if _, err := h.store.ClaimCard(h.ctx, other.ID, "opencode-router"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -812,7 +812,7 @@ func TestOpencodeContinueMarkLaunchedFailurePreservesCapture(t *testing.T) {
 		}
 	})
 
-	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode-router")
+	impl := h.newImpl("Flaky opencode work", "role:programmer", "runtime:opencode", "launched-agent:opencode-router")
 	if _, err := h.store.ClaimCard(h.ctx, impl.ID, "opencode-router"); err != nil {
 		t.Fatalf("ClaimCard: %v", err)
 	}
@@ -1021,7 +1021,7 @@ func TestOpencodeContinueAdoptedWindowStillBoundAndMarked(t *testing.T) {
 	if outcome != opencodeContinueReady {
 		t.Fatalf("tryContinueOpencode outcome = %v, want ready", outcome)
 	}
-	agent := h.d.agentForRuntime(runtimeOf(c))
+	agent := h.d.launchedAgentOf(c)
 	if agent == nil {
 		t.Fatal("agentForRuntime(opencode) = nil")
 	}
@@ -1208,13 +1208,7 @@ func (h *harness) notesFor(cardID string) []string {
 // window was launched as opencode-router.
 func overrideLiveOpencode(t *testing.T, h *harness, id string) {
 	t.Helper()
-	in := bdd.UpdateCard{
-		AddLabels:    []string{"launched-agent:opencode-router", "runtime:claude", RuntimeOverrideLabel},
-		RemoveLabels: []string{"runtime:opencode-router"},
-	}
-	if _, err := h.store.UpdateCard(h.ctx, id, in); err != nil {
-		t.Fatal(err)
-	}
+	h.setAgentOverride(id, "claude")
 }
 
 func TestOpencodeContinueSurvivesRuntimeOverride(t *testing.T) {
@@ -1236,7 +1230,7 @@ func TestOpencodeContinueSurvivesRuntimeOverride(t *testing.T) {
 	if got := h.tmux.cmds[win.ID]; got != agentruntime.Opencode {
 		t.Fatalf("spawned runtime = %q, want opencode", got)
 	}
-	if !hasLabel(c.Labels, RuntimeOverrideLabel) || !hasLabel(c.Labels, "runtime:claude") {
+	if !hasLabel(c.Labels, "agent:claude") || !hasLabel(c.Labels, "runtime:opencode") {
 		t.Fatalf("labels = %v, want the override still pending", c.Labels)
 	}
 }

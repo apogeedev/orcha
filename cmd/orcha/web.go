@@ -16,6 +16,7 @@ import (
 	"orcha/internal/config"
 	"orcha/internal/conversation"
 	"orcha/internal/directorsess"
+	"orcha/internal/dispatch"
 	"orcha/internal/llm"
 	"orcha/internal/runtime/workingstatus"
 	"orcha/internal/runtime/workmonitor"
@@ -158,9 +159,9 @@ func buildIssueDetailHandler(store *trackerstore.Store, registry *agentcfg.Regis
 	return webapi.IssueDetailHandler(lister, logger)
 }
 
-// buildIssueRuntimeHandler wires the card runtime PATCH against the daemon's
+// buildIssueRuntimeHandler wires the card agent PATCH against the daemon's
 // open trackerstore handle and the agent registry that validates the
-// requested runtime name.
+// requested agent name.
 func buildIssueRuntimeHandler(store *trackerstore.Store, registry *agentcfg.Registry, logger *slog.Logger) http.Handler {
 	lister := &webapi.StoreLister{Store: store, Registry: registry}
 	return webapi.IssueRuntimeHandler(registry, lister, logger)
@@ -229,17 +230,16 @@ func buildAgentWorkingStatusFn(projectDir string, mon webapi.WorkingMonitor) web
 // assignments file, and worker windows are identified by their deterministic
 // "[<role>] <card-id> ..." names.
 //
-// AgentName is resolved from the window's explicit CardID binding (the
+// The runtime family is resolved from the window's explicit CardID binding (the
 // cardIDWindowOption tmux window option), never from the window title/name,
-// by loading the card's runtime:<agent-name> label. Card lookups are cached
-// by card ID between ticks so a long-lived worker window is looked up at
-// most once, not on every tick.
+// from the card's runtime:<family> label. Card lookups are cached by window
+// instance so a replacement can pick up its new family.
 type tmuxWorkerSource struct {
 	session string
 	store   *trackerstore.Store
 	logger  *slog.Logger
 
-	cache map[string]string // cardID -> runtime label value (agent name)
+	cache map[string]string // window instance -> runtime family
 }
 
 func (s *tmuxWorkerSource) Windows(ctx context.Context) []workmonitor.WorkerWindow {
@@ -251,34 +251,31 @@ func (s *tmuxWorkerSource) Windows(ctx context.Context) []workmonitor.WorkerWind
 		return nil
 	}
 	out := make([]workmonitor.WorkerWindow, 0, len(windows))
+	current := make(map[string]string, len(windows))
 	for _, w := range windows {
 		if strings.HasPrefix(w.Name, "[") {
-			out = append(out, workmonitor.WorkerWindow{
-				Window:    w.ID,
-				AgentName: s.agentNameForCard(ctx, w.CardID),
-			})
+			name := s.agentNameForWindow(ctx, w)
+			out = append(out, workmonitor.WorkerWindow{Window: w.ID, AgentName: name})
+			if w.Instance != "" && name != "" {
+				current[w.Instance] = name
+			}
 		}
 	}
+	s.cache = current
 	return out
 }
 
-// agentNameForCard resolves a card's runtime:<agent-name> label, caching the
-// result by card ID so repeat ticks for the same long-lived worker window
-// don't re-hit the tracker store. cardID is empty for windows that predate
-// the CardID binding; those get no runtime-specific detection.
-func (s *tmuxWorkerSource) agentNameForCard(ctx context.Context, cardID string) string {
-	if cardID == "" {
+// agentNameForWindow reads metadata after any in-progress launch has recorded it.
+func (s *tmuxWorkerSource) agentNameForWindow(ctx context.Context, window tmux.Window) string {
+	if window.CardID == "" {
 		return ""
 	}
-	if name, ok := s.cache[cardID]; ok {
+	if name, ok := s.cache[window.Instance]; ok {
 		return name
 	}
-	if s.cache == nil {
-		s.cache = make(map[string]string)
-	}
-	name := s.lookupRuntime(ctx, cardID)
-	s.cache[cardID] = name
-	return name
+	unlock := dispatch.LockRuntime()
+	defer unlock()
+	return s.lookupRuntime(ctx, window.CardID)
 }
 
 func (s *tmuxWorkerSource) lookupRuntime(ctx context.Context, cardID string) string {
@@ -297,15 +294,18 @@ func (s *tmuxWorkerSource) lookupRuntime(ctx context.Context, cardID string) str
 	return name
 }
 
-// runtimeLabelValue reads a card's runtime:<agent-name> label value. Labels
+// runtimeLabelValue reads a card's runtime:<family> label value. Labels
 // are the sole source of runtime identity; window titles are display-only
 // and are never parsed for this.
 func runtimeLabelValue(labels []string) string {
 	const prefix = "runtime:"
 	for _, l := range labels {
 		l = strings.ToLower(strings.TrimSpace(l))
-		if v := strings.TrimPrefix(l, prefix); v != l && v != "" {
-			return v
+		if v, ok := strings.CutPrefix(l, prefix); ok {
+			switch v = strings.TrimSpace(v); v {
+			case "claude", "codex", "opencode":
+				return v
+			}
 		}
 	}
 	return ""

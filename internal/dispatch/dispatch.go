@@ -84,7 +84,7 @@ type Store interface {
 // Classifier picks a role and agent for a card that lacks role:/runtime:
 // labels. It is the fallback only; labeled cards never reach it.
 type Classifier interface {
-	Classify(ctx context.Context, title, description string, available []roles.Role) (string, *agentcfg.Agent, error)
+	Classify(ctx context.Context, title, description string, available []roles.Role) (string, error)
 }
 
 // RoleDiscoverer returns the available roles for this project (from bdd
@@ -891,7 +891,7 @@ func (d *Dispatcher) clearWorkerExits(cardID string) {
 	delete(d.exitExcused, cardID)
 }
 
-// agentForRuntime resolves a runtime:<name> label value to a configured
+// agentForRuntime resolves a name to a configured
 // agent, falling back to the registry default.
 func (d *Dispatcher) agentForRuntime(name string) *agentcfg.Agent {
 	if a, ok := d.cfg.Registry.Get(strings.ToLower(strings.TrimSpace(name))); ok {

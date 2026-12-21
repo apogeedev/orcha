@@ -306,20 +306,13 @@ func (d *Dispatcher) reconcileLinkedReview(ctx context.Context, impl bdd.Card, r
 }
 
 // createReviewCard creates the single review card for an awaiting_review
-// implementation. Reviewer role and runtime come from daemon configuration
-// for the implementation's role and are written as labels on the review card.
+// implementation. The configured reviewer role is written on the review card.
 func (d *Dispatcher) createReviewCard(ctx context.Context, impl bdd.Card) (bdd.Card, bool) {
 	reviewerRole := d.reviewerRoleFor(roleOf(impl))
-	implAgent := d.launchedAgentOf(impl)
-	reviewerRuntime := strings.TrimSpace(implAgent.ReviewerName)
-	if reviewerRuntime == "" {
-		reviewerRuntime = d.cfg.Registry.Default().Name
-	}
 
 	labels := []string{
 		reviewOfLabelPrefix + impl.ID,
 		roleLabelPrefix + reviewerRole,
-		runtimeLabelPrefix + reviewerRuntime,
 	}
 	// Mirror the dispatch filter labels onto the review card so operator
 	// views built on `bdd ready --label ...` include it. Dispatch itself does
@@ -347,7 +340,6 @@ func (d *Dispatcher) createReviewCard(ctx context.Context, impl bdd.Card) (bdd.C
 		slog.String("review", created.ID),
 		slog.String("impl", impl.ID),
 		slog.String("role", reviewerRole),
-		slog.String("runtime", reviewerRuntime),
 	)
 	return *created, true
 }
@@ -370,12 +362,14 @@ func mirrorableFilterLabels(filter, existing []string) []string {
 			strings.HasPrefix(lower, fallbackAgentLabelPrefix) ||
 			strings.HasPrefix(lower, launchedAgentLabelPrefix) ||
 			strings.HasPrefix(lower, FallbackFromLabelPrefix) ||
-			strings.HasPrefix(lower, RuntimeEditLabelPrefix) ||
-			strings.HasPrefix(lower, OverrideDisplayLabelPrefix) {
+			strings.HasPrefix(lower, AgentLabelPrefix) ||
+			strings.HasPrefix(lower, modelLabelPrefix) ||
+			strings.HasPrefix(lower, effortLabelPrefix) ||
+			strings.HasPrefix(lower, overrideMaxRoundsLabelPrefix) {
 			continue
 		}
 		switch lower {
-		case verdictApprovedLabel, verdictChangesNeededLabel, humanLabel, selfTestLabel, RuntimeOverrideLabel:
+		case verdictApprovedLabel, verdictChangesNeededLabel, humanLabel, selfTestLabel:
 			continue
 		}
 		if hasLabel(existing, l) || hasLabel(out, l) {

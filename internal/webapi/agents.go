@@ -82,21 +82,20 @@ type AgentAssignment struct {
 
 // Agent is the per-window payload returned by GET /api/agents.
 type Agent struct {
-	ID      string `json:"id"`
-	IssueID string `json:"issueId"`
-	CardID  string `json:"card_id"`
-	Role    string `json:"role"`
-	Runtime string `json:"runtime"`
-	Model   string `json:"model,omitempty"`
-	Effort  string `json:"effort,omitempty"`
-	// Fallback, RequestedAgent and FallbackFor mirror the fields on Issue.
-	Fallback       bool                      `json:"fallback"`
-	RequestedAgent string                    `json:"requestedAgent,omitempty"`
-	FallbackFor    string                    `json:"fallbackFor,omitempty"`
-	Status         string                    `json:"status"`
-	Window         string                    `json:"window"`
-	ResetTarget    string                    `json:"resetTarget,omitempty"`
-	PendingPrompt  *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
+	ID            string                    `json:"id"`
+	IssueID       string                    `json:"issueId"`
+	CardID        string                    `json:"card_id"`
+	Role          string                    `json:"role"`
+	Runtime       string                    `json:"runtime"`
+	Model         string                    `json:"model,omitempty"`
+	Effort        string                    `json:"effort,omitempty"`
+	Fallback      bool                      `json:"fallback"`
+	AgentOverride string                    `json:"agentOverride,omitempty"`
+	FallbackFor   string                    `json:"fallbackFor,omitempty"`
+	Status        string                    `json:"status"`
+	Window        string                    `json:"window"`
+	ResetTarget   string                    `json:"resetTarget,omitempty"`
+	PendingPrompt *tuipending.PendingPrompt `json:"pendingPrompt,omitempty"`
 	// UsageLimit is the provider usage-limit failure the card's conversation
 	// is stopped on (same shape as a director session's usageLimit).
 	UsageLimit *directorUsageLimitJSON `json:"usageLimit,omitempty"`
@@ -584,17 +583,17 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 		model := ""
 		effort := ""
 		fallback := false
-		requested := ""
+		agentOverride := ""
 		fallbackFor := ""
 		status := "attention"
 		if record, ok := recordByIssue[issueID]; ok {
 			role = resolveRole(record.Labels)
-			worker := workerAgentOf(record.Status, record.Labels)
+			worker := workerAgentOf(record.Labels)
 			runtimeName = liveWindowRuntime(lister, record.Labels, worker.name)
 			model = resolveModel(record.Labels)
 			effort = resolveEffort(record.Labels)
 			fallback = worker.fallback
-			requested = worker.requested
+			agentOverride = agentOverrideOf(record.Labels)
 			fallbackFor = worker.fallbackFor
 			status = agentStatus(record, win.Path)
 		}
@@ -651,21 +650,21 @@ func buildAgents(ctx context.Context, tmuxClient TmuxClient, session string, lis
 			status = "quota"
 		}
 		agents = append(agents, Agent{
-			Fallback:       fallback,
-			RequestedAgent: requested,
-			FallbackFor:    fallbackFor,
-			ID:             firstNonEmpty(issueID, displayWindow),
-			IssueID:        issueID,
-			CardID:         issueID,
-			Role:           role,
-			Runtime:        runtimeName,
-			Model:          model,
-			Effort:         effort,
-			Status:         status,
-			Window:         displayWindow,
-			ResetTarget:    targets[win.Instance],
-			PendingPrompt:  pendingPrompt,
-			UsageLimit:     usageLimit,
+			Fallback:      fallback,
+			AgentOverride: agentOverride,
+			FallbackFor:   fallbackFor,
+			ID:            firstNonEmpty(issueID, displayWindow),
+			IssueID:       issueID,
+			CardID:        issueID,
+			Role:          role,
+			Runtime:       runtimeName,
+			Model:         model,
+			Effort:        effort,
+			Status:        status,
+			Window:        displayWindow,
+			ResetTarget:   targets[win.Instance],
+			PendingPrompt: pendingPrompt,
+			UsageLimit:    usageLimit,
 		})
 	}
 	slices.SortFunc(agents, func(a, b Agent) int {

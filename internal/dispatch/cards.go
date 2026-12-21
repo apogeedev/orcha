@@ -10,30 +10,17 @@ import (
 )
 
 // FallbackAgentLabelPrefix marks a card whose latest fresh launch used a
-// fallback agent instead of the one named by runtime:.
+// fallback agent.
 const FallbackAgentLabelPrefix = "fallback-agent:"
 
 // LaunchedAgentLabelPrefix records the agent of the card's latest window.
 const LaunchedAgentLabelPrefix = "launched-agent:"
 
-// FallbackFromLabelPrefix records, for the dashboard, which agent the latest
-// window's fallback replaced. A runtime edit writes it when it has to drop
-// fallback-agent:; it is meaningful only while runtime-override is present.
+// FallbackFromLabelPrefix records which agent the latest fallback replaced.
 const FallbackFromLabelPrefix = "launched-fallback-for:"
 
-// RuntimeOverrideLabel marks a card whose runtime: label a human changed and
-// that has not been launched since: its next launch re-evaluates fallback.
-const RuntimeOverrideLabel = "runtime-override"
-
-// RuntimeEditLabelPrefix identifies the latest dashboard runtime edit. Every
-// actual edit writes a new value, so a launch can tell that one happened even
-// when all other labels ended up as they were.
-const RuntimeEditLabelPrefix = "runtime-edit:"
-
-// OverrideDisplayLabelPrefix records, for the dashboard only, the agent a human
-// last chose as the card's runtime. It outlives launches and closing; dispatch
-// never reads it to choose an agent.
-const OverrideDisplayLabelPrefix = "override:"
+// AgentLabelPrefix is the user-owned agent override.
+const AgentLabelPrefix = "agent:"
 
 // Complete label vocabulary the 2.0 dispatcher attaches meaning to. Role and
 // runtime selection read only these labels; nothing is parsed from titles.
@@ -77,15 +64,11 @@ func labelValue(labels []string, prefix string) string {
 	return ""
 }
 
-func roleOf(c bdd.Card) string    { return labelValue(c.Labels, roleLabelPrefix) }
-func runtimeOf(c bdd.Card) string { return labelValue(c.Labels, runtimeLabelPrefix) }
-func runtimeEditOf(c bdd.Card) string {
-	return labelValue(c.Labels, RuntimeEditLabelPrefix)
-}
+func roleOf(c bdd.Card) string  { return labelValue(c.Labels, roleLabelPrefix) }
+func agentOf(c bdd.Card) string { return labelValue(c.Labels, AgentLabelPrefix) }
 func fallbackAgentOf(c bdd.Card) string {
 	return labelValue(c.Labels, fallbackAgentLabelPrefix)
 }
-func modelOf(c bdd.Card) string  { return labelValue(c.Labels, modelLabelPrefix) }
 func effortOf(c bdd.Card) string { return labelValue(c.Labels, effortLabelPrefix) }
 
 // maxRoundsOverrideOf returns the per-card review-round cap from an

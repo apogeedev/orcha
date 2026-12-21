@@ -293,11 +293,11 @@ func TestDashboardHandler_AppJSXNoStalePlanFeedbackRefs(t *testing.T) {
 	}
 }
 
-// TestDashboardHandler_AppJSXRuntimeModal guards the card runtime control
-// end to end at the text level: the header-row trigger, the runtime dialog
+// TestDashboardHandler_AppJSXAgentModal guards the card agent control
+// end to end at the text level: the header-row trigger, the agent dialog
 // with its ConfigPill dropdown, and the API calls it depends on
 // (GET /api/runtimes for the dropdown, PATCH /api/issue/{id} to save).
-func TestDashboardHandler_AppJSXRuntimeModal(t *testing.T) {
+func TestDashboardHandler_AppJSXAgentModal(t *testing.T) {
 	srv := httptest.NewServer(DashboardHandler())
 	defer srv.Close()
 
@@ -315,12 +315,14 @@ func TestDashboardHandler_AppJSXRuntimeModal(t *testing.T) {
 	}
 	js := string(body)
 	for _, marker := range []string{
-		`data-testid="issue-modal-runtime-btn"`,
-		`data-testid="runtime-modal"`,
-		`data-testid="runtime-modal-save-btn"`,
+		`data-testid="issue-modal-agent-btn"`,
+		`data-testid="agent-modal"`,
+		`data-testid="agent-modal-save-btn"`,
 		"'/api/runtimes'",
 		"'PATCH'",
-		"function RuntimeModal",
+		"function AgentModal",
+		"JSON.stringify({ agent })",
+		"emptyLabel=\"Default\"",
 	} {
 		if !strings.Contains(js, marker) {
 			t.Errorf("app.jsx missing %s", marker)

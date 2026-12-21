@@ -48,28 +48,18 @@ function StatusBadge({ status, label }) {
   );
 }
 
-function runtimeFamilyOf(agent, fallback) {
-  const v = String(agent || '').trim().toLowerCase();
-  for (const family of Object.keys(RUNTIME_STYLES)) {
-    if (v.startsWith(family)) return family;
-  }
-  return fallback || '';
-}
-
-function RuntimeChip({ runtime, label, testID }) {
-  const text = label || runtime;
-  if (!text) return null;
-  const family = runtimeFamilyOf(text, runtime);
-  const s = RUNTIME_STYLES[family] || RUNTIME_STYLES.claude;
+function RuntimeChip({ runtime }) {
+  const s = RUNTIME_STYLES[runtime];
+  if (!s) return null;
   return (
     <span
-      data-testid={testID}
+      data-testid="runtime-family-pill"
       style={{
         display: 'inline-flex', alignItems: 'center',
         padding: '2px 7px', borderRadius: 9999,
         fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
         background: s.bg, color: s.color, border: `1px solid ${s.border}`,
-      }}>{text}</span>
+      }}>{runtime}</span>
   );
 }
 
@@ -116,21 +106,20 @@ function FallbackPill({ fallback, fallbackFor }) {
   );
 }
 
-// OverrideChip shows the runtime a human chose; it does not describe the
-// running agent.
-function OverrideChip({ agent }) {
+// AgentChip shows the explicit agent override.
+function AgentChip({ agent }) {
   if (!agent) return null;
   const s = STATUS_STYLES.queued;
   return (
     <span
-      data-testid="override-chip"
-      title={`runtime set to ${agent}; applies from the next run after the change`}
+      data-testid="agent-chip"
+      title={`Agent override for the next launch`}
       style={{
         display: 'inline-flex', alignItems: 'center',
         padding: '2px 7px', borderRadius: 9999,
         fontSize: 10, fontFamily: 'JetBrains Mono, monospace',
         background: s.bg, color: s.color, border: `1px solid ${s.border}`,
-      }}>override:{agent}</span>
+      }}>agent:{agent}</span>
   );
 }
 
@@ -167,4 +156,4 @@ function IssueId({ id, active }) {
   );
 }
 
-Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, FallbackPill, OverrideChip, HumanChip, RoleTag, IssueId, STATUS_STYLES });
+Object.assign(window, { StatusBadge, RuntimeChip, ModelChip, EffortChip, FallbackPill, AgentChip, HumanChip, RoleTag, IssueId, STATUS_STYLES });

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -62,24 +61,15 @@ type Issue struct {
 	Title   string `json:"title"`
 	Role    string `json:"role"`
 	Runtime string `json:"runtime"`
-	// RuntimeAgent is the raw runtime:<agent-name> label value (e.g.
-	// "codex-sol"); Runtime stays the worker's runtime family.
-	RuntimeAgent string `json:"runtimeAgent,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Effort       string `json:"effort,omitempty"`
-	// Fallback reports that the card was launched on a fallback agent;
-	// Runtime/Model/Effort then describe that agent. RequestedAgent is the
-	// current runtime: label value. FallbackFor is the agent the launch
-	// replaced, which differs after a runtime edit on a live worker. Both are
-	// set only on a fallback.
-	Fallback       bool   `json:"fallback"`
-	RequestedAgent string `json:"requestedAgent,omitempty"`
-	FallbackFor    string `json:"fallbackFor,omitempty"`
-	// RuntimeOverride is the runtime a human last chose, for display only.
-	RuntimeOverride string `json:"runtimeOverride,omitempty"`
-	Round           int    `json:"round,omitempty"`
-	Window          string `json:"window,omitempty"`
-	Human           bool   `json:"human,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// FallbackFor names the agent replaced at launch.
+	Fallback      bool   `json:"fallback"`
+	FallbackFor   string `json:"fallbackFor,omitempty"`
+	AgentOverride string `json:"agentOverride,omitempty"`
+	Round         int    `json:"round,omitempty"`
+	Window        string `json:"window,omitempty"`
+	Human         bool   `json:"human,omitempty"`
 }
 
 // Stats is the headline counts row.
@@ -283,22 +273,20 @@ func toIssues(ctx context.Context, lister Lister, records []Record, mode roundMo
 	rl, _ := lister.(reviewRoundLookup)
 	out := make([]Issue, 0, len(records))
 	for _, r := range records {
-		worker := workerAgentOf(r.Status, r.Labels)
+		worker := workerAgentOf(r.Labels)
 		issue := Issue{
-			ID:           r.ID,
-			Title:        r.Title,
-			Role:         resolveRole(r.Labels),
-			Runtime:      agentRuntime(lister, worker.name),
-			RuntimeAgent: requestedAgent(r.Labels),
-			Model:        resolveModel(r.Labels),
-			Effort:       resolveEffort(r.Labels),
-			Human:        isHumanLabeled(r.Labels),
+			ID:      r.ID,
+			Title:   r.Title,
+			Role:    resolveRole(r.Labels),
+			Runtime: resolveRuntime(r.Labels),
+			Model:   resolveModel(r.Labels),
+			Effort:  resolveEffort(r.Labels),
+			Human:   isHumanLabeled(r.Labels),
 
-			Fallback:       worker.fallback,
-			RequestedAgent: worker.requested,
-			FallbackFor:    worker.fallbackFor,
+			Fallback:    worker.fallback,
+			FallbackFor: worker.fallbackFor,
 
-			RuntimeOverride: runtimeOverrideOf(r.Labels),
+			AgentOverride: agentOverrideOf(r.Labels),
 		}
 		switch mode {
 		case roundAlways:
@@ -329,11 +317,6 @@ const (
 	roundAlways                     // InReview — show, defaulting to 1 when no markers exist
 )
 
-// runtimeFamilies are the recognized runtime families a runtime: label value
-// may resolve to. The label itself may hold an agent NAME (claude-director,
-// codex-mini) rather than a bare family, so resolution matches by prefix.
-var runtimeFamilies = []string{"claude", "codex", "opencode"}
-
 // labelValue returns the raw, trimmed, lowercased value of the first label
 // with the given prefix, or "" when absent. No whitelist is applied here —
 // callers that need one (resolveRuntime, resolveRole) apply it themselves.
@@ -350,56 +333,24 @@ func labelValue(labels []string, prefix string) string {
 	return ""
 }
 
-// requestedAgent returns the agent named by the card's runtime: label.
-func requestedAgent(labels []string) string {
-	return labelValue(labels, "runtime:")
+func agentOverrideOf(labels []string) string {
+	return labelValue(labels, dispatch.AgentLabelPrefix)
 }
 
-// runtimeOverrideOf returns the agent named by the card's override: label, or
-// "" when it no longer matches runtime: (e.g. after a bdd CLI edit).
-func runtimeOverrideOf(labels []string) string {
-	if v := labelValue(labels, dispatch.OverrideDisplayLabelPrefix); v == requestedAgent(labels) {
-		return v
-	}
-	return ""
-}
-
-// workerAgent describes the agent a card's worker runs on.
+// workerAgent describes the latest launch.
 type workerAgent struct {
-	name     string // agent name
-	fallback bool
-	// requested is the current runtime: agent and fallbackFor the agent the
-	// launch replaced; both are set only on a fallback.
-	requested   string
+	name        string
+	fallback    bool
 	fallbackFor string
 }
 
-// workerAgentOf reads the card's worker agent from its launch records; usage
-// is never recomputed here. Normally that is fallback-agent:, else runtime:.
-// While a runtime edit is pending on a card that is not open, runtime: names
-// only the next launch, so the recorded launched-agent: is reported, as a
-// fallback if the edit saved launched-fallback-for:.
-func workerAgentOf(status string, labels []string) workerAgent {
-	if status != string(bdd.StatusOpen) && hasRuntimeOverride(labels) {
-		if launched := labelValue(labels, dispatch.LaunchedAgentLabelPrefix); launched != "" {
-			from := labelValue(labels, dispatch.FallbackFromLabelPrefix)
-			if from == "" {
-				return workerAgent{name: launched}
-			}
-			return workerAgent{name: launched, fallback: true, requested: requestedAgent(labels), fallbackFor: from}
-		}
+func workerAgentOf(labels []string) workerAgent {
+	worker := workerAgent{name: labelValue(labels, dispatch.LaunchedAgentLabelPrefix)}
+	if labelValue(labels, dispatch.FallbackAgentLabelPrefix) != "" {
+		worker.fallback = true
+		worker.fallbackFor = labelValue(labels, dispatch.FallbackFromLabelPrefix)
 	}
-	if v := labelValue(labels, dispatch.FallbackAgentLabelPrefix); v != "" {
-		requested := requestedAgent(labels)
-		return workerAgent{name: v, fallback: true, requested: requested, fallbackFor: requested}
-	}
-	return workerAgent{name: requestedAgent(labels)}
-}
-
-func hasRuntimeOverride(labels []string) bool {
-	return slices.ContainsFunc(labels, func(l string) bool {
-		return strings.EqualFold(strings.TrimSpace(l), dispatch.RuntimeOverrideLabel)
-	})
+	return worker
 }
 
 // agentFamilyLookup is implemented by listers that know the configured agents
@@ -418,7 +369,11 @@ func agentRuntime(lister any, name string) string {
 			return family
 		}
 	}
-	return resolveRuntime([]string{"runtime:" + name})
+	family, err := agentcfg.ParseFamily(name)
+	if err != nil {
+		return ""
+	}
+	return familyToString(family)
 }
 
 // liveWindowRuntime returns the runtime family of a card's live window: that of
@@ -439,22 +394,21 @@ func liveWindowRuntime(lister any, labels []string, worker string) string {
 			return family
 		}
 	}
+	if worker == "" {
+		return resolveRuntime(labels)
+	}
 	return agentRuntime(lister, worker)
 }
 
-// resolveRuntime returns the runtime family named by a card's runtime:<v>
-// label, by prefix. The value may be a bare family (claude) or an agent name
-// built on top of one (claude-director). Per docs/WORKFLOW.md §11 ("Nothing is
-// ever parsed from titles or descriptions"), there is no title-tag fallback: a
-// card with no runtime label, or an unrecognized value, displays no runtime.
+// resolveRuntime reads the launched runtime family from its display label.
 func resolveRuntime(labels []string) string {
-	v := requestedAgent(labels)
-	for _, family := range runtimeFamilies {
-		if strings.HasPrefix(v, family) {
-			return family
-		}
+	value := labelValue(labels, "runtime:")
+	switch value {
+	case "claude", "codex", "opencode":
+		return value
+	default:
+		return ""
 	}
-	return ""
 }
 
 // resolveModel returns the model to display for a card, read exclusively
@@ -641,7 +595,7 @@ func (l *StoreLister) Attachments(ctx context.Context, cardID string) ([]bdd.Att
 }
 
 // UpdateCard applies in to id through the shared store handle, satisfying
-// RuntimeCardStore so the card runtime PATCH handler can read and mutate the
+// RuntimeCardStore so the card agent PATCH handler can read and mutate the
 // card via a single IssueRuntimeStore value.
 func (l *StoreLister) UpdateCard(ctx context.Context, id string, in bdd.UpdateCard) (*bdd.Card, error) {
 	return l.Store.UpdateCard(ctx, id, in)

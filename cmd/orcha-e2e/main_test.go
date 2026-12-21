@@ -61,12 +61,12 @@ func TestSelftestLabels(t *testing.T) {
 		{
 			name:    "codex",
 			runtime: agentruntime.Codex,
-			want:    []string{"orcha-selftest", "role:programmer", "runtime:codex"},
+			want:    []string{"orcha-selftest", "role:programmer", "agent:codex"},
 		},
 		{
 			name:    "claude",
 			runtime: agentruntime.Claude,
-			want:    []string{"orcha-selftest", "role:programmer", "runtime:claude"},
+			want:    []string{"orcha-selftest", "role:programmer", "agent:claude"},
 		},
 	}
 

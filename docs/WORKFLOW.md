@@ -109,20 +109,21 @@ attaches meaning to:
 | Label | Meaning | Set by |
 |---|---|---|
 | `role:<name>` | Selects the agent role for the card | Director (classifier fallback for unlabeled cards) |
-| `runtime:<name>` | Selects the configured agent runtime | Director (classifier fallback for unlabeled cards) |
+| `agent:<name>` | Optional override for which configured agent runs the card | Human or agent acting on explicit instruction |
+| `runtime:<family>` | Latest launch's family: `claude`, `codex` or `opencode` | Daemon |
+| `model:<name>` / `effort:<level>` | Latest launch's configured model and effort, when set | Daemon |
+| `fallback-agent:<name>` | Latest launch used this fallback agent | Daemon |
+| `launched-agent:<name>` | Exact configured agent of the latest launch | Daemon |
+| `launched-fallback-for:<name>` | Agent replaced by the latest fallback launch | Daemon |
 | `review-of:<id>` | Stable link from review card to implementation | Daemon |
 | `review-approved` | Current review verdict | Reviewer |
 | `review-changes-needed` | Current review verdict | Reviewer |
 | `human` | Stop automation pending a human decision | Daemon (`HumanCard`) or human |
-| `override:<agent>` | Display only: the runtime last chosen from the dashboard. Dispatch never reads it to choose an agent | Daemon (dashboard runtime change) |
 | `orcha-selftest` | Bypass review for an Orcha dogfood task | Test harness |
 | `override-max-rounds:<N>` | Per-card review-round cap, replacing the default for this implementation card only | Human |
 
-Card titles are plain prose. No bracket-tag grammar is parsed from titles or
-descriptions; role and runtime selection read only the labels above. The
-local-LLM classifier runs solely as a fallback for cards missing a `role:` or
-`runtime:` label, and persists its choice as those labels so classification
-happens at most once per card.
+Card titles and descriptions are plain prose. The classifier supplies and
+persists only `role:` when that label is missing.
 
 The table above is the **complete** label vocabulary: every 1.x mirror,
 round-counter, and merge-sentinel label is removed, along with title-tag
@@ -144,7 +145,7 @@ open ── daemon claim ──► in_progress ── submit ──► awaiting_
 
 | From | To | Actor | Durable action |
 |---|---|---|---|
-| none | `open` | Director | `bdd create` with all known blocking parents (`--parent`, atomic) and `role:` / `runtime:` labels |
+| none | `open` | Director | `bdd create` with all known blocking parents (`--parent`, atomic) and `role:` and optional `agent:` |
 | `open` | `in_progress` | Daemon | `ClaimCard(id, agent)` (atomic; fails `ErrClaimed` if raced), then persist the worktree path via `UpdateCard{Worktree}`, create/reuse the worktree, spawn |
 | `in_progress` | `awaiting_review` | Implementer | After verifying and committing: `bdd update <id> --status awaiting_review` |
 | `awaiting_review` | `in_progress` | Daemon | Changes-needed verdict consumed: `UpdateCard{Status: in_progress}` (wip→wip; assignee and worktree retained), then spawn a fresh implementer in the stored worktree |
@@ -186,7 +187,7 @@ On implementation submission the daemon queries cards labeled
 
 | Observation | Daemon action |
 |---|---|
-| No review card | `CreateCard`: type `task`, high priority, labels `review-of:<id>`, `role:<reviewer-role>`, `runtime:<reviewer-runtime>`; plain prose title |
+| No review card | `CreateCard`: type `task`, high priority, labels `review-of:<id>`, `role:<reviewer-role>`; plain prose title |
 | One closed card with `review-approved` | Preserve the verdict; proceed to finalization (merge-repair path) |
 | One closed card with `review-changes-needed` | `RemoveLabel` while still closed, then `ReopenCard` |
 | One closed card with no verdict | `ReopenCard` (daemon crashed between clear and reopen) |
@@ -206,12 +207,9 @@ card carrying a stale verdict. (`ReopenCard` also clears the previous
 reviewer's assignee, so each round is a fresh claim.)
 
 The reviewer's role comes from the review card's `role:` label, set by the
-daemon from configuration when it creates the card. Its runtime is re-derived
-at each review dispatch from the implementation card's current runtime, and
-written to the review card's `runtime:` label. Neither is parsed from a title.
-At each review dispatch, before claiming the card, the daemon also writes the
-launched reviewer's `model:`/`effort:` labels (the fallback agent's, if one is
-launched). A field that agent leaves unset gets no label.
+daemon from configuration when it creates the card. On each round the review
+card's own `agent:` wins, otherwise the daemon uses the reviewer configured
+for the agent that did the implementation work.
 
 ### Review rounds
 
@@ -311,7 +309,7 @@ Recovery uses only:
 - the Git worktree/branch and whether its head is already in `main`;
 - the deterministic tmux window and whether its runtime process is healthy.
 
-There is no assignment file. Runtime and role selection persist as labels, the
+There is no assignment file. Agent and role selection persist as labels, the
 worktree path persists on the card, and the window name derives from the card
 ID.
 
@@ -409,7 +407,7 @@ supplied via `BDD_ACTOR` (or `--actor`).
 
 - Create complete cards with the bdd CLI directly:
   `bdd create "<plain prose title>" --type <t> --label role:<name>
-  --label runtime:<name> --parent <id> ...` — parents are attached atomically
+  [--label agent:<name>] --parent <id> ...` — parents are attached atomically
   at create time, so a card is never observable in a ready state before its
   prerequisites are wired.
 - Use bdd parents only for execution-blocking prerequisites; there is no
@@ -437,17 +435,16 @@ supplied via `BDD_ACTOR` (or `--actor`).
   `bdd label add <review-id> review-changes-needed`.
 - Never review a review card.
 
-## 11. Runtime and role selection
+## 11. Agent and role selection
 
-- `role:<name>` and `runtime:<name>` labels on the card are authoritative and
-  are normalized to lowercase.
-- The Director sets both at creation time. For cards missing either label, the
-  local-LLM classifier picks a value and the daemon persists it as the label,
-  so every dispatched card ends up explicitly labeled.
-- Nothing is ever parsed from titles or descriptions.
-- The reviewer role/runtime for a review card comes from the daemon's
-  configuration for the implementation's role, written as labels on the review
-  card at creation time.
+- `role:<name>` selects the role. Cards with a role skip the classifier.
+- `agent:<name>` selects a configured agent for an implementation or review
+  card. An unknown name logs a warning and uses `default_agent`. Without an
+  override, an implementation uses `default_agent`, and each review round
+  uses the reviewer configured for the implementation's launched agent.
+- The Director sets `agent:` only when the user explicitly asks for an agent.
+- The dispatcher preserves `agent:` on the card and excludes it and all
+  daemon-owned labels from review filter-label mirroring.
 
 ### Fallback agents
 
@@ -455,56 +452,32 @@ An agent may name a `fallback` agent and the config a `fallback_threshold`
 (see [`config.md`](config.md#fallback-agents)).
 
 - **Fresh launches only.** The daemon evaluates fallback when it starts a new
-  implementation and at the start of every review round. Running sessions are
-  never touched.
+  implementation, each review round, a Reset Agent launch or a resume with a
+  changed agent override.
 - **Over the threshold.** An agent with a `fallback` is skipped when its usage
   (the higher of the 5-hour and 7-day percentages) is at or above the
   threshold, or while it is in a reactive rate-limit backoff. Unknown usage (a
   fetch error, or an opencode agent) never counts as over on its own. The chain
   is followed to the first agent that is not over, else to its last agent; the
   spawn then waits only if that agent is itself in backoff.
-- **Labels.** `runtime:` always keeps the requested agent. A fallback launch
-  adds `fallback-agent:<name>`, meaning "this card was launched with `<name>`",
-  and rewrites `model:`/`effort:` to that agent's values. A later regular fresh
-  launch removes the label and restores them. A field the newly selected agent
-  leaves unset has its label removed.
-- **Runtime override.** Changing a card's runtime from the dashboard removes
-  `fallback-agent:`, adds `runtime-override`, and writes a new
-  `runtime-edit:<id>` that identifies this edit. The next launch, including a
-  resume, evaluates fallback once for the new runtime and clears the marker
-  (an OpenCode session continuation leaves it for a later launch). A runtime
-  edit that completes before the window is created, including during worktree
-  setup, voids that launch decision, even if it restored the earlier runtime
-  name. A card that has no `launched-agent:` record (launched before the label
-  existed) gets one from its previous labels when its runtime is changed, unless
-  it is open with no worktree. The change also sets `override:<agent>`,
-  replacing any earlier one. That label is display-only (dispatch never reads
-  it to choose an agent), survives launches and closing, and is never copied to
-  review cards.
-- **Dashboard.** Worker views show the `fallback-agent:` agent, else the
-  `runtime:` agent. While a runtime override is pending on a card that is not
-  open, they show the `launched-agent:` agent instead. So that its fallback
-  pill survives, the edit that drops `fallback-agent:` records the replaced
-  agent as `launched-fallback-for:<name>`. In the API, `requestedAgent` is
-  always the current `runtime:` value and `fallbackFor` (the pill's tooltip)
-  is the agent the launch replaced. Status cards and the card modal show an
-  `override:<agent>` tag (API `runtimeOverride`) while the `override:` value
-  equals the current `runtime:` value.
-- **Stickiness.** Continuations (changes-needed resume, merge repair, respawn,
-  and OpenCode continuation) do not re-evaluate usage (except after a runtime
-  override): they use the `fallback-agent:` agent when present, otherwise the
-  `runtime:` agent.
-- **Live windows.** Every launch records `launched-agent:<name>`. Adoption
-  after a daemon restart supervises the window as that agent, even if the
-  runtime was changed since; without the label it follows the rule above.
-  If the name so chosen is no longer configured, the window is read as the
-  default agent, by both the daemon and the dashboard.
-  While a runtime override is pending, `runtime:` names only the next launch:
-  the review of already submitted work and any OpenCode session continuation
-  also use the `launched-agent:` agent.
-- **Reviewer.** The reviewer comes from the effective implementation agent, so
-  a fallback is a full alias including its `reviewer`. That reviewer can itself
-  fall back; the review card carries the same labels.
+- **Launch records.** `runtime:`, `model:` and `effort:` describe the agent
+  that launched. Unset model or effort fields clear their labels. A fallback
+  records both `fallback-agent:` and `launched-fallback-for:`. A regular
+  launch clears both. Adoption uses `launched-agent:` and preserves the
+  launch records.
+- **Resumes.** A changes-needed resume, merge repair or respawn keeps the
+  launched agent unless a present `agent:` differs from the choice at the
+  last launch. That choice comes from `launched-fallback-for:` on a fallback
+  and `launched-agent:` otherwise. Clearing the override applies the default
+  at the next fresh launch or Reset Agent. OpenCode session continuations
+  keep their agent.
+- **Launch races.** If the override value changes during preparation, the
+  daemon discards the launch decision and retries on the next pass. The
+  dashboard edit and final launch check share a lock.
+- **Dashboard.** PATCH `/api/issue/{id}` accepts `{"agent":"<name>"}`. Choose
+  Default or send `{"agent":""}` to clear the override. The API exposes the
+  choice as `agentOverride` and the fallback's replaced agent as
+  `fallbackFor`. A pending choice leaves the launch metadata intact.
 - **Directors.** Director sessions never fall back.
 
 ## 12. Removed 1.x mechanisms
@@ -521,7 +494,7 @@ mentioned.
 | `merge-ready` / `merge-completed` labels | Persistent verdict label + Git ancestry check |
 | Agent-created/reused review cards | Daemon-owned `review-of:<id>` card |
 | Review-title grammar (`[qa] [runtime:X] review <id>`) and meta-review resolution | Exact linkage label; meta-reviews forbidden |
-| Title/description runtime tags and title parsing | `runtime:<name>` / `role:<name>` labels only |
+| Title/description runtime tags and title parsing | `agent:<name>` / `role:<name>` labels only |
 | Closed-review lookup / back-from-review priority tier | Direct `awaiting_review → in_progress` resume |
 | `active-assignments.json` | bdd assignee + `worktree` field + labels + deterministic window names |
 | `pendingResumes` / `QueuedResume` | Resume derived from the closed review's verdict each iteration |

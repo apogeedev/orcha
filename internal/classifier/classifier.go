@@ -1,8 +1,4 @@
-// Package classifier picks a role and agent for cards that carry no role:
-// or runtime: label. It is strictly the fallback path of the Orcha 2.0
-// dispatch loop: labeled cards never reach it, titles are plain prose, and
-// nothing is parsed from titles or descriptions — the card text is only LLM
-// input for the role decision.
+// Package classifier picks a role for cards without a role label.
 package classifier
 
 import (
@@ -11,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"orcha/internal/agentcfg"
 	"orcha/internal/roles"
 )
 
@@ -27,30 +22,17 @@ type LLMDecider interface {
 	PickRole(ctx context.Context, title, description string, allowed []string) (string, error)
 }
 
-// Classifier picks the role for an unlabeled card via an injected LLM-backed
-// decider with one retry on invalid output. The agent is always the registry
-// default; explicit runtime selection happens via runtime: labels upstream.
+// Classifier picks a role via an injected LLM decider.
 type Classifier struct {
-	decider  LLMDecider
-	registry *agentcfg.Registry
+	decider LLMDecider
 }
 
-// New constructs a Classifier using the built-in default agent registry.
 func New(decider LLMDecider) *Classifier {
-	agents := agentcfg.MergeWithDefaults(nil)
-	reg, _ := agentcfg.NewRegistry(agents, "claude")
-	return NewWithRegistry(decider, reg)
+	return &Classifier{decider: decider}
 }
 
-// NewWithRegistry constructs a Classifier whose fallback agent is
-// registry.Default().
-func NewWithRegistry(decider LLMDecider, registry *agentcfg.Registry) *Classifier {
-	return &Classifier{decider: decider, registry: registry}
-}
-
-// Classify returns a single canonical role tag and the registry's default
-// agent for a card missing role/runtime labels.
-func (c *Classifier) Classify(ctx context.Context, title, description string, available []roles.Role) (string, *agentcfg.Agent, error) {
+// Classify returns one canonical role tag.
+func (c *Classifier) Classify(ctx context.Context, title, description string, available []roles.Role) (string, error) {
 	allowed := make([]string, 0, len(available))
 	allowedSet := make(map[string]struct{}, len(available))
 	for _, role := range available {
@@ -65,10 +47,10 @@ func (c *Classifier) Classify(ctx context.Context, title, description string, av
 		allowedSet[tag] = struct{}{}
 	}
 	if len(allowed) == 0 {
-		return "", nil, errNoRolesAvailable
+		return "", errNoRolesAvailable
 	}
 	if c.decider == nil {
-		return "", nil, errLLMDeciderNil
+		return "", errLLMDeciderNil
 	}
 
 	description = truncateRunes(description, maxDescriptionRunes)
@@ -82,13 +64,13 @@ func (c *Classifier) Classify(ctx context.Context, title, description string, av
 
 		tag = strings.TrimSpace(strings.ToLower(tag))
 		if _, ok := allowedSet[tag]; ok {
-			return tag, c.registry.Default(), nil
+			return tag, nil
 		}
 
 		lastErr = fmt.Errorf("classifier: invalid role tag %q", tag)
 	}
 
-	return "", nil, lastErr
+	return "", lastErr
 }
 
 func truncateRunes(s string, limit int) string {
