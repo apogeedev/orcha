@@ -1891,20 +1891,25 @@ function UserEmailModal({ onSave }) {
   );
 }
 
-function readDraft() {
-  try { return localStorage.getItem(DRAFT_KEY) || ''; } catch { return ''; }
+function readDraft(key) {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+
+function writeDraft(key, value) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {}
 }
 
 function DirectorLanding({ configs, planMode, onPlanModeChange, configValue, onConfigChange, onSubmit }) {
-  const [prompt, setPrompt] = React.useState(readDraft);
+  const [prompt, setPrompt] = React.useState(() => readDraft(DRAFT_KEY));
   const [error, setError] = React.useState(null);
   const [sending, setSending] = React.useState(false);
 
   function handlePromptChange(v) {
     setPrompt(v);
-    try {
-      if (v) { localStorage.setItem(DRAFT_KEY, v); } else { localStorage.removeItem(DRAFT_KEY); }
-    } catch {}
+    writeDraft(DRAFT_KEY, v);
   }
 
   async function handleSend(attachmentIds) {
@@ -1913,7 +1918,7 @@ function DirectorLanding({ configs, planMode, onPlanModeChange, configValue, onC
     setError(null);
     try {
       await onSubmit(prompt, attachmentIds);
-      try { localStorage.removeItem(DRAFT_KEY); } catch {}
+      writeDraft(DRAFT_KEY, '');
     } catch (e) {
       setError(e.message || 'failed to start session');
       setSending(false);
@@ -2608,6 +2613,10 @@ function usageAtLimit(providerUsage) {
 }
 
 function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount, usage }) {
+  const draftKey = `${DRAFT_KEY}:${sessionId}`;
+  const currentSessionId = React.useRef(null);
+  const restoringDraft = React.useRef(null);
+  const pendingSend = React.useRef(null);
   const [session, setSession] = React.useState(null);
   const allConfigs = useDirectorConfigs();
   const [sessionPlanMode, setSessionPlanMode] = React.useState(true);
@@ -2679,18 +2688,43 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     });
   }
 
-  const resizeInput = (el) => {
+  React.useLayoutEffect(() => {
+    currentSessionId.current = sessionId;
+    const draft = readDraft(draftKey);
+    restoringDraft.current = draft;
+    setPrompt(draft);
+    return () => { currentSessionId.current = null; };
+  }, [sessionId, draftKey]);
+
+  const sessionClosed = session?.status === 'closed';
+  const composerVisible = !sessionClosed && (!isMobile || !pendingQuestion);
+  React.useLayoutEffect(() => {
+    const el = inputRef.current;
     if (!el) return;
+    const scrollTop = el.scrollTop;
     el.style.height = 'auto';
     const maxH = Math.round((isMobile ? 14 : 13) * 1.5 * 5);
     el.style.height = Math.min(el.scrollHeight, maxH) + 'px';
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
-  };
+    // Wait for the restored value to reach the textarea before moving the caret.
+    if (restoringDraft.current === prompt) {
+      restoringDraft.current = null;
+      el.setSelectionRange(prompt.length, prompt.length);
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTop = scrollTop;
+    }
+  }, [prompt, sessionId, isMobile, composerVisible]);
+
+  function discardClosedDraft() {
+    writeDraft(draftKey, '');
+    // A failed send must not restore the draft after the session closes.
+    if (pendingSend.current?.sessionId === sessionId) pendingSend.current.closed = true;
+  }
 
   // Load session metadata on mount and poll for status updates.
   React.useEffect(() => {
     setSession(null);
-    setPrompt('');
     setSendError(null);
     setPermissionData(null);
     setPendingPlan(null);
@@ -2708,6 +2742,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       try {
         const resp = await fetch(`/api/director/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
         const body = await resp.json().catch(() => ({}));
+        if (resp.ok && body.status === 'closed') discardClosedDraft();
         if (cancelled) return;
         if (resp.ok) {
           setSession(body);
@@ -2727,7 +2762,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     fetchSession();
     const id = setInterval(fetchSession, PANE_REFRESH_MS);
     return () => { cancelled = true; clearInterval(id); };
-  }, [sessionId]);
+  }, [sessionId, draftKey]);
 
   React.useEffect(() => () => {
     if (floatingScrollRef.current.timer) clearTimeout(floatingScrollRef.current.timer);
@@ -2861,7 +2896,10 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       await fetch(`/api/director/sessions/${encodeURIComponent(sessionId)}/end`, { method: 'POST' });
       const resp = await fetch(`/api/director/sessions/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
       const body = await resp.json().catch(() => ({}));
-      if (resp.ok) setSession(body);
+      if (resp.ok) {
+        if (body.status === 'closed') discardClosedDraft();
+        if (currentSessionId.current === sessionId) setSession(body);
+      }
     } catch {}
     setEnding(false);
   }
@@ -3039,6 +3077,8 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     if (!canSendMessage) return;
     const text = prompt;
     const attachmentIds = attach.takeIds();
+    const send = { sessionId, closed: false };
+    pendingSend.current = send;
     setSending(true);
     setSendError(null);
     const optimisticSeq = -Date.now();
@@ -3054,7 +3094,7 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
     };
     setOptimisticMessages(prev => [...prev, optimistic]);
     setPrompt('');
-    requestAnimationFrame(() => resizeInput(inputRef.current));
+    writeDraft(draftKey, '');
     try {
       const body = { text, plan_mode: sessionPlanMode };
       if (attachmentIds.length) body.attachments = attachmentIds;
@@ -3072,10 +3112,17 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
         setOptimisticMessages(prev => prev.filter(m => m.seq !== optimisticSeq));
       }, 2000);
     } catch (e) {
-      setSendError(e.message || 'failed to send');
       setOptimisticMessages(prev => prev.filter(m => m.seq !== optimisticSeq));
-      setPrompt(text);
+      if (!send.closed) {
+        const newerDraft = readDraft(draftKey);
+        if (!newerDraft) writeDraft(draftKey, text);
+        if (currentSessionId.current === sessionId) {
+          setPrompt(newerDraft || text);
+          setSendError(e.message || 'failed to send');
+        }
+      }
     } finally {
+      pendingSend.current = null;
       setSending(false);
     }
   }
@@ -3484,13 +3531,13 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
       )}
 
       {/* Pinned prompt input — hidden when session is ended */}
-      {session?.status === 'closed' ? (
+      {sessionClosed ? (
         <div style={{
           padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid var(--rule)', flexShrink: 0,
           textAlign: 'center',
           fontFamily: 'JetBrains Mono, monospace', fontSize: 11, color: 'var(--fg-soft)',
         }}>Session ended</div>
-      ) : (!isMobile || !pendingQuestion) ? (
+      ) : composerVisible ? (
         <div style={{ padding: isMobile ? '10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px)' : '12px 20px', borderTop: '1px solid var(--rule)', background: isMobile ? 'var(--bg)' : undefined, flexShrink: 0 }}>
           {sendError && (
             <div style={{
@@ -3536,7 +3583,10 @@ function DirectorSessionView({ sessionId, isMobile, onOpenDrawer, attentionCount
               <textarea
                 ref={inputRef}
                 value={prompt}
-                onChange={e => { setPrompt(e.target.value); resizeInput(e.target); }}
+                onChange={e => {
+                  setPrompt(e.target.value);
+                  writeDraft(draftKey, e.target.value);
+                }}
                 onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
                 disabled={sending}
                 placeholder="Message director…"
