@@ -2,10 +2,6 @@ project:
   name: orcha
 dispatch:
   max-active: 3
-  poll-interval: 5s
-  ready-timeout: 5s
-  ready-poll-interval: 250ms
-  status-poll-interval: 5s
 llm:
   base-url: http://localhost:8083
   model: gemma-4-12b-qat
