@@ -1,0 +1,11 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Layout ✔   Schedule ✔   Format ✔   Submit
+
+  Layout:    Open circle with movable tables
+  Schedule:  Morning
+  Format:    Online
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

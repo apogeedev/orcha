@@ -34,6 +34,7 @@ type fakeAskTUI struct {
 	descs   map[string][]string // description lines drawn under an option
 	gutter  bool                // Claude Code 2.1.340: every question line starts with "│ "
 	lower   bool                // Claude Code 2.1.347: lowercase footer hints
+	plan    bool                // Claude Code 2.1.358: plan-file banner
 
 	// transcript is shown above the form, and above the composer once it closed.
 	transcript              string
@@ -201,6 +202,9 @@ func (f *fakeAskTUI) renderAll() string {
 	b.WriteString(f.transcript + "\n────────────────────\n")
 	if f.closed {
 		return b.String() + "❯ \n────────────────────\n  ⏵⏵ bypass permissions on\n"
+	}
+	if f.plan && f.tab < len(f.specs) {
+		b.WriteString("  Planning: /home/example/.claude/plans/workshop.md\n\n")
 	}
 	if len(f.specs) == 1 {
 		b.WriteString("  Ask · Q1\n\n")
@@ -511,6 +515,7 @@ func TestDetectPendingPrompt_AskHeaderForm(t *testing.T) {
 	for _, form := range []string{
 		"2.1.339_four_questions", "2.1.339_one_question", "2.1.339_tall", "2.1.339_clipped", "2.1.339_multiselect",
 		"2.1.347_one_question", "2.1.347_custom_focus", "2.1.347_multiselect", "2.1.347_multiselect_next", "2.1.347_review",
+		"2.1.358_plan_clipped", "2.1.358_plan_tall", "2.1.358_plan_wrapped", "2.1.358_plan_review",
 	} {
 		pane, err := os.ReadFile("../tuipending/testdata/askuserquestion_v" + form + "_pane.txt")
 		if err != nil {
@@ -711,5 +716,62 @@ func TestAnswerQuestion_AskHeaderFormGutterFailsClosed(t *testing.T) {
 				t.Errorf("keys=%v closed=%v, want no keys", tui.keys, tui.closed)
 			}
 		})
+	}
+}
+
+func TestAnswerQuestion_AskHeaderFormPlanBanner(t *testing.T) {
+	specs := []QuestionSpec{
+		{
+			Question: "Imagine you are arranging a general-purpose workshop for a mixed group of about twenty people, some of whom already know each other and some of whom are meeting for the first time. The session includes a short introduction, a hands-on activity, and a closing discussion. Which room layout would you like to use so that everyone can see, move around, and take part comfortably?",
+			Options:  []string{"Small table clusters", "U-shaped seating", "Rows facing front"},
+		},
+		{Question: "Which time should we use?", Options: []string{"Morning", "Afternoon"}},
+		{Question: "Which format should we use?", Options: []string{"Online", "In person"}},
+	}
+	const custom = "Open circle with movable tables"
+	answers := []AnswerEntry{
+		{CustomText: custom},
+		{SelectedOptions: []string{"Morning"}},
+		{SelectedOptions: []string{"Online"}},
+	}
+	for _, height := range []int{24, 40} {
+		for _, mismatch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("height=%d/mismatch=%v", height, mismatch), func(t *testing.T) {
+				shown := slices.Clone(specs)
+				if mismatch {
+					shown[0].Question = "Which layout was used at last year's workshop?"
+				}
+				tui := newFakeAskTUI(shown)
+				tui.plan, tui.gutter, tui.lower = true, true, true
+				tui.height = height
+				tui.descs = make(map[string][]string)
+				for _, option := range shown[0].Options {
+					tui.descs[option] = []string{
+						"This arrangement provides space for people to move around",
+						"between activities and to see each other during the workshop.",
+						"Participants can also share materials during the discussion.",
+					}
+				}
+				err := newAskRuntime(t, tui).AnswerQuestionInWindow(context.Background(), "win1", specs, answers)
+				if tui.height != height || !slices.Equal(tui.resizes, []int{askAnswerWindowHeight, height}) {
+					t.Errorf("resizes=%v height=%d, want grow and restore to %d", tui.resizes, tui.height, height)
+				}
+				if mismatch {
+					if !errors.Is(err, ErrQuestionFormState) || len(tui.keys) != 0 {
+						t.Errorf("err=%v keys=%v, want ErrQuestionFormState and no keys", err, tui.keys)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("AnswerQuestionInWindow: %v\nkeys: %v", err, tui.keys)
+				}
+				if got, want := tui.answers(), ([][]string{{custom}, {"Morning"}, {"Online"}}); !reflect.DeepEqual(got, want) {
+					t.Errorf("recorded %v, want %v", got, want)
+				}
+				if !tui.closed || tui.reviewEnters != 1 || tui.strayKeys != 0 {
+					t.Errorf("closed=%v reviewEnters=%d strayKeys=%d, want true, 1, 0", tui.closed, tui.reviewEnters, tui.strayKeys)
+				}
+			})
+		}
 	}
 }

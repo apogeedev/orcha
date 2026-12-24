@@ -64,7 +64,7 @@ func TestAskUserQuestionFormFixtures(t *testing.T) {
 // confuse the parser.
 func TestParseAskFormIgnoresLookalikeText(t *testing.T) {
 	pane := readPane(t, "askuserquestion_v2.1.339_one_question")
-	for _, text := range []string{"Ask · Choice appears in the toolbar.", "Ask  First   Submit", "❯ 2. B", "❯ Submit", "────────", "2. B", "❯ prompt"} {
+	for _, text := range []string{"Planning: x\n\n  Ask · Choice", "Ask · Choice appears in the toolbar.", "Ask  First   Submit", "❯ 2. B", "❯ Submit", "────────", "2. B", "❯ prompt"} {
 		for _, anchor := range []string{"       The first option\n", "       The second option\n"} {
 			got := strings.Replace(pane, anchor, "       "+text+"\n"+anchor, 1)
 			form, ok := ParseAskForm(got)
@@ -256,6 +256,64 @@ func TestParseAskFormKeepsNonGutterBars(t *testing.T) {
 		form, ok := ParseAskForm(got)
 		if !ok || form.Question != strings.TrimSpace(question) {
 			t.Errorf("%s: Question = %q (ok %v), want %q", name, form.Question, ok, strings.TrimSpace(question))
+		}
+	}
+}
+
+func TestParseAskFormPlanMode(t *testing.T) {
+	const question = "Imagine you are arranging a general-purpose workshop for a mixed group of about twenty people, some of whom already know each other and some of whom are meeting for the first time. The session includes a short introduction, a hands-on activity, and a closing discussion. Which room layout would you like to use so that everyone can see, move around, and take part comfortably?"
+	permission := readPane(t, "claude_v2.1.339_permission")
+	for _, name := range []string{"clipped", "tall", "wrapped", "review"} {
+		t.Run(name, func(t *testing.T) {
+			pane := readPane(t, "askuserquestion_v2.1.358_plan_"+name)
+			if got := Classify(pane); got != PaneClassAskUserQuestion {
+				t.Errorf("Classify = %q, want %q", got, PaneClassAskUserQuestion)
+			}
+			form, ok := ParseAskForm(pane)
+			if !ok || form.Clipped || form.Cursor != 1 || !strings.HasPrefix(form.Text, "  Ask  Layout") {
+				t.Fatalf("ParseAskForm = %+v, %v", form, ok)
+			}
+			var labels []string
+			for _, row := range form.Rows {
+				labels = append(labels, row.Label)
+			}
+			wantLabels := []string{"Small table clusters", "U-shaped seating", "Rows facing front", AskCustomRowLabel}
+			wantQuestion := question
+			if name == "review" {
+				wantLabels = []string{"Submit answers", "Cancel"}
+				wantQuestion = "Layout:    Open circle with movable tables\n  Schedule:  Morning\n  Format:    Online"
+			} else if name == "tall" {
+				wantLabels[3] = "Open circle with movable tables"
+			}
+			if !slices.Equal(labels, wantLabels) || strings.ReplaceAll(form.Question, "\n", " ") != strings.ReplaceAll(wantQuestion, "\n", " ") || form.Review() != (name == "review") {
+				t.Errorf("rows=%v question=%q review=%v, want %v, %q, %v", labels, form.Question, form.Review(), wantLabels, wantQuestion, name == "review")
+			}
+			if DetectAskHeaderForm(pane+permission) || DetectAskHeaderForm(pane+claudeIdleComposer) {
+				t.Error("a quoted plan-mode form was detected as live")
+			}
+		})
+	}
+}
+
+func TestParseAskFormPlanBannerClipping(t *testing.T) {
+	wrapped := readPane(t, "askuserquestion_v2.1.358_plan_wrapped")
+	_, banner, _ := strings.Cut(wrapped, "\n")
+	_, tail, _ := strings.Cut(banner, "\n")
+	_, blank, _ := strings.Cut(tail, "\n")
+	for name, pane := range map[string]string{
+		"no rule":                  banner,
+		"only blank before header": blank,
+		"path on next line":        strings.Replace(banner, "Planning: ", "Planning:\n  ", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if form, ok := ParseAskForm(pane); !ok || form.Clipped || !strings.HasPrefix(form.Text, "  Ask  Layout") {
+				t.Errorf("ParseAskForm = %+v, %v", form, ok)
+			}
+		})
+	}
+	for _, pane := range []string{tail, "  An earlier line\n" + blank, "  An earlier line\n" + banner} {
+		if form, ok := ParseAskForm(pane); ok && !form.Clipped {
+			t.Errorf("unexpected header for pane starting with %q", strings.SplitN(pane, "\n", 2)[0])
 		}
 	}
 }

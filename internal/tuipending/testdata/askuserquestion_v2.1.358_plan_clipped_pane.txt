@@ -1,0 +1,23 @@
+  Ask  Layout   Schedule   Format   Submit
+
+  │ Imagine you are arranging a general-purpose workshop for a mixed group of
+  │ about twenty people, some of whom already know each other and some of whom
+  │ are meeting for the first time. The session includes a short
+  │ introduction, a hands-on activity, and a closing discussion. Which room
+  │ layout would you like to use so that everyone can see, move around, and
+  │ take part comfortably?
+  ❯ 1. Small table clusters
+       Four or five tables seat small groups facing each other. This suits
+       hands-on work and easy conversation, though some people may need to
+       turn their chairs to see the front during the introduction.
+    2. U-shaped seating
+       Tables form an open U facing the front, so everyone can see each other
+       and the presenter. It works well for discussion, but offers less room
+       for small teams to spread out materials during tasks.
+    3. Rows facing front
+       Chairs and tables line up toward the presenter, fitting many people in
+       a compact space. It is ideal for the introduction, though the activity
+       and closing discussion would likely require rearranging.
+    4. Type something else
+ ↑ 4 more lines
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

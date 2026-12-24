@@ -928,6 +928,9 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
   row, `✔` after a name means answered. An answered single-select row also ends in `✔`. There is no `✔ Submit` and no arrows.
 - There is a rule above the form and none after the options, so the older
   "separator after the options" rule does not recognise it.
+- In plan mode, Claude Code 2.1.358 can draw a `Planning: <plan-file>` banner
+  between the top rule and the `Ask` tabs. The path can wrap, and a blank
+  line separates the banner from the tabs. The review tab may omit the banner.
 - The footer is the last thing on screen. Its action depends on the focused row:
 
   | Focused row | Footer action |
@@ -974,9 +977,11 @@ named. Captures are in `internal/tuipending/testdata/*_v2.1.339_*`.
 ### Automation rules
 
 1. `tuipending.ParseAskForm` reads up from the footer through the whole pane and
-   requires options, a cursor and the `Ask` header directly below the top rule.
-   When the top is cut off, the custom row stands in for the header and
-   `↑ N more lines` for the cursor.
+   requires options, a cursor and the `Ask` header. The header follows the top
+   rule directly or comes after the plan banner and a blank line. If the rule
+   is clipped, the capture can start at the banner, in the blank gap after it,
+   or at the header. If the header is clipped, the custom row stands in for it
+   and `↑ N more lines` for the cursor.
 2. Rows and the cursor are recognised by their exact indentation, so similar text
    in a description or question is ignored. The review screen is recognised by
    its two rows, never by the words `Submit answers` alone.

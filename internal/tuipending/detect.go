@@ -850,6 +850,35 @@ var (
 	askActionLineRe = regexp.MustCompile(`^  (?:❯| ) {4}(?:Next|Submit)\s*$`)
 )
 
+// askHeaderAtTop checks the pane lines above a candidate Ask header.
+func askHeaderAtTop(above []string) bool {
+	i := len(above) - 1
+	if i < 0 || isSeparatorLine(above[i]) {
+		return true
+	}
+	if strings.TrimSpace(above[i]) != "" {
+		return false
+	}
+	for i >= 0 && strings.TrimSpace(above[i]) == "" {
+		i--
+	}
+	if i < 0 {
+		return true // The capture starts in the gap below the plan banner.
+	}
+
+	// Claude indents the banner and each wrapped path line by two spaces.
+	// Anchor the banner to the top rule or the capture boundary so similar
+	// text among the question lines cannot start a form.
+	last := i
+	for ; i >= 0 && strings.HasPrefix(above[i], "  ") && strings.TrimSpace(above[i]) != ""; i-- {
+		path, banner := strings.CutPrefix(strings.TrimRight(above[i], " "), "  Planning:")
+		if banner && (strings.HasPrefix(path, " ") || (path == "" && i < last)) {
+			return i == 0 || isSeparatorLine(above[i-1])
+		}
+	}
+	return false
+}
+
 // ParseAskForm parses the live form DetectAskHeaderForm describes.
 func ParseAskForm(pane string) (form AskForm, ok bool) {
 	raw := strings.Split(pane, "\n")
@@ -878,9 +907,7 @@ func ParseAskForm(pane string) (form AskForm, ok bool) {
 	form.Text = pane
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
-		// The header sits directly below the form's top rule, which can itself
-		// be cut off.
-		if askHeaderRe.MatchString(line) && (i == 0 || isSeparatorLine(lines[i-1])) {
+		if askHeaderRe.MatchString(line) && askHeaderAtTop(lines[:i]) {
 			header = true
 			form.Text = strings.Join(raw[i:], "\n")
 			break
