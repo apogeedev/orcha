@@ -361,7 +361,14 @@ has no release subcommand, and agents never need one.
 Process supervision remains necessary:
 
 - an unchanged agent pane beyond the configured watchdog threshold is treated
-  as a missing/abandoned runtime and reconciled through the table above;
+  as a missing/abandoned runtime and reconciled through the table above. For
+  an implementation card, the watchdog allows five idle recycles at the same
+  worktree HEAD. If the next worker also exceeds the idle threshold at that
+  HEAD, the daemon adds `human` with a note and keeps the window, claim and
+  worktree. A changed HEAD, submission, escalation or daemon restart resets
+  the allowance. Uncommitted edits, rate-limit recycles, provider-error
+  recycles, un-park recycles and idle recycles where HEAD cannot be read leave
+  the allowance unchanged;
 - rate limits delay dispatch for that runtime without changing durable card
   state;
 - a Claude worker stopped on its usage limit keeps its window, session and

@@ -892,6 +892,13 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 	d.superviseWorker(ctx, c, w)
 }
 
+const maxWatchdogRecycles = 5
+
+type watchdogRecycleCount struct {
+	head  string
+	count int
+}
+
 // superviseWorker samples the worker's pane for rate-limit dialogs and
 // stuck-pane staleness (the watchdog). Recycling only kills the window; the
 // card's durable state drives what happens next. A Claude worker on its usage
@@ -973,13 +980,36 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 
+	var recycles watchdogRecycleCount
+	if w.kind == workerImplementer && strings.TrimSpace(c.Worktree) != "" {
+		out, err := d.gitRun(ctx, c.Worktree, "rev-parse", "--verify", "HEAD")
+		if head := strings.TrimSpace(out); err == nil && head != "" {
+			d.mu.Lock()
+			recycles = d.watchdogRecycles[c.ID]
+			d.mu.Unlock()
+			if recycles.head != head {
+				recycles = watchdogRecycleCount{head: head}
+			}
+			if recycles.count >= maxWatchdogRecycles {
+				d.escalate(ctx, c.ID, fmt.Sprintf("orcha-watchdog: the worker went idle again after %d idle recycles without a new commit or a submission. "+
+					"Its window is still open. To resume, answer in the worker window or leave a note on the card, then remove the %s label.", maxWatchdogRecycles, humanLabel))
+				return
+			}
+		}
+	}
+
 	d.logger.Warn("worker.stuck_recycled",
 		slog.String("card", c.ID),
 		slog.String("window", w.window),
 		slog.Duration("stale_for", now.Sub(w.lastPaneChange)),
 	)
 	d.noteBestEffort(ctx, c.ID, fmt.Sprintf("orcha-watchdog: no pane activity for %s; window recycled", now.Sub(w.lastPaneChange).Round(time.Minute)))
-	d.killWindow(ctx, w.window)
+	if d.killWindow(ctx, w.window) && recycles.head != "" {
+		recycles.count++
+		d.mu.Lock()
+		d.watchdogRecycles[c.ID] = recycles
+		d.mu.Unlock()
+	}
 	d.removeWorker(c.ID)
 }
 

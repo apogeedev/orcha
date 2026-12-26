@@ -190,6 +190,7 @@ func (d *Dispatcher) reconcileAwaitingReview(ctx context.Context, c bdd.Card, wi
 	// round) starts from the initial delay.
 	d.clearOpencodeContinueCooldown(c.ID)
 	d.clearWorkerExits(c.ID)
+	d.clearWatchdogRecycles(c.ID)
 
 	// An implementation awaiting review must have no live implementer window
 	// and consumes no concurrency slot.

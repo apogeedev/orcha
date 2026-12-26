@@ -380,6 +380,9 @@ type Dispatcher struct {
 	// opFailures counts consecutive failures per "<cardID>/<op>" so repeated
 	// concrete-operation failures escalate with HumanCard.
 	opFailures map[string]int
+	// watchdogRecycles tracks idle recycles at the same worktree HEAD for
+	// each implementation card, across replacement windows.
+	watchdogRecycles map[string]watchdogRecycleCount
 	// exitExcused marks cards whose current window the daemon recycled for a
 	// provider failure that has its own backoff or escalation, so the release
 	// that follows does not count toward the worker-exit cap.
@@ -499,6 +502,7 @@ func New(cfg Config, store Store, classifier Classifier, discoverer RoleDiscover
 		opencodeBackoffs:          make(map[opencodeBackoffKey]time.Time),
 		opencodeContinueCooldowns: make(map[string]*opencodeContinueCooldown),
 		opFailures:                make(map[string]int),
+		watchdogRecycles:          make(map[string]watchdogRecycleCount),
 		exitExcused:               make(map[string]bool),
 		now:                       now,
 		gitRun:                    gitRun,
@@ -607,6 +611,7 @@ func (d *Dispatcher) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if hasLabel(c.Labels, humanLabel) {
+			d.clearWatchdogRecycles(c.ID)
 			if win := d.findWindow(windows, c.ID); win != "" {
 				kind := workerImplementer
 				if review {
@@ -817,7 +822,14 @@ func (d *Dispatcher) escalate(ctx context.Context, cardID, reason string) bool {
 		d.logger.Error("card.escalate_failed", slog.String("card", cardID), slog.Any("err", err))
 		return false
 	}
+	d.clearWatchdogRecycles(cardID)
 	return true
+}
+
+func (d *Dispatcher) clearWatchdogRecycles(cardID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.watchdogRecycles, cardID)
 }
 
 // opFailed increments the consecutive-failure count for one concrete
