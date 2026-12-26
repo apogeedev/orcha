@@ -116,3 +116,38 @@ func TestKickoffBuildersRequireWorkspaceDir(t *testing.T) {
 		})
 	}
 }
+
+func TestImplementerPromptsExplainParking(t *testing.T) {
+	const ws = "/projects/orcha"
+	cases := []struct {
+		name  string
+		build func() (string, error)
+	}{
+		{"kickoff", func() (string, error) { return BuildImplementerKickoffPrompt("programmer", "orcha-1", ws) }},
+		{"resume", func() (string, error) { return BuildResumePrompt("programmer", "orcha-1", "orcha-2", ws) }},
+		{"respawn", func() (string, error) { return BuildRespawnPrompt("programmer", "orcha-1", ws) }},
+		{"continue", func() (string, error) { return BuildOpencodeContinuePrompt("programmer", "orcha-1", ws, 1) }},
+		{"merge repair", func() (string, error) { return BuildMergeRepairPrompt("programmer", "orcha-1", "main", ws) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, err := tc.build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"bdd human orcha-1 ",
+				"last resort",
+				"ordinary implementation choice",
+				"record it with `bdd note`, and continue",
+				"bdd update orcha-1 --remove-label human",
+				"end the turn without setting awaiting_review",
+				"only label actions",
+			} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt missing %q", want)
+				}
+			}
+		})
+	}
+}

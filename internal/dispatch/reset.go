@@ -236,8 +236,10 @@ func (d *Dispatcher) reconcileAgentResets(ctx context.Context, windows []tmux.Wi
 		}
 		if !eligible || !request.matches(*c) {
 			d.finishAgentReset(id)
-			if c.Status == bdd.StatusInProgress && reviewTargetOf(*c) != "" && verdictOf(*c) != "" && !hasLabel(c.Labels, humanLabel) {
+			if c.Status == bdd.StatusInProgress && reviewTargetOf(*c) != "" && verdictOf(*c) != "" {
 				d.reconcileInProgressReview(ctx, *c, windows)
+			} else if hasLabel(c.Labels, humanLabel) {
+				delete(handled, id)
 			}
 			continue
 		}

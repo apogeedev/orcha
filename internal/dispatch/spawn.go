@@ -856,8 +856,7 @@ func summarizePane(out string) string {
 }
 
 // adoptWindow registers (or refreshes) the worker entry for a live window and
-// supervises it: rate-limit dialogs and frozen panes recycle the window so
-// the recovery table can act on the durable state next pass.
+// samples it while parked or hands it to normal supervision.
 func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string, kind workerKind) {
 	d.mu.Lock()
 	w, ok := d.workers[c.ID]
@@ -871,8 +870,25 @@ func (d *Dispatcher) adoptWindow(ctx context.Context, c bdd.Card, window string,
 		}
 		d.workers[c.ID] = w
 	}
+	if w.spawning {
+		d.mu.Unlock()
+		return
+	}
+	parked := hasLabel(c.Labels, humanLabel)
+	if w.parked && !parked {
+		w.lastPaneChange = time.Time{}
+	}
+	w.parked = parked
 	d.mu.Unlock()
 
+	if parked {
+		// Use the same scrollback capture as the watchdog so the first
+		// unparked pass can compare it to the last parked sample.
+		if state, err := d.tmux.InspectWindow(ctx, d.cfg.Session, w.window, defaultReadyCaptureLines); err == nil {
+			w.parkedPane = &state.Pane
+		}
+		return
+	}
 	d.superviseWorker(ctx, c, w)
 }
 
@@ -891,6 +907,7 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return
 	}
 	if pending {
+		w.parkedPane = nil
 		// Count it as activity. Forgetting the sampled pane makes the idle
 		// clock start again at the first sample after the prompt clears.
 		d.mu.Lock()
@@ -903,13 +920,15 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 	// A Claude worker stopped on its usage limit keeps its window, session
 	// and claim, and is continued once quota frees up (quota_wait.go).
 	if familyRuntime(w.agent.Family) == agentruntime.Claude && d.superviseClaudeQuota(ctx, c, w, visible) {
+		w.parkedPane = nil
 		return
 	}
 
 	// Structured OpenCode provider errors are stronger evidence than anything
-	// the pane can show, and they are checked first: a rate-limited or
+	// the pane can show during ordinary supervision: a rate-limited or
 	// misconfigured window often keeps a perfectly fresh-looking pane.
-	if d.handleOpencodeRuntimeErrors(ctx, c.ID, w) {
+	// Handle the return from parking first so a live answer keeps its window.
+	if w.parkedPane == nil && d.handleOpencodeRuntimeErrors(ctx, c.ID, w) {
 		return
 	}
 
@@ -918,6 +937,22 @@ func (d *Dispatcher) superviseWorker(ctx context.Context, c bdd.Card, w *worker)
 		return // window vanished; pruneWorkers handles it next pass
 	}
 	now := d.now()
+
+	if w.parkedPane != nil {
+		if state.Pane == *w.parkedPane {
+			if d.killWindow(ctx, w.window) {
+				d.excuseWorkerExit(c.ID)
+				d.removeWorker(c.ID)
+			}
+			return
+		}
+		w.parkedPane = nil
+		d.mu.Lock()
+		w.lastPane = state.Pane
+		w.lastPaneChange = now
+		d.mu.Unlock()
+		return
+	}
 
 	// Claude quota waits above use a live menu or structured transcript event.
 	if w.agent.Family != agentcfg.FamilyClaude {

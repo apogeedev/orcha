@@ -221,6 +221,8 @@ type worker struct {
 
 	lastPane       string
 	lastPaneChange time.Time
+	parked         bool
+	parkedPane     *string // last successful parked capture, if any
 
 	// Claude quota wait (see quota_wait.go). quotaWaiting is true while the
 	// worker is in a noted wait; quotaNotedSeq is the usage-limit Seq the
@@ -548,11 +550,17 @@ func (d *Dispatcher) Resume() { d.paused.Store(false) }
 // IsPaused reports whether new spawns are gated.
 func (d *Dispatcher) IsPaused() bool { return d.paused.Load() }
 
-// ActiveCount returns the number of live or spawning worker windows.
+// ActiveCount returns the number of live or spawning workers using a slot.
 func (d *Dispatcher) ActiveCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.workers)
+	count := 0
+	for _, w := range d.workers {
+		if !w.parked {
+			count++
+		}
+	}
+	return count
 }
 
 // Reconcile runs one full pass: read bdd state, reconcile every card per the
@@ -593,10 +601,22 @@ func (d *Dispatcher) Reconcile(ctx context.Context) error {
 		if resetting[c.ID] {
 			continue
 		}
-		if hasLabel(c.Labels, humanLabel) {
+		review := reviewTargetOf(c) != ""
+		if review && verdictOf(c) != "" {
+			d.reconcileInProgressReview(ctx, c, windows)
 			continue
 		}
-		if reviewTargetOf(c) != "" {
+		if hasLabel(c.Labels, humanLabel) {
+			if win := d.findWindow(windows, c.ID); win != "" {
+				kind := workerImplementer
+				if review {
+					kind = workerReviewer
+				}
+				d.adoptWindow(ctx, c, win, kind)
+			}
+			continue
+		}
+		if review {
 			d.reconcileInProgressReview(ctx, c, windows)
 			continue
 		}
@@ -749,9 +769,9 @@ func (d *Dispatcher) killStaleOpenWindows(ctx context.Context, open []bdd.Card, 
 }
 
 // killWindow tears down one window including its conversation capture.
-func (d *Dispatcher) killWindow(ctx context.Context, window string) {
+func (d *Dispatcher) killWindow(ctx context.Context, window string) bool {
 	d.cleanupConversationCapture(ctx, window)
-	d.killWindowKeepingCapture(ctx, window)
+	return d.killWindowKeepingCapture(ctx, window)
 }
 
 // killWindowKeepingCapture tears down a tmux window WITHOUT deleting its
@@ -763,10 +783,12 @@ func (d *Dispatcher) killWindow(ctx context.Context, window string) {
 // card with no recoverable session at all. The row survives under window's
 // ID and the next pass's LatestResolvedOpencodeCapture picks it up as the
 // "old window" to transfer from again.
-func (d *Dispatcher) killWindowKeepingCapture(ctx context.Context, window string) {
+func (d *Dispatcher) killWindowKeepingCapture(ctx context.Context, window string) bool {
 	if err := d.tmux.KillWindow(ctx, d.cfg.Session, window); err != nil && !errors.Is(err, tmux.ErrWindowNotFound) {
 		d.logger.Warn("window.kill_failed", slog.String("window", window), slog.Any("err", err))
+		return false
 	}
+	return true
 }
 
 func (d *Dispatcher) cleanupConversationCapture(ctx context.Context, window string) {

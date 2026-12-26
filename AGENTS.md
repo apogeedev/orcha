@@ -25,7 +25,7 @@ you in a dedicated worktree before you start.
 
 3. **Submit for review** once you believe `orcha-AAA` is complete:
    `bdd update orcha-AAA --status awaiting_review`
-   This is the only lifecycle action you take. It signals the daemon to free
+   This is how you submit completed work. It signals the daemon to free
    your active slot and create/dispatch the review card — skipping it holds
    the slot open and can stall the dispatcher.
    **Exception:** self-test cards (`orcha-selftest` label) follow this same
@@ -68,9 +68,22 @@ resumed session should know.
   or `review-changes-needed`, exactly one per round. There is no
   `merge-ready`, `merge-completed`, or `awaiting-review` mirror label in 2.0 —
   don't set any of those; they don't exist.
-- **`human`** — an agent may add this after exhausting recovery on its own
-  (e.g. a repeated merge-repair failure at finalization) with a note
-  explaining why; otherwise the daemon sets it for stuck-state escalation.
+- **`human`** — implementers may park as a last resort when completion requires
+  a human decision outside their authority. Check the card, notes, runes, docs
+  and code and try to resolve the blocker within scope. For ordinary choices,
+  choose a sensible option, record it with `bdd note`, and continue.
+  Uncertainty, failing tests, preferences and confirmation requests alone do
+  not justify parking.
+- To park, commit work in progress and run
+  `bdd human <id> "<question, what was tried, options, recommendation>"` as
+  the last note. End the turn without submitting. The daemon keeps the window,
+  session, worktree and claim. A parked worker uses no concurrency slot once
+  bootstrap has settled.
+- To resume, the human can answer in the window, and the implementer runs
+  `bdd update <id> --remove-label human` before continuing. The human can also
+  run `bdd note <id> "<decision>"` and then
+  `bdd update <id> --remove-label human`. Implementers remove the label only
+  after receiving an answer and read the card notes when resuming.
 - Use non-interactive flags on every command; `bdd` never prompts.
 - **Never run mutating git commands in parallel** (`add`, `commit`, `pull
   --rebase`, `merge`, `push`). Serialize them.

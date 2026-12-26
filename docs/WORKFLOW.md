@@ -118,7 +118,7 @@ attaches meaning to:
 | `review-of:<id>` | Stable link from review card to implementation | Daemon |
 | `review-approved` | Current review verdict | Reviewer |
 | `review-changes-needed` | Current review verdict | Reviewer |
-| `human` | Stop automation pending a human decision | Daemon (`HumanCard`) or human |
+| `human` | Stop automation pending a human decision | Daemon (`HumanCard`), human, or implementer parking as a last resort |
 | `orcha-selftest` | Bypass review for an Orcha dogfood task | Test harness |
 | `override-max-rounds:<N>` | Per-card review-round cap, replacing the default for this implementation card only | Human |
 
@@ -152,6 +152,8 @@ open ── daemon claim ──► in_progress ── submit ──► awaiting_
 | `awaiting_review` | `in_progress` | Daemon | Fast-forward failed: same mechanism, with a rebase-on-local-`main` prompt |
 | `awaiting_review` | `closed` | Daemon | Approval/self-test accepted and branch head is in `main`: `CloseCard` |
 | any non-closed | same status + `human` | Daemon | `HumanCard(id, reason)` — atomic label + note; automation stops |
+| `in_progress` implementation | `in_progress` + `human` | Implementer | Commit work in progress, then `bdd human <id> "<question, what was tried, options, recommendation>"` as the last note |
+| `in_progress` + `human` | `in_progress` | Human or answered implementer | `bdd update <id> --remove-label human` after the human decision |
 
 Mechanism notes:
 
@@ -167,12 +169,17 @@ Mechanism notes:
   in that worktree; preserving the old process for conversation context is not
   part of the workflow.
 
+A human can resume a parked card in either of two ways:
+
+- Answer in the worker window. The implementer removes `human` before continuing.
+- Run `bdd note <id> "<decision>"`, then `bdd update <id> --remove-label human`.
+
 ### Self-test
 
 An implementation labeled `orcha-selftest` follows the same submission step:
 the agent sets `awaiting_review`. The daemon treats that state as approved and
-finalizes without creating a review card. The agent sets no other label and
-performs no other lifecycle action.
+finalizes without creating a review card. Submission needs only the status
+update.
 
 ## 5. Review-card lifecycle
 
@@ -263,9 +270,12 @@ CLI mutations, not on the Go API the daemon uses, so hooks cannot carry the
 lifecycle. At most they are a future latency optimization for agent-side CLI
 mutations, and they are out of scope for 2.0.
 
-`dispatch.max-active` counts live worker windows. An implementation in
+`dispatch.max-active` counts live and starting workers using slots. An implementation in
 `awaiting_review` has no implementer window and consumes no slot. Reviewers
-and implementers share the same cap.
+and implementers share the same cap. Parked workers keep their window, session,
+worktree and claim while using no slot once bootstrap has settled. Unparking
+can temporarily exceed the cap. New dispatch waits for a free slot and
+existing workers keep running.
 
 Queue order:
 
@@ -330,7 +340,13 @@ ID.
 | `in_progress` review | healthy window | Adopt and monitor |
 | `in_progress` review | missing window | `ReleaseCard`; reviews carry no filesystem WIP |
 | `closed` card | worktree still present | Remove the clean worktree and clear the card's `worktree` field |
-| any card + `human` | any | Do not dispatch or delete work; wait for the human |
+| `in_progress` card + `human` | live window | Consume any review verdict first. Otherwise keep the window and sample its pane each pass, including after a daemon restart |
+| previously parked `in_progress` card | label removed, pane changed | Keep the window and restart its idle clock |
+| previously parked `in_progress` card | label removed, pane unchanged | Recycle the window and use missing-window recovery without counting a worker exit or writing a watchdog note. Input dialogs and Claude quota waits keep the window |
+| any other card + `human` | any | Wait for the human without dispatching or deleting work |
+
+If there is no parked pane sample, such as when the label was removed while
+the daemon was down, ordinary supervision applies.
 
 Dirty worktrees are never deleted automatically.
 
@@ -425,6 +441,16 @@ supplied via `BDD_ACTOR` (or `--actor`).
 - Signal submission only by `bdd update <id> --status awaiting_review`.
 - Do not create or reopen review cards, apply verdict or merge labels, close
   the implementation, or merge the branch.
+- Park only as a last resort when completion requires a human decision outside
+  your authority. Check the card, notes, runes, docs and code and try to resolve
+  the blocker within scope. For ordinary implementation choices, choose a
+  sensible option, record it with `bdd note`, and continue. Uncertainty,
+  failing tests, preferences and confirmation requests do not justify parking.
+- Commit work in progress, then use `bdd human <id> "<question, what was
+  tried, options, recommendation>"` as the last note and end the turn without
+  submitting. If answered in the worker window, remove the label with
+  `bdd update <id> --remove-label human` before continuing. Remove it only
+  after an answer and read the card notes when resuming.
 
 ### Reviewer
 
@@ -553,7 +579,7 @@ is the `bdd` CLI.
 | Release an abandoned claim | `ReleaseCard` (clears assignee + `started_at`, atomic event) | — (no CLI subcommand exists; only the daemon releases) |
 | Reopen closed review card | `ReopenCard` (done→open, clears assignee) | — |
 | Close cards | `CloseCard` (idempotent) | — (agents never close) |
-| Human escalation | `HumanCard` (atomic label + note) | `bdd human <id> [reason]` (human operator) |
+| Human escalation | `HumanCard` (atomic label + note) | `bdd human <id> [reason]` (human operator or implementer parking) |
 | Verdict labels | `AddLabel` / `RemoveLabel` | `bdd label add` / `bdd label remove` |
 | Worktree persistence | `UpdateCard{Worktree}` / `{ClearWorktree}` | `bdd update --worktree` (Director, optional) |
 | Notes | `AddNote`, `Notes` | `bdd note`, `bdd show` |
