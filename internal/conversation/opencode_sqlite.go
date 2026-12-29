@@ -4,79 +4,32 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 const (
-	opencodeDBSentinelPrefix = "opencode-sqlite:"
-	opencodeSessionPrefix    = "opencode-session:"
-	opencodeMaxResultBytes   = 8 * 1024
+	opencodeMaxResultBytes = 8 * 1024
+	// opencodeDrainBatch caps the messages consumed per drain.
+	opencodeDrainBatch = 500
 )
 
-// opencodeDBOverride lets tests substitute a different opencode SQLite DB path.
-var opencodeDBOverride string
-
 // IsOpencodeDBPath reports whether path is an opencode sentinel or a resolved
-// session path, in either the legacy v1 or the versioned v2 format. Used by
-// the ingester and reaper to dispatch on the runtime branch without
+// session path, in any format including those recorded under OpenCode 1.x.
+// Used by the ingester and reaper to dispatch on the runtime branch without
 // re-reading the bd card.
 func IsOpencodeDBPath(path string) bool {
 	return IsOpencodeDBSentinel(path) ||
-		strings.HasPrefix(path, opencodeSessionPrefix) ||
-		strings.HasPrefix(path, opencodeSessionV2Prefix)
-}
-
-// OpencodeDBSentinel returns the placeholder logfile_path stored at register
-// time before discovery resolves the actual opencode session ID. The sentinel
-// embeds the worktree cwd and a baseline timestamp sampled BEFORE tmux
-// new-window so the ingester can match the correct session even when multiple
-// opencode sessions are running in different worktrees.
-func OpencodeDBSentinel(cwd string, baseline time.Time) string {
-	return fmt.Sprintf("%s%d:%s", opencodeDBSentinelPrefix, baseline.UnixNano(), cwd)
-}
-
-// ParseOpencodeDBSentinel decodes a sentinel produced by OpencodeDBSentinel.
-// Returns ok=false for already-resolved paths.
-func ParseOpencodeDBSentinel(s string) (cwd string, baseline time.Time, ok bool) {
-	if !strings.HasPrefix(s, opencodeDBSentinelPrefix) {
-		return "", time.Time{}, false
-	}
-	rest := strings.TrimPrefix(s, opencodeDBSentinelPrefix)
-	colon := strings.IndexByte(rest, ':')
-	if colon <= 0 {
-		return "", time.Time{}, false
-	}
-	nano, err := strconv.ParseInt(rest[:colon], 10, 64)
-	if err != nil {
-		return "", time.Time{}, false
-	}
-	return rest[colon+1:], time.Unix(0, nano), true
-}
-
-// opencodeDBPath is the daemon-local fallback DB location, used only for
-// legacy captures whose metadata predates per-agent DB path resolution.
-// v2 captures carry the resolved path in their sentinel/resolved metadata.
-func opencodeDBPath() string {
-	if opencodeDBOverride != "" {
-		return opencodeDBOverride
-	}
-	if p := os.Getenv(OpencodeDBPathEnvVar); p != "" {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return home + "/.local/share/opencode/opencode.db"
+		strings.HasPrefix(path, opencodeSessionV3Prefix) ||
+		isLegacyOpencodeCapture(path)
 }
 
 // opencodeOpenDB opens the opencode SQLite DB read-only. Returns nil when the
@@ -94,11 +47,14 @@ func opencodeOpenDB(dbPath string) (*sql.DB, error) {
 }
 
 // DrainOpencodeDB is the SQLite-based entry point for opencode captures. It
-// resolves a sentinel to the matching opencode session ID, then tails part rows
-// ordered by rowid using ByteOffset as a monotonic cursor (rowid of the last
-// consumed part row, or 0 before any parts are ingested).
+// resolves a sentinel to the matching opencode session ID, then tails
+// session_message rows in seq order. ByteOffset holds the seq of the last
+// fully consumed message; 0 means nothing was ingested yet, and -1 means
+// session_meta was written but no message has been consumed.
+//
+// Captures recorded under OpenCode 1.x are left alone.
 func DrainOpencodeDB(ctx context.Context, store *Store, capture Capture) error {
-	if store == nil {
+	if store == nil || isLegacyOpencodeCapture(capture.LogfilePath) {
 		return nil
 	}
 
@@ -110,27 +66,17 @@ func DrainOpencodeDB(ctx context.Context, store *Store, capture Capture) error {
 		if !ok {
 			return fmt.Errorf("conversation/opencode: malformed sentinel %q", logPath)
 		}
-		discoverDB := meta.DBPath
-		if discoverDB == "" {
-			discoverDB = opencodeDBPath()
-		}
-		if discoverDB == "" {
+		if meta.DBPath == "" {
 			return nil
 		}
-		sessionID, err := discoverOpencodeSessionFromMeta(ctx, discoverDB, meta)
+		sessionID, err := discoverOpencodeSessionFromMeta(ctx, meta.DBPath, meta)
 		if err != nil {
 			return err
 		}
 		if sessionID == "" {
 			return nil // not yet available; retry next tick
 		}
-		// Legacy sentinels resolve to the legacy path form so a mid-upgrade
-		// downgrade keeps reading them; v2 sentinels carry the DB path forward
-		// into the resolved metadata.
-		resolved := opencodeSessionPrefix + sessionID
-		if meta.Version >= 2 {
-			resolved = OpencodeResolvedSessionPathForCapture(sessionID, meta)
-		}
+		resolved := OpencodeResolvedSessionPathForCapture(sessionID, meta)
 		claimed, err := store.ClaimOpencodeSession(ctx, capture.WindowID, sessionID, resolved)
 		if err != nil {
 			return err
@@ -147,9 +93,6 @@ func DrainOpencodeDB(ctx context.Context, store *Store, capture Capture) error {
 		return fmt.Errorf("conversation/opencode: unrecognized capture path %q", logPath)
 	}
 	if dbPath == "" {
-		dbPath = opencodeDBPath()
-	}
-	if dbPath == "" {
 		return nil
 	}
 
@@ -163,637 +106,633 @@ func DrainOpencodeDB(ctx context.Context, store *Store, capture Capture) error {
 	}
 	defer db.Close()
 
-	// Emit a synthetic session_meta event on the very first ingest (cursor == 0).
-	// cursor == -1 means session_meta was already emitted on a previous tick but
-	// no part rows were committed (e.g. all parts were non-terminal tools). The
-	// -1 sentinel is stored in byte_offset so the next tick can distinguish "never
-	// ingested anything" from "session_meta written but parts still pending".
-	// -1 also works naturally as the rowid floor: WHERE rowid > -1 selects all
-	// existing rows (SQLite rowids start at 1).
-	var prefixEvents []MessageEvent
-	if cursor == 0 {
-		if ev, ok := opencodeSessionMeta(ctx, db, sessionID); ok {
-			prefixEvents = append(prefixEvents, ev)
-		}
-	}
-
-	// Tail part rows using rowid as a monotonic cursor. Source identity
-	// (part/message IDs) and the part's source timestamp are threaded into
-	// the emitted events so replays dedup and ordering follows source time.
-	rows, err := db.QueryContext(ctx, `
-		SELECT p.rowid, p.id, p.message_id, p.time_created, p.data, m.data
-		FROM part p
-		JOIN message m ON m.id = p.message_id
-		WHERE p.session_id = ? AND p.rowid > ?
-		ORDER BY p.rowid
-		LIMIT 500`,
-		sessionID, cursor)
+	// One read transaction, so a message and its parts come from the same
+	// snapshot: a message seen as finished has its final parts.
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("conversation/opencode: query parts: %w", err)
+		return fmt.Errorf("conversation/opencode: begin read: %w", err)
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	r := opencodeReader{tx: tx, sessionID: sessionID}
 
-	var partEvents []MessageEvent
-	var lastRowID int64 = cursor
-	for rows.Next() {
-		var rowID, createdMs int64
-		var partID, messageID, partData, msgData string
-		if err := rows.Scan(&rowID, &partID, &messageID, &createdMs, &partData, &msgData); err != nil {
-			return fmt.Errorf("conversation/opencode: scan part: %w", err)
+	var events []MessageEvent
+	if cursor == 0 {
+		if ev, ok := r.sessionMeta(ctx); ok {
+			events = append(events, ev)
 		}
-		// Tool rows in a non-terminal state (running/pending) are mutable: opencode
-		// will update the same row in-place when the tool finishes. Advancing the
-		// cursor past them now would prevent tool_result from ever being emitted.
-		// Stop here and re-read the row on the next tick when it reaches a terminal
-		// state (completed/error), at which point both tool_call and tool_result are
-		// emitted together.
-		if opencodePartIsNonTerminalTool(partData) {
-			break
-		}
-		src := opencodePartSource{
-			PartID:    partID,
-			MessageID: messageID,
-			SessionID: sessionID,
-			Ts:        time.UnixMilli(createdMs).UTC(),
-		}
-		evs := opencodePartToEvents(partData, msgData, src)
-		partEvents = append(partEvents, evs...)
-		lastRowID = rowID
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("conversation/opencode: iterate parts: %w", err)
 	}
 
-	// Message-level errors (e.g. API failures) live on the message row, not in
-	// part rows — an errored message may have ZERO parts, which the part-rowid
-	// cursor can never reach. Progress is tracked independently of that cursor
-	// by source identity: each error message is ingested exactly once, keyed by
-	// its opencode message ID.
-	errorEvents, err := opencodeScanMessageErrors(ctx, db, store, capture.CardID, sessionID)
+	last := cursor
+	if last <= 0 {
+		last = -1 // seq may start at 0
+	}
+	messages, err := r.messagesAfter(ctx, last)
 	if err != nil {
 		return err
 	}
-
-	// Query the current todo state and emit a snapshot event if it changed.
-	var todoEvents []MessageEvent
-	todos, todoErr := opencodeQueryToDos(ctx, db, sessionID)
-	if todoErr != nil {
-		return todoErr
+	for _, m := range messages {
+		evs, done, err := r.messageEvents(ctx, m)
+		if err != nil {
+			return err
+		}
+		if done {
+			events = append(events, evs...)
+			last = m.seq
+			continue
+		}
+		// The message is still changing. Emit what is final in it, but keep
+		// the cursor before it so the rest is read again. Drop what an earlier
+		// tick already stored, so an idle tick writes nothing.
+		if len(evs) > 0 {
+			seen, err := store.IngestedSourceIDs(ctx, capture.CardID, m.sourceID(""))
+			if err != nil {
+				return err
+			}
+			for _, ev := range evs {
+				if _, dup := seen[ev.SourceID]; !dup {
+					events = append(events, ev)
+				}
+			}
+		}
+		break
 	}
-	todoEv, todoPayload := buildOpencodeToDoEvent(todos)
-	lastTodoPayload, _ := store.LastOpencodeToDoPayload(ctx, capture.CardID)
-	// Do not create an initial empty todo row for sessions that never used
-	// todos. Once a non-empty snapshot exists, though, an empty table is a
-	// meaningful cleared state that must reach the viewer.
-	if todoPayload != lastTodoPayload && (len(todos) > 0 || lastTodoPayload != "") {
-		// Emit an empty snapshot too: without it the UI keeps displaying a
-		// stale non-empty todo list after OpenCode clears the table.
-		todoEvents = append(todoEvents, todoEv)
-	}
 
-	if lastRowID == cursor && len(prefixEvents) == 0 && len(todoEvents) == 0 && len(errorEvents) == 0 {
+	newOffset := last
+	if newOffset <= 0 {
+		newOffset = -1
+		if cursor == 0 && len(events) == 0 {
+			newOffset = 0 // session_meta is still owed
+		}
+	}
+	if len(events) == 0 && newOffset == cursor {
 		return nil // nothing new
 	}
-
-	events := append(append(append(prefixEvents, partEvents...), errorEvents...), todoEvents...)
-
-	// Order the batch by source time rather than by which query produced it:
-	// message errors come from a separate scan than part rows, so a zero-part
-	// error that happened mid-session would otherwise land after every part of
-	// this batch. The sort is stable, so events sharing a timestamp — notably
-	// the tool_call/tool_result pair emitted from one part — keep their
-	// relative order.
-	sort.SliceStable(events, func(i, j int) bool { return events[i].Ts.Before(events[j].Ts) })
 
 	var sb strings.Builder
 	for _, ev := range events {
 		sb.WriteString(ev.RenderedText)
 	}
-
-	// When session_meta was emitted but no part rows were committed (all parts
-	// were non-terminal tools), advance cursor to -1 so the next tick skips
-	// re-emitting session_meta. -1 as a rowid floor is equivalent to 0 for the
-	// query (rowid > -1 selects all rows since SQLite rowids start at 1), but
-	// it lets us distinguish "before any ingest" from "session_meta emitted,
-	// parts still pending".
-	newOffset := lastRowID
-	if cursor == 0 && lastRowID == 0 {
-		newOffset = -1
-	}
 	return store.AppendMessages(ctx, capture.CardID, capture.WindowID, sb.String(), events, newOffset)
 }
 
-// opencode DB row types for JSON unmarshalling.
-
-type opencodeMessageData struct {
-	Role string `json:"role"`
+// opencodeReader reads one OpenCode session inside a read transaction.
+type opencodeReader struct {
+	tx        *sql.Tx
+	sessionID string
 }
 
-type opencodePartData struct {
-	Type   string          `json:"type"`
-	Text   string          `json:"text"`
-	Tool   string          `json:"tool"`
-	CallID string          `json:"callID"`
-	State  json.RawMessage `json:"state"`
-	Reason string          `json:"reason"`
+// opencodeMessageRow is one session_message row.
+type opencodeMessageRow struct {
+	id        string
+	kind      string
+	seq       int64
+	createdMs int64
+	data      string
 }
 
-type opencodeToolState struct {
-	Status string          `json:"status"`
-	Input  json.RawMessage `json:"input"`
-	Output string          `json:"output"`
-	Title  string          `json:"title"`
+// sourceID returns the stable dedup identity of an event from this message.
+// Items use their ordinal, which is the same whether the item is a
+// session_part row or an entry of the message's inline content.
+func (m opencodeMessageRow) sourceID(suffix string) string {
+	return "oc:msg:" + m.id + ":" + suffix
 }
 
-// opencodeSessionMeta returns a synthetic session_meta MessageEvent for the
-// first ingest tick, analogous to the Codex session_meta line. The event is
-// stamped with the session's source creation time, not ingest time.
-func opencodeSessionMeta(ctx context.Context, db *sql.DB, sessionID string) (MessageEvent, bool) {
+// opencodeError is the error shape OpenCode uses on messages, idle markers,
+// compactions and tool states. response.body is deliberately not decoded.
+type opencodeError struct {
+	Type         string   `json:"type"`
+	Message      string   `json:"message"`
+	Status       *int     `json:"status"`
+	RetryAfterMs *float64 `json:"retryAfterMs"`
+}
+
+type opencodeModelRef struct {
+	ID         string `json:"id"`
+	ProviderID string `json:"providerID"`
+}
+
+type opencodeAssistantData struct {
+	Time struct {
+		Streamed  int64 `json:"streamed"`
+		Completed int64 `json:"completed"`
+	} `json:"time"`
+	Model    opencodeModelRef  `json:"model"`
+	Content  []json.RawMessage `json:"content"`
+	Snapshot struct {
+		End   string   `json:"end"`
+		Files []string `json:"files"`
+	} `json:"snapshot"`
+	Finish string         `json:"finish"`
+	Error  *opencodeError `json:"error"`
+}
+
+// finished reports whether OpenCode is done with the message.
+func (a opencodeAssistantData) finished() bool {
+	return a.Time.Completed > 0 || a.Error != nil
+}
+
+// opencodeItem is one text, reasoning or tool item of an assistant message.
+type opencodeItem struct {
+	Type  string `json:"type"`
+	Text  string `json:"text"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State struct {
+		Status  string          `json:"status"`
+		Input   json.RawMessage `json:"input"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Error *opencodeError `json:"error"`
+	} `json:"state"`
+	Time struct {
+		Created   int64 `json:"created"`
+		Completed int64 `json:"completed"`
+	} `json:"time"`
+
+	ordinal   int64
+	createdMs int64
+}
+
+// decodeOpencodeJSON tolerates fields of an unexpected type, so drift in one
+// field does not lose the rest of the row.
+func decodeOpencodeJSON(data string, v any) bool {
+	err := json.Unmarshal([]byte(data), v)
+	var typeErr *json.UnmarshalTypeError
+	return err == nil || errors.As(err, &typeErr)
+}
+
+// opencodeTime converts the first positive Unix-millisecond value.
+func opencodeTime(ms ...int64) time.Time {
+	for _, v := range ms {
+		if v > 0 {
+			return time.UnixMilli(v).UTC()
+		}
+	}
+	return time.Now().UTC()
+}
+
+// sessionMeta returns a synthetic session_meta event for the first ingest
+// tick, analogous to the Codex session_meta line. It is stamped with the
+// session's source creation time, not ingest time.
+func (r opencodeReader) sessionMeta(ctx context.Context) (MessageEvent, bool) {
 	var directory, version, agent string
 	var createdMs int64
-	err := db.QueryRowContext(ctx,
-		`SELECT directory, COALESCE(version,''), COALESCE(agent,''), time_created FROM session WHERE id = ?`, sessionID).
-		Scan(&directory, &version, &agent, &createdMs)
-	if err != nil {
-		// Retry without agent — older opencode versions may not have that column.
-		err = db.QueryRowContext(ctx,
-			`SELECT directory, COALESCE(version,''), time_created FROM session WHERE id = ?`, sessionID).
-			Scan(&directory, &version, &createdMs)
-		if err != nil {
-			return MessageEvent{}, false
-		}
+	if err := r.tx.QueryRowContext(ctx,
+		`SELECT directory, COALESCE(version,''), COALESCE(agent,''), time_created FROM session_v2 WHERE id = ?`, r.sessionID).
+		Scan(&directory, &version, &agent, &createdMs); err != nil {
+		return MessageEvent{}, false
 	}
 	payload := map[string]string{
 		"type":      "session_meta",
-		"sessionID": sessionID,
+		"sessionID": r.sessionID,
 		"directory": directory,
 		"version":   version,
 	}
 	if agent != "" {
 		payload["agent"] = agent
 	}
-	payloadBytes, _ := json.Marshal(payload)
-	rendered := fmt.Sprintf("SESSION: opencode %s · cwd=%s\n\n", version, directory)
-	ts := time.Now().UTC()
-	if createdMs > 0 {
-		ts = time.UnixMilli(createdMs).UTC()
-	}
 	return MessageEvent{
 		Role:         "session_meta",
-		PayloadJSON:  string(payloadBytes),
-		RenderedText: rendered,
-		Ts:           ts,
-		SourceID:     "oc:session:" + sessionID,
+		PayloadJSON:  opencodeJSON(payload),
+		RenderedText: fmt.Sprintf("SESSION: opencode %s · cwd=%s\n\n", version, directory),
+		Ts:           opencodeTime(createdMs),
+		SourceID:     "oc:session:" + r.sessionID,
 	}, true
 }
 
-// opencodeToDoItem is one row from the opencode todo table.
-// Priority is TEXT in the real opencode schema (values: 'high', 'medium', 'low').
-type opencodeToDoItem struct {
-	Content  string `json:"content"`
-	Status   string `json:"status"`
-	Priority string `json:"priority"`
-	Position int    `json:"position"`
-}
-
-// opencodeQueryToDos returns all todo rows for the given session, ordered by
-// position then creation time. Returns nil with no error when the todo table
-// does not exist (older opencode versions). Any other query or scan error is
-// returned so the caller can decide whether to propagate or log it.
-func opencodeQueryToDos(ctx context.Context, db *sql.DB, sessionID string) ([]opencodeToDoItem, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT content, COALESCE(status,''), COALESCE(priority,''), COALESCE(position,0)
-		FROM todo
-		WHERE session_id = ?
-		ORDER BY position, time_created`, sessionID)
+func (r opencodeReader) messagesAfter(ctx context.Context, seq int64) ([]opencodeMessageRow, error) {
+	rows, err := r.tx.QueryContext(ctx, `
+		SELECT id, type, seq, time_created, data FROM session_message
+		WHERE session_id = ? AND seq > ?
+		ORDER BY seq LIMIT ?`, r.sessionID, seq, opencodeDrainBatch)
 	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("conversation/opencode: query todos: %w", err)
+		return nil, fmt.Errorf("conversation/opencode: query messages: %w", err)
 	}
 	defer rows.Close()
-	var out []opencodeToDoItem
+	var out []opencodeMessageRow
 	for rows.Next() {
-		var item opencodeToDoItem
-		if err := rows.Scan(&item.Content, &item.Status, &item.Priority, &item.Position); err != nil {
-			return nil, fmt.Errorf("conversation/opencode: scan todo: %w", err)
+		var m opencodeMessageRow
+		if err := rows.Scan(&m.id, &m.kind, &m.seq, &m.createdMs, &m.data); err != nil {
+			return nil, fmt.Errorf("conversation/opencode: scan message: %w", err)
 		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
-// buildOpencodeToDoEvent serialises the current todo state into a MessageEvent
-// with role="opencode_todo". The returned payloadJSON is used both for storage
-// and to detect whether the state has changed since the last emission.
-func buildOpencodeToDoEvent(todos []opencodeToDoItem) (MessageEvent, string) {
-	type payload struct {
-		Type  string             `json:"type"`
-		Items []opencodeToDoItem `json:"items"`
-	}
-	p := payload{Type: "opencode_todo", Items: todos}
-	payloadBytes, _ := json.Marshal(p)
-
-	var sb strings.Builder
-	pending, done := 0, 0
-	for _, t := range todos {
-		if t.Status == "completed" {
-			done++
-		} else {
-			pending++
-		}
-	}
-	fmt.Fprintf(&sb, "TODO: %d items (%d pending, %d done)\n\n", len(todos), pending, done)
-
-	ev := MessageEvent{
-		Role:         "opencode_todo",
-		PayloadJSON:  string(payloadBytes),
-		RenderedText: sb.String(),
-		Ts:           time.Now().UTC(),
-	}
-	return ev, string(payloadBytes)
-}
-
-// opencodePartIsNonTerminalTool reports whether the part is a tool row whose
-// state is not yet terminal (i.e. still "running" or "pending"). Such rows are
-// mutable: opencode updates them in-place when the tool finishes. The drain
-// loop must not advance the cursor past them so that the completed/error data
-// is visible on the next tick.
-func opencodePartIsNonTerminalTool(partData string) bool {
-	var probe struct {
-		Type  string `json:"type"`
-		State struct {
-			Status string `json:"status"`
-		} `json:"state"`
-	}
-	if err := json.Unmarshal([]byte(partData), &probe); err != nil {
-		return false
-	}
-	if probe.Type != "tool" {
-		return false
-	}
-	switch probe.State.Status {
-	case "completed", "error":
-		return false
-	default:
-		return true
-	}
-}
-
-// opencodePartSource identifies where a part row came from: the opencode
-// part/message/session IDs plus the part's source creation timestamp.
-type opencodePartSource struct {
-	PartID    string
-	MessageID string
-	SessionID string
-	Ts        time.Time
-}
-
-// sourceID returns the stable dedup identity for events emitted from this
-// part. suffix distinguishes multiple events from one part (e.g. ":result").
-func (s opencodePartSource) sourceID(suffix string) string {
-	return "oc:part:" + s.PartID + suffix
-}
-
-// opencodeKnownSkippedPartTypes are part types that intentionally produce no
-// events. Anything not listed here and not handled by opencodePartToEvents is
-// unknown — likely schema drift in a newer opencode — and is logged so drift
-// gets noticed instead of silently dropped.
-var opencodeKnownSkippedPartTypes = map[string]bool{
-	"step-start": true,
-	"snapshot":   true,
-}
-
-// opencodePartToEvents converts one opencode part row (partData JSON + its
-// parent message's data JSON) into zero or more MessageEvents. Parts that
-// carry no user-visible content (step-start, snapshot) produce no events.
-// Non-terminal tool rows are never passed here — they are filtered by
-// the drain loop via opencodePartIsNonTerminalTool. Terminal tool rows emit a
-// tool_call and a tool_result together.
-//
-// Emitted event roles (downstream consumers — viewer, rate-limit recovery —
-// key off these shapes):
-//   - user / assistant  text parts
-//   - reasoning         reasoning parts
-//   - tool_call + tool_result  terminal tool parts
-//   - file_checkpoint   patch parts (file list + snapshot hash; opencode does
-//     not record a diff, so none is fabricated)
-//   - compaction        context-compaction markers
-//   - turn_finish       step-finish parts (RenderedText empty; see RoleTurnFinish)
-//
-// (DrainOpencodeDB additionally emits session_meta, opencode_todo, and
-// runtime_error events — the latter from message-level errors, see
-// opencodeScanMessageErrors.)
-func opencodePartToEvents(partData, msgData string, src opencodePartSource) []MessageEvent {
-	var part opencodePartData
-	if err := json.Unmarshal([]byte(partData), &part); err != nil {
-		return nil
-	}
-
-	var msg opencodeMessageData
-	_ = json.Unmarshal([]byte(msgData), &msg)
-	role := msg.Role // "user" or "assistant"
-	if role == "" {
-		role = "assistant"
-	}
-
-	ts := src.Ts
-	if ts.IsZero() {
-		ts = time.Now().UTC()
-	}
-
-	switch part.Type {
-	case "text":
-		text := strings.TrimSpace(part.Text)
-		if text == "" {
-			return nil
-		}
-		var rendered string
-		switch role {
-		case "user":
-			rendered = "USER: " + text + "\n\n"
-		default:
-			rendered = "ASSISTANT: " + text + "\n\n"
-		}
-		ev := MessageEvent{
-			Role:         role,
-			PayloadJSON:  partData,
-			RenderedText: rendered,
-			Ts:           ts,
-			SourceID:     src.sourceID(""),
-		}
-		return []MessageEvent{ev}
-
-	case "reasoning":
-		text := strings.TrimSpace(part.Text)
-		if text == "" {
-			return nil
-		}
-		rendered := "THINKING: " + text + "\n\n"
-		return []MessageEvent{{
-			Role:         "reasoning",
-			PayloadJSON:  partData,
-			RenderedText: rendered,
-			Ts:           ts,
-			SourceID:     src.sourceID(""),
-		}}
-
-	case "tool":
-		return opencodeToolPartToEvents(partData, part, ts, src)
-
-	case "patch":
-		return opencodePatchPartToEvents(partData, ts, src)
-
-	case "compaction":
-		return opencodeCompactionPartToEvents(partData, ts, src)
-
-	case "step-finish":
-		return opencodeStepFinishPartToEvents(part, ts, src)
-
-	default:
-		if !opencodeKnownSkippedPartTypes[part.Type] {
-			// Unknown future part type: skip safely, but leave a diagnostic so
-			// schema drift is noticeable in the daemon log.
-			slog.Default().Warn("conversation.opencode.unknown_part_type",
-				slog.String("part_type", part.Type),
-				slog.String("part_id", src.PartID),
-				slog.String("session_id", src.SessionID),
-			)
-		}
-		return nil
-	}
-}
-
-// opencodePatchPartToEvents converts a patch part into a file_checkpoint
-// event carrying the changed-file list and opencode's snapshot hash. OpenCode
-// records only paths and a hash for patches — no diff exists in the source, so
-// none is fabricated here; richer change details come from the edit/write tool
-// parts, which are retained separately.
-func opencodePatchPartToEvents(partData string, ts time.Time, src opencodePartSource) []MessageEvent {
-	var patch struct {
-		Hash  string   `json:"hash"`
-		Files []string `json:"files"`
-	}
-	_ = json.Unmarshal([]byte(partData), &patch)
-
-	shortHash := patch.Hash
-	if len(shortHash) > 12 {
-		shortHash = shortHash[:12]
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "CHECKPOINT[%s]: %d file(s) changed\n", shortHash, len(patch.Files))
-	for _, f := range patch.Files {
-		sb.WriteString("  " + f + "\n")
-	}
-	sb.WriteString("\n")
-
-	return []MessageEvent{{
-		Role:         "file_checkpoint",
-		PayloadJSON:  partData,
-		RenderedText: sb.String(),
-		Ts:           ts,
-		SourceID:     src.sourceID(""),
-	}}
-}
-
-// opencodeCompactionPartToEvents converts a compaction part into a small
-// system context-compaction event.
-func opencodeCompactionPartToEvents(partData string, ts time.Time, src opencodePartSource) []MessageEvent {
-	var comp struct {
-		Auto     bool `json:"auto"`
-		Overflow bool `json:"overflow"`
-	}
-	_ = json.Unmarshal([]byte(partData), &comp)
-
-	rendered := "SYSTEM: context compacted"
-	if comp.Auto {
-		rendered += " (auto)"
-	}
-	rendered += "\n\n"
-
-	return []MessageEvent{{
-		Role:         "compaction",
-		PayloadJSON:  partData,
-		RenderedText: rendered,
-		Ts:           ts,
-		SourceID:     src.sourceID(""),
-	}}
-}
-
-// opencodeStepFinishPartToEvents converts a step-finish part into a
-// turn_finish event: a durable, claimable record that this assistant turn
-// ended, with no rendered text so the conversation viewer is unchanged.
-func opencodeStepFinishPartToEvents(part opencodePartData, ts time.Time, src opencodePartSource) []MessageEvent {
-	payload := map[string]string{
-		"type":      "turn_finish",
-		"reason":    part.Reason,
-		"messageID": src.MessageID,
-		"sessionID": src.SessionID,
-	}
-	payloadBytes, _ := json.Marshal(payload)
-	return []MessageEvent{{
-		Role:         RoleTurnFinish,
-		PayloadJSON:  string(payloadBytes),
-		RenderedText: "",
-		Ts:           ts,
-		SourceID:     src.sourceID(""),
-	}}
-}
-
-func opencodeToolPartToEvents(partData string, part opencodePartData, now time.Time, src opencodePartSource) []MessageEvent {
-	var state opencodeToolState
-	if len(part.State) > 0 {
-		_ = json.Unmarshal(part.State, &state)
-	}
-
-	toolName := part.Tool
-	callID := part.CallID
-
-	// Summarise the tool input for the rendered line.
-	inputSummary := summarizeToolInput(state.Input)
-
-	callRendered := fmt.Sprintf("TOOL[%s] %s\n", toolName, inputSummary)
-	callEvent := MessageEvent{
-		Role:         "tool_call",
-		ToolName:     toolName,
-		ToolCallID:   callID,
-		PayloadJSON:  partData,
-		RenderedText: callRendered,
-		Ts:           now,
-		SourceID:     src.sourceID(""),
-	}
-
-	// Non-terminal rows are filtered by the drain loop and never reach here.
-	// Emit both call and result for terminal states (completed/error).
-	output := state.Output
-	if len(output) > opencodeMaxResultBytes {
-		output = output[:opencodeMaxResultBytes] + "\n…[truncated]"
-	}
-	resultRendered := "RESULT: " + output + "\n\n"
-
-	// Wrap the result payload as a distinct JSON object so it has its own
-	// identity in the messages table.
-	resultPayload := map[string]string{
-		"type":   "tool_result",
-		"callID": callID,
-		"tool":   toolName,
-		"output": state.Output,
-		"status": state.Status,
-	}
-	resultBytes, _ := json.Marshal(resultPayload)
-
-	resultEvent := MessageEvent{
-		Role:         "tool_result",
-		ToolName:     toolName,
-		ToolCallID:   callID,
-		PayloadJSON:  string(resultBytes),
-		RenderedText: resultRendered,
-		Ts:           now,
-		SourceID:     src.sourceID(":result"),
-	}
-	return []MessageEvent{callEvent, resultEvent}
-}
-
-const (
-	// opencodeMsgErrSourcePrefix keys runtime_error events by opencode message
-	// ID, independent of the part-row cursor.
-	opencodeMsgErrSourcePrefix = "oc:msgerr:"
-	// opencodeMaxErrorRenderBytes caps how much of the error message text is
-	// placed into rendered history.
-	opencodeMaxErrorRenderBytes = 2048
-)
-
-// opencodeMessageError mirrors the error-bearing fields of an opencode
-// assistant message row's data JSON.
-type opencodeMessageError struct {
-	ProviderID string `json:"providerID"`
-	ModelID    string `json:"modelID"`
-	Time       struct {
-		Created   int64 `json:"created"`
-		Completed int64 `json:"completed"`
-	} `json:"time"`
-	Error *struct {
-		Name string          `json:"name"`
-		Data json.RawMessage `json:"data"`
-	} `json:"error"`
-}
-
-// opencodeScanMessageErrors finds message rows carrying a structured error
-// that has not been ingested yet and converts each into a runtime_error event.
-// Error state is written onto the message row itself (often with ZERO part
-// rows, e.g. an API failure before any output), so the part-rowid cursor can
-// never observe it; progress is instead tracked by source identity — the set
-// of already-ingested opencode message IDs — making each error observable
-// exactly once even across replays and daemon restarts.
-func opencodeScanMessageErrors(ctx context.Context, db *sql.DB, store *Store, cardID, sessionID string) ([]MessageEvent, error) {
-	// Cheap prefilter in SQL; the Go-side unmarshal below is the authority on
-	// whether an actual error field is present.
-	rows, err := db.QueryContext(ctx, `
-		SELECT id, time_created, data FROM message
-		WHERE session_id = ? AND data LIKE '%"error"%'
-		ORDER BY rowid`, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("conversation/opencode: query message errors: %w", err)
-	}
-	defer rows.Close()
-
-	type errRow struct {
-		id        string
-		createdMs int64
-		data      string
-	}
-	var candidates []errRow
-	for rows.Next() {
-		var r errRow
-		if err := rows.Scan(&r.id, &r.createdMs, &r.data); err != nil {
-			return nil, fmt.Errorf("conversation/opencode: scan message error: %w", err)
-		}
-		candidates = append(candidates, r)
+		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("conversation/opencode: iterate message errors: %w", err)
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	ingested, err := store.IngestedSourceIDs(ctx, cardID, opencodeMsgErrSourcePrefix)
-	if err != nil {
-		return nil, err
-	}
-
-	var out []MessageEvent
-	for _, r := range candidates {
-		sourceID := opencodeMsgErrSourcePrefix + r.id
-		if _, done := ingested[sourceID]; done {
-			continue
-		}
-		var msg opencodeMessageError
-		if err := json.Unmarshal([]byte(r.data), &msg); err != nil || msg.Error == nil {
-			continue // prefilter false positive or malformed row
-		}
-		ev, ok := buildOpencodeRuntimeErrorEvent(r.id, sessionID, r.createdMs, msg)
-		if !ok {
-			continue
-		}
-		ev.SourceID = sourceID
-		out = append(out, ev)
+		return nil, fmt.Errorf("conversation/opencode: iterate messages: %w", err)
 	}
 	return out, nil
 }
 
-// opencodeErrorData mirrors the structured fields opencode places inside
-// error.data. Pointers preserve absent-vs-zero for the rate-limit classifier.
-type opencodeErrorData struct {
-	Message     string          `json:"message"`
-	StatusCode  *int            `json:"statusCode"`
-	IsRetryable *bool           `json:"isRetryable"`
-	Metadata    json.RawMessage `json:"metadata"`
+// opencodeSilentMessageTypes are message types that intentionally produce no
+// events. A type that is neither here nor handled by messageEvents is likely
+// schema drift and is logged.
+var opencodeSilentMessageTypes = map[string]bool{
+	"system":            true,
+	"synthetic":         true,
+	"shell":             true,
+	"skill":             true,
+	"agent-switched":    true,
+	"model-switched":    true,
+	"location-switched": true,
 }
 
+// messageEvents converts one message into events. done=false means the message
+// can still change, so the cursor must stay before it.
+//
+// Emitted roles (the viewer and dispatch recovery key off these shapes):
+//   - user / assistant / reasoning  text
+//   - tool_call + tool_result       finished tools, always as a pair
+//   - file_checkpoint               changed files and snapshot hash
+//   - compaction                    completed context compactions
+//   - turn_finish                   finished assistant messages (not rendered)
+//   - runtime_error                 failed assistant messages and runs
+func (r opencodeReader) messageEvents(ctx context.Context, m opencodeMessageRow) (evs []MessageEvent, done bool, err error) {
+	switch m.kind {
+	case "user":
+		var data struct {
+			Text string `json:"text"`
+		}
+		decodeOpencodeJSON(m.data, &data)
+		if ev, ok := opencodeTextEvent("user", "text", "USER: ", data.Text); ok {
+			ev.Ts = opencodeTime(m.createdMs)
+			ev.SourceID = m.sourceID("text")
+			evs = append(evs, ev)
+		}
+		return evs, true, nil
+	case "assistant":
+		return r.assistantEvents(ctx, m)
+	case "idle":
+		return r.idleEvents(ctx, m)
+	case "compaction":
+		return r.compactionEvents(ctx, m)
+	}
+	if !opencodeSilentMessageTypes[m.kind] {
+		warnUnknownOpencodeType("message", m.kind, r.sessionID)
+	}
+	return nil, true, nil
+}
+
+func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRow) ([]MessageEvent, bool, error) {
+	var msg opencodeAssistantData
+	if !decodeOpencodeJSON(m.data, &msg) {
+		return nil, true, nil
+	}
+	items, err := r.items(ctx, m, msg)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// The next step or end of run, looked up only when it matters.
+	var next opencodeBoundary
+	if msg.finished() {
+		if next, err = r.nextBoundary(ctx, m.seq); err != nil {
+			return nil, false, err
+		}
+	}
+
+	var evs []MessageEvent
+	for i, item := range items {
+		hasLater := i < len(items)-1
+		switch item.Type {
+		case "tool":
+			if s := item.State.Status; s != "completed" && s != "error" {
+				if next.kind == "" {
+					return evs, false, nil
+				}
+				// The session moved on without settling this tool.
+				item.State.Status = "error"
+				item.State.Error = &opencodeError{Message: "Tool did not finish"}
+			}
+		default:
+			// OpenCode inserts text rows empty and writes them whole once the
+			// stream ends, so an empty one can still be filled in even when
+			// later items already exist.
+			settled := msg.finished() || hasLater && (item.Text != "" || msg.Time.Streamed > 0)
+			if !settled {
+				return evs, false, nil
+			}
+		}
+		evs = append(evs, opencodeItemEvents(m, item, r.sessionID)...)
+	}
+	if !msg.finished() {
+		return evs, false, nil
+	}
+
+	ts := opencodeTime(msg.Time.Completed, m.createdMs)
+	if len(msg.Snapshot.Files) > 0 {
+		evs = append(evs, opencodeCheckpointEvent(m, msg, ts))
+	}
+
+	reason := msg.Finish
+	if reason == "" {
+		reason = "unknown"
+		if msg.Error != nil {
+			reason = "error"
+		}
+	}
+	evs = append(evs, MessageEvent{
+		Role: RoleTurnFinish,
+		PayloadJSON: opencodeJSON(map[string]string{
+			"type":      "turn_finish",
+			"reason":    reason,
+			"messageID": m.id,
+			"sessionID": r.sessionID,
+		}),
+		Ts:       ts,
+		SourceID: m.sourceID("finish"),
+	})
+
+	if msg.Error == nil {
+		return evs, true, nil
+	}
+	superseded := false
+	if msg.Error.Type != "aborted" {
+		// OpenCode retries some failed steps itself, in a new message. Acting
+		// on such an error would kill a worker that is about to recover, so
+		// wait until the run either ends or moves on.
+		if next.kind == "" {
+			return evs, false, nil
+		}
+		superseded = !next.failed
+	}
+	ev := r.runtimeErrorEvent(m, *msg.Error, msg.Model, superseded)
+	ev.Ts = ts
+	return append(evs, ev), true, nil
+}
+
+// opencodeBoundary is the assistant or idle message that follows a message;
+// kind is empty when there is none yet.
+type opencodeBoundary struct {
+	kind   string
+	failed bool // an idle message reporting a failed run
+}
+
+func (r opencodeReader) nextBoundary(ctx context.Context, seq int64) (opencodeBoundary, error) {
+	var b opencodeBoundary
+	var data string
+	err := r.tx.QueryRowContext(ctx, `
+		SELECT type, data FROM session_message
+		WHERE session_id = ? AND seq > ? AND type IN ('assistant', 'idle')
+		ORDER BY seq LIMIT 1`, r.sessionID, seq).Scan(&b.kind, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, nil
+	}
+	if err != nil {
+		return b, fmt.Errorf("conversation/opencode: query next step: %w", err)
+	}
+	if b.kind == "idle" {
+		var idle opencodeIdleData
+		decodeOpencodeJSON(data, &idle)
+		b.failed = idle.Outcome == "failed"
+	}
+	return b, nil
+}
+
+// items returns the message's content: session_part rows, or the inline
+// content of a session migrated from OpenCode 1.x.
+func (r opencodeReader) items(ctx context.Context, m opencodeMessageRow, msg opencodeAssistantData) ([]opencodeItem, error) {
+	rows, err := r.tx.QueryContext(ctx, `
+		SELECT ordinal, type, time_created, data FROM session_part
+		WHERE message_id = ? ORDER BY ordinal`, m.id)
+	if err != nil {
+		return nil, fmt.Errorf("conversation/opencode: query parts: %w", err)
+	}
+	defer rows.Close()
+	var out []opencodeItem
+	for rows.Next() {
+		var item opencodeItem
+		var kind, data string
+		var ordinal, createdMs int64
+		if err := rows.Scan(&ordinal, &kind, &createdMs, &data); err != nil {
+			return nil, fmt.Errorf("conversation/opencode: scan part: %w", err)
+		}
+		decodeOpencodeJSON(data, &item)
+		item.Type, item.ordinal, item.createdMs = kind, ordinal, createdMs
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("conversation/opencode: iterate parts: %w", err)
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	for i, raw := range msg.Content {
+		var item opencodeItem
+		decodeOpencodeJSON(string(raw), &item)
+		item.ordinal, item.createdMs = int64(i), item.Time.Created
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func opencodeItemEvents(m opencodeMessageRow, item opencodeItem, sessionID string) []MessageEvent {
+	sourceID := m.sourceID(fmt.Sprint(item.ordinal))
+	ts := opencodeTime(item.createdMs, m.createdMs)
+
+	var ev MessageEvent
+	var ok bool
+	switch item.Type {
+	case "text":
+		ev, ok = opencodeTextEvent("assistant", "text", "ASSISTANT: ", item.Text)
+	case "reasoning":
+		ev, ok = opencodeTextEvent("reasoning", "reasoning", "THINKING: ", item.Text)
+	case "tool":
+		return opencodeToolEvents(item, sourceID, ts)
+	default:
+		warnUnknownOpencodeType("item", item.Type, sessionID)
+	}
+	if !ok {
+		return nil
+	}
+	ev.Ts, ev.SourceID = ts, sourceID
+	return []MessageEvent{ev}
+}
+
+func opencodeTextEvent(role, payloadType, prefix, text string) (MessageEvent, bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return MessageEvent{}, false
+	}
+	return MessageEvent{
+		Role:         role,
+		PayloadJSON:  opencodeJSON(map[string]string{"type": payloadType, "text": text}),
+		RenderedText: prefix + trimmed + "\n\n",
+	}, true
+}
+
+// opencodeToolEvents converts a finished tool into a call and its result, in
+// the payload shapes the conversation viewer reads.
+func opencodeToolEvents(item opencodeItem, sourceID string, ts time.Time) []MessageEvent {
+	state := item.State
+	var output string
+	if state.Status == "error" {
+		if state.Error != nil {
+			output = state.Error.Message
+			if strings.HasPrefix(state.Error.Type, "provider.") {
+				// The step failed, not the tool: this is provider text.
+				output = sanitizeOpencodeErrorMessage(output)
+			}
+		}
+	} else {
+		var texts []string
+		for _, c := range state.Content {
+			if c.Type == "text" {
+				texts = append(texts, c.Text)
+			}
+		}
+		output = strings.Join(texts, "\n")
+	}
+
+	rendered := output
+	if len(rendered) > opencodeMaxResultBytes {
+		rendered = rendered[:opencodeMaxResultBytes] + "\n…[truncated]"
+	}
+	callState := map[string]any{"status": state.Status, "output": output}
+	if len(state.Input) > 0 {
+		callState["input"] = state.Input
+	}
+
+	return []MessageEvent{{
+		Role:       "tool_call",
+		ToolName:   item.Name,
+		ToolCallID: item.ID,
+		PayloadJSON: opencodeJSON(map[string]any{
+			"type": "tool", "tool": item.Name, "callID": item.ID, "state": callState,
+		}),
+		RenderedText: fmt.Sprintf("TOOL[%s] %s\n", item.Name, summarizeToolInput(state.Input)),
+		Ts:           ts,
+		SourceID:     sourceID,
+	}, {
+		Role:       "tool_result",
+		ToolName:   item.Name,
+		ToolCallID: item.ID,
+		PayloadJSON: opencodeJSON(map[string]string{
+			"type": "tool_result", "callID": item.ID, "tool": item.Name,
+			"output": output, "status": state.Status,
+		}),
+		RenderedText: "RESULT: " + rendered + "\n\n",
+		Ts:           opencodeTime(item.Time.Completed, ts.UnixMilli()),
+		SourceID:     sourceID + ":result",
+	}}
+}
+
+// opencodeCheckpointEvent records the files a step changed. OpenCode stores
+// only paths and a snapshot hash, so no diff is fabricated here.
+func opencodeCheckpointEvent(m opencodeMessageRow, msg opencodeAssistantData, ts time.Time) MessageEvent {
+	hash, files := msg.Snapshot.End, msg.Snapshot.Files
+	shortHash := hash
+	if len(shortHash) > 12 {
+		shortHash = shortHash[:12]
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "CHECKPOINT[%s]: %d file(s) changed\n", shortHash, len(files))
+	for _, f := range files {
+		sb.WriteString("  " + f + "\n")
+	}
+	sb.WriteString("\n")
+	return MessageEvent{
+		Role:         "file_checkpoint",
+		PayloadJSON:  opencodeJSON(map[string]any{"type": "patch", "hash": hash, "files": files}),
+		RenderedText: sb.String(),
+		Ts:           ts,
+		SourceID:     m.sourceID("checkpoint"),
+	}
+}
+
+func (r opencodeReader) compactionEvents(ctx context.Context, m opencodeMessageRow) ([]MessageEvent, bool, error) {
+	var comp struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	decodeOpencodeJSON(m.data, &comp)
+	switch comp.Status {
+	case "completed":
+	case "running":
+		// Wait for the outcome, unless the session already moved on.
+		next, err := r.nextBoundary(ctx, m.seq)
+		return nil, next.kind != "", err
+	default:
+		// Nothing was compacted. If this failed the run, the idle message
+		// that follows carries the error.
+		return nil, true, nil
+	}
+	auto := comp.Reason == "auto"
+	rendered := "SYSTEM: context compacted"
+	if auto {
+		rendered += " (auto)"
+	}
+	return []MessageEvent{{
+		Role:         "compaction",
+		PayloadJSON:  opencodeJSON(map[string]any{"type": "compaction", "auto": auto}),
+		RenderedText: rendered + "\n\n",
+		Ts:           opencodeTime(m.createdMs),
+		SourceID:     m.sourceID("compaction"),
+	}}, true, nil
+}
+
+type opencodeIdleData struct {
+	Outcome string         `json:"outcome"`
+	Error   *opencodeError `json:"error"`
+}
+
+// idleEvents reports a failed run, unless the run's last assistant message
+// already carried the same error.
+func (r opencodeReader) idleEvents(ctx context.Context, m opencodeMessageRow) ([]MessageEvent, bool, error) {
+	var idle opencodeIdleData
+	decodeOpencodeJSON(m.data, &idle)
+	if idle.Outcome != "failed" || idle.Error == nil {
+		return nil, true, nil
+	}
+	var data string
+	err := r.tx.QueryRowContext(ctx, `
+		SELECT data FROM session_message
+		WHERE session_id = ?1 AND type = 'assistant' AND seq < ?2
+		  AND seq > COALESCE((SELECT MAX(seq) FROM session_message
+		                      WHERE session_id = ?1 AND type = 'idle' AND seq < ?2), -1)
+		ORDER BY seq DESC LIMIT 1`, r.sessionID, m.seq).Scan(&data)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, fmt.Errorf("conversation/opencode: query failed step: %w", err)
+	}
+	var msg opencodeAssistantData
+	if err == nil {
+		decodeOpencodeJSON(data, &msg)
+	}
+	if msg.Error != nil && msg.Error.Type == idle.Error.Type && msg.Error.Message == idle.Error.Message {
+		return nil, true, nil
+	}
+	ev := r.runtimeErrorEvent(m, *idle.Error, msg.Model, false)
+	ev.Ts = opencodeTime(m.createdMs)
+	return []MessageEvent{ev}, true, nil
+}
+
+var opencodeWarnedTypes sync.Map
+
+// warnUnknownOpencodeType logs a type this reader does not know, once per
+// process, so schema drift is noticeable without flooding the log.
+func warnUnknownOpencodeType(where, typ, sessionID string) {
+	if _, seen := opencodeWarnedTypes.LoadOrStore(where+":"+typ, true); seen {
+		return
+	}
+	slog.Default().Warn("conversation.opencode.unknown_type",
+		slog.String("where", where),
+		slog.String("type", typ),
+		slog.String("session_id", sessionID),
+	)
+}
+
+func opencodeJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// opencodeMaxErrorRenderBytes caps how much of the error message text is
+// placed into rendered history.
+const opencodeMaxErrorRenderBytes = 2048
+
 // opencodeSecretPatterns match credential-shaped text that providers routinely
-// echo back inside error.data.message — the message is provider-controlled
+// echo back inside the error message — the message is provider-controlled
 // free text and has been observed to embed the failing request's headers or a
 // verbatim response body. Rendered history must not carry any of that, so each
 // match is replaced before the message reaches raw_history/plain_history. The
@@ -827,7 +766,7 @@ var opencodeBodyMarkers = regexp.MustCompile(`(?i)\b(?:response ?body|responseBo
 // headers, or credentials. The sanitizer collapses the text to a single line
 // (bodies and header dumps are multi-line), redacts credential-shaped values
 // and anything following a response-body/headers marker, and truncates. The
-// full original stays in the structured debug payload, which is not rendered.
+// full original stays in the structured payload, which is not rendered.
 func sanitizeOpencodeErrorMessage(msg string) string {
 	m := strings.TrimSpace(msg)
 	if m == "" {
@@ -867,90 +806,56 @@ func SanitizeProviderErrorMessage(msg string) string {
 	return sanitizeOpencodeErrorMessage(msg)
 }
 
-// buildOpencodeRuntimeErrorEvent converts one errored opencode message into a
-// runtime_error MessageEvent. The payload preserves error name, status,
-// retryability, and provider/model identifiers verbatim (the rate-limit
-// recovery card classifies off these), plus the error data JSON for debugging
-// minus response headers, which can carry credentials/cookies. Rendered
-// history gets only the identifiers and a truncated message — never response
-// bodies or headers.
-func buildOpencodeRuntimeErrorEvent(messageID, sessionID string, rowCreatedMs int64, msg opencodeMessageError) (MessageEvent, bool) {
-	var errData opencodeErrorData
-	if len(msg.Error.Data) > 0 {
-		_ = json.Unmarshal(msg.Error.Data, &errData)
-	}
-
-	// Debug payload: full error.data minus responseHeaders.
-	var debugData json.RawMessage
-	if len(msg.Error.Data) > 0 {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(msg.Error.Data, &m); err == nil {
-			delete(m, "responseHeaders")
-			if b, err := json.Marshal(m); err == nil {
-				debugData = b
-			}
-		}
-	}
-
+// runtimeErrorEvent converts an OpenCode error into a runtime_error event. The
+// payload keeps the type, status and retry delay that dispatch classifies on.
+// The response body is dropped, and rendered history gets only the identifiers
+// and the sanitized message.
+//
+// superseded marks an error OpenCode already recovered from by itself. It is
+// shown in history but must not trigger recovery.
+func (r opencodeReader) runtimeErrorEvent(m opencodeMessageRow, e opencodeError, model opencodeModelRef, superseded bool) MessageEvent {
 	payload := map[string]any{
 		"type":      RoleRuntimeError,
-		"sessionID": sessionID,
-		"messageID": messageID,
-		"name":      msg.Error.Name,
+		"sessionID": r.sessionID,
+		"messageID": m.id,
+		"name":      e.Type,
 	}
-	if errData.Message != "" {
-		payload["message"] = errData.Message
+	if e.Message != "" {
+		payload["message"] = e.Message
 	}
-	if errData.StatusCode != nil {
-		payload["statusCode"] = *errData.StatusCode
+	if e.Status != nil {
+		payload["statusCode"] = *e.Status
 	}
-	if errData.IsRetryable != nil {
-		payload["isRetryable"] = *errData.IsRetryable
+	if e.RetryAfterMs != nil {
+		payload["retryAfterMs"] = *e.RetryAfterMs
 	}
-	if msg.ProviderID != "" {
-		payload["providerID"] = msg.ProviderID
+	if model.ProviderID != "" {
+		payload["providerID"] = model.ProviderID
 	}
-	if msg.ModelID != "" {
-		payload["modelID"] = msg.ModelID
+	if model.ID != "" {
+		payload["modelID"] = model.ID
 	}
-	if len(debugData) > 0 {
-		payload["data"] = debugData
-	}
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		return MessageEvent{}, false
+	if superseded {
+		payload["superseded"] = true
 	}
 
 	var sb strings.Builder
-	sb.WriteString("ERROR[" + msg.Error.Name + "]")
-	if msg.ProviderID != "" || msg.ModelID != "" {
-		fmt.Fprintf(&sb, " %s/%s", msg.ProviderID, msg.ModelID)
+	sb.WriteString("ERROR[" + e.Type + "]")
+	if model.ProviderID != "" || model.ID != "" {
+		fmt.Fprintf(&sb, " %s/%s", model.ProviderID, model.ID)
 	}
-	if errData.StatusCode != nil {
-		fmt.Fprintf(&sb, " status=%d", *errData.StatusCode)
+	if e.Status != nil {
+		fmt.Fprintf(&sb, " status=%d", *e.Status)
 	}
-	if errData.IsRetryable != nil {
-		fmt.Fprintf(&sb, " retryable=%v", *errData.IsRetryable)
-	}
-	if m := sanitizeOpencodeErrorMessage(errData.Message); m != "" {
-		sb.WriteString(": " + m)
+	if text := sanitizeOpencodeErrorMessage(e.Message); text != "" {
+		sb.WriteString(": " + text)
 	}
 	sb.WriteString("\n\n")
 
-	ts := time.Now().UTC()
-	switch {
-	case msg.Time.Completed > 0:
-		ts = time.UnixMilli(msg.Time.Completed).UTC()
-	case msg.Time.Created > 0:
-		ts = time.UnixMilli(msg.Time.Created).UTC()
-	case rowCreatedMs > 0:
-		ts = time.UnixMilli(rowCreatedMs).UTC()
-	}
-
 	return MessageEvent{
 		Role:         RoleRuntimeError,
-		PayloadJSON:  string(payloadBytes),
+		PayloadJSON:  opencodeJSON(payload),
 		RenderedText: sb.String(),
-		Ts:           ts,
-	}, true
+		SourceID:     m.sourceID("error"),
+	}
 }

@@ -900,12 +900,12 @@ func TestNewWindowNilEnvProducesNoEFlags(t *testing.T) {
 	}
 }
 
-// TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID verifies the
+// TestSpawnAgentOpencodeRegistersSentinelWithCorrelationID verifies the
 // OpenCode capture registration path: the sentinel is the versioned v2 format
 // carrying the correlation ID, launch cwd, model, pre-spawn baseline, and the
 // DB path resolved under the agent's effective environment (here via the
 // supported ORCHA_OPENCODE_DB_PATH override, so no CLI is executed).
-func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
+func TestSpawnAgentOpencodeRegistersSentinelWithCorrelationID(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -971,8 +971,8 @@ func TestSpawnAgentOpencodeRegistersV2SentinelWithCorrelationID(t *testing.T) {
 	if !ok {
 		t.Fatalf("capture path %q is not an opencode sentinel", captures[0].LogfilePath)
 	}
-	if meta.Version != 2 {
-		t.Fatalf("sentinel version = %d, want 2", meta.Version)
+	if meta.Version != 3 {
+		t.Fatalf("sentinel version = %d, want 3", meta.Version)
 	}
 	if meta.CorrelationID != "corr-spawn-1" {
 		t.Fatalf("correlation ID = %q", meta.CorrelationID)

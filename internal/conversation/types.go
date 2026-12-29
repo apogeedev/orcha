@@ -14,7 +14,7 @@ const DirectorCardID = "__director__"
 const RoleRuntimeError = "runtime_error"
 
 // RoleTurnFinish is the message role carrying a normal assistant-turn-ended
-// signal (currently opencode's step-finish part). RenderedText is always
+// signal (currently a finished opencode assistant message). RenderedText is always
 // empty: the event exists so dispatch can durably claim "this turn ended",
 // not to be shown in the conversation.
 const RoleTurnFinish = "turn_finish"

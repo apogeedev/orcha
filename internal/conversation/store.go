@@ -692,22 +692,6 @@ func (s *Store) appendSyntheticMessagesTx(ctx context.Context, cardID string, ev
 	return tx.Commit()
 }
 
-// LastOpencodeToDoPayload returns the payload_json of the most recently
-// inserted opencode_todo row for cardID, or "" when none exists.
-func (s *Store) LastOpencodeToDoPayload(ctx context.Context, cardID string) (string, error) {
-	var payload string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT payload_json FROM messages WHERE card_id = ? AND role = 'opencode_todo'
-		 ORDER BY seq DESC LIMIT 1`, cardID).Scan(&payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("conversation: LastOpencodeToDoPayload: %w", err)
-	}
-	return payload, nil
-}
-
 // ListMessages returns message rows for cardID with seq > since, ordered by
 // seq ascending, capped at limit rows. Also returns the total row count for
 // that cardID. Returns an empty slice (not an error) when no rows exist.
@@ -877,9 +861,8 @@ func (s *Store) ClaimRuntimeError(ctx context.Context, cardID, sourceID string, 
 }
 
 // IngestedSourceIDs returns the set of non-empty source_id values already
-// stored for cardID whose value starts with prefix. Used by source-scan
-// ingestion paths (e.g. opencode message errors, which have no monotonic
-// cursor) to determine which source events are still pending.
+// stored for cardID whose value starts with prefix. Used by the opencode
+// ingestion path to skip the parts of an unfinished message it already stored.
 func (s *Store) IngestedSourceIDs(ctx context.Context, cardID, prefix string) (map[string]struct{}, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT source_id FROM messages

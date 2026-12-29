@@ -10,8 +10,8 @@ import (
 )
 
 // OpenCode provider failures arrive as structured runtime-error events
-// ingested from the opencode SQLite conversation database (statusCode,
-// isRetryable, providerID/modelID, provider metadata). They are classified
+// ingested from the opencode SQLite conversation database (error type,
+// statusCode, retryAfterMs, providerID/modelID). They are classified
 // here rather than by scraping the pane: provider error strings vary far too
 // widely to match reliably, which is why pane-based detection for the
 // opencode family stays disabled in rate_limit.go.
@@ -73,6 +73,11 @@ type opencodeRuntimeError struct {
 	ModelID     string          `json:"modelID"`
 	MessageID   string          `json:"messageID"`
 	Data        json.RawMessage `json:"data"`
+	// RetryAfterMs is the provider's requested delay in milliseconds.
+	RetryAfterMs *float64 `json:"retryAfterMs"`
+	// Superseded marks a failure OpenCode already moved past by itself, for
+	// example by retrying the step. It is history only.
+	Superseded bool `json:"superseded"`
 }
 
 // opencodeErrorDecision is the classification result plus the recovery timing
@@ -112,6 +117,20 @@ func parseOpencodeRuntimeError(payloadJSON string) (opencodeRuntimeError, bool) 
 func isOpencodeAbort(name string) bool {
 	n := strings.ToLower(strings.TrimSpace(name))
 	return n == "messageabortederror" || n == "aborterror" || strings.Contains(n, "aborted")
+}
+
+// opencodeErrorTypes classifies the error types OpenCode 2.x reports. Types
+// not listed fall through to the name patterns below.
+var opencodeErrorTypes = map[string]opencodeErrorClass{
+	"provider.rate-limit":            opencodeErrorRateLimit,
+	"provider.quota":                 opencodeErrorRateLimit,
+	"provider.timeout":               opencodeErrorTransient,
+	"provider.transport":             opencodeErrorTransient,
+	"provider.internal":              opencodeErrorTransient,
+	"provider.auth":                  opencodeErrorPermanent,
+	"provider.no-route":              opencodeErrorPermanent,
+	"provider.invalid-request":       opencodeErrorPermanent,
+	"provider.unsupported-operation": opencodeErrorPermanent,
 }
 
 // opencodePermanentNamePatterns match failures that no amount of retrying
@@ -166,17 +185,19 @@ func matchesAny(name string, patterns []string) bool {
 
 // classifyOpencodeRuntimeError maps one structured runtime-error event onto a
 // recovery decision. Status code is the strongest signal, then the error
-// name, then the provider's own isRetryable hint. An event carrying none of
+// type, then name patterns, then the provider's own isRetryable hint. An event carrying none of
 // those is treated as transient: a bounded pause and one retry is the
 // conservative response to an unrecognised failure, and the
 // repeated-operation escalation still catches a pathological loop.
 func classifyOpencodeRuntimeError(ev opencodeRuntimeError, now time.Time) opencodeErrorDecision {
 	d := opencodeErrorDecision{err: ev}
 
-	if isOpencodeAbort(ev.Name) {
+	if ev.Superseded || isOpencodeAbort(ev.Name) {
 		d.class = opencodeErrorIgnored
 		return d
 	}
+
+	typeClass, knownType := opencodeErrorTypes[strings.ToLower(strings.TrimSpace(ev.Name))]
 
 	status := 0
 	if ev.StatusCode != nil {
@@ -193,6 +214,8 @@ func classifyOpencodeRuntimeError(ev opencodeRuntimeError, now time.Time) openco
 		d.class = opencodeErrorTransient
 	case status >= 500:
 		d.class = opencodeErrorTransient
+	case knownType:
+		d.class = typeClass
 	case matchesAny(ev.Name, opencodePermanentNamePatterns) || matchesAny(ev.Message, opencodePermanentNamePatterns):
 		d.class = opencodeErrorPermanent
 	case matchesAny(ev.Name, opencodeTransientNamePatterns):
@@ -244,10 +267,15 @@ var opencodeResetKeys = []string{
 }
 
 // opencodeRetryAfter extracts the provider's own recovery time from the error
-// payload, searching error.data and any nested metadata object. Whatever it
+// payload: retryAfterMs, then error.data and any nested metadata object. Whatever it
 // finds is clamped into (now, now+maxOpencodeBackoff]: the provider's number
 // is a hint, not a licence to park an agent for a day.
 func opencodeRetryAfter(ev opencodeRuntimeError, now time.Time) (time.Time, string, bool) {
+	if ms := ev.RetryAfterMs; ms != nil && *ms > 0 {
+		// Cap before converting: a huge value would overflow Duration.
+		capped := math.Min(*ms, float64(maxOpencodeBackoff.Milliseconds()))
+		return clampOpencodeBackoff(now, now.Add(time.Duration(capped*float64(time.Millisecond)))), "Retry-After", true
+	}
 	fields := flattenOpencodeErrorData(ev.Data)
 	if len(fields) == 0 {
 		return time.Time{}, "", false

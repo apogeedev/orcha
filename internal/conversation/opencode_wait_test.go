@@ -19,24 +19,22 @@ func TestWaitForOpencodeUserTurn(t *testing.T) {
 		insertSession(t, db, "ses-wrong", "/work", "", baseline.UnixMilli())
 		prompt := "header\n" + strings.Repeat("x", PasteNeedleMaxLen+10)
 		needle := PasteNeedle(prompt)
-		insertMessage(t, db, "m-wrong", "ses-wrong", "user", baseline.UnixMilli()+1)
-		insertPart(t, db, "p-wrong", "m-wrong", "ses-wrong", `{"type":"text","text":"`+needle+`"}`, baseline.UnixMilli()+1)
-		insertMessage(t, db, "m-right", "ses-right", "user", baseline.UnixMilli()+1)
-		insertPart(t, db, "p-right", "m-right", "ses-right", `{"type":"text","text":"prefix `+needle+`"}`, baseline.UnixMilli()+1)
+		insertUser(t, db, "m-wrong", "ses-wrong", needle, baseline.UnixMilli()+1)
+		insertUser(t, db, "m-right", "ses-right", "prefix "+needle, baseline.UnixMilli()+1)
 		got, err := WaitForOpencodeUserTurn(context.Background(), dbPath, "ses-right", baseline, needle, time.Second)
 		if err != nil || !got {
 			t.Fatalf("WaitForOpencodeUserTurn() = (%v, %v), want (true, nil)", got, err)
 		}
 	})
 
-	t.Run("rejects assistant and tool echoes", func(t *testing.T) {
+	t.Run("rejects other message types and earlier prompts", func(t *testing.T) {
 		dbPath, db := newOpencodeTestDB(t)
 		defer db.Close()
 		insertSession(t, db, "ses", "/work", "", baseline.UnixMilli())
-		insertMessage(t, db, "assistant", "ses", "assistant", baseline.UnixMilli()+1)
-		insertPart(t, db, "assistant-part", "assistant", "ses", `{"type":"text","text":"needle"}`, baseline.UnixMilli()+1)
-		insertMessage(t, db, "tool", "ses", "user", baseline.UnixMilli()+1)
-		insertPart(t, db, "tool-part", "tool", "ses", `{"type":"tool","tool":"echo","state":{"input":"needle"}}`, baseline.UnixMilli()+1)
+		putMessage(t, db, "ses", "assistant", "assistant", 4, baseline.UnixMilli()+1, `{"text":"needle","content":[{"type":"text","text":"needle"}]}`)
+		putPart(t, db, "ses", "assistant", 0, baseline.UnixMilli()+1, `{"type":"text","text":"needle"}`)
+		putMessage(t, db, "ses", "synthetic", "synthetic", 5, baseline.UnixMilli()+1, `{"text":"needle"}`)
+		insertUser(t, db, "old", "ses", "needle", baseline.UnixMilli()-1)
 		got, err := WaitForOpencodeUserTurn(context.Background(), dbPath, "ses", baseline, "needle", 10*time.Millisecond)
 		if err != nil || got {
 			t.Fatalf("WaitForOpencodeUserTurn() = (%v, %v), want (false, nil)", got, err)
@@ -48,8 +46,7 @@ func TestWaitForOpencodeUserTurn(t *testing.T) {
 		defer db.Close()
 		insertSession(t, db, "ses", "/work", "", baseline.UnixMilli())
 		afterInitialOpencodeWaitScanHookForTest = func() {
-			insertMessage(t, db, "m", "ses", "user", baseline.UnixMilli()+1)
-			insertPart(t, db, "p", "m", "ses", `{"type":"text","text":"needle"}`, baseline.UnixMilli()+1)
+			insertUser(t, db, "m", "ses", "needle", baseline.UnixMilli()+1)
 		}
 		got, err := WaitForOpencodeUserTurn(context.Background(), dbPath, "ses", baseline, "needle", time.Millisecond)
 		if err != nil || !got {
@@ -104,14 +101,13 @@ func TestWaitForOpencodeCaptureUserTurnWaitsForLateSession(t *testing.T) {
 	dbPath, db := newOpencodeTestDB(t)
 	defer db.Close()
 	baseline := time.Now().Add(-time.Millisecond).UnixMilli()
-	if err := store.RegisterCapture(context.Background(), "@1", "card", OpencodeDBSentinelV2(OpencodeCaptureMeta{CorrelationID: "corr", Cwd: "/work", DBPath: dbPath, BaselineMs: baseline})); err != nil {
+	if err := store.RegisterCapture(context.Background(), "@1", "card", OpencodeDBSentinel(OpencodeCaptureMeta{CorrelationID: "corr", Cwd: "/work", DBPath: dbPath, BaselineMs: baseline})); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		insertSessionTitled(t, db, "ses", "/work", "corr", baseline+1)
-		insertMessage(t, db, "m", "ses", "user", baseline+1)
-		insertPart(t, db, "p", "m", "ses", `{"type":"text","text":"needle"}`, baseline+1)
+		insertUser(t, db, "m", "ses", "needle", baseline+1)
 		capture, err := store.GetCapture(context.Background(), "@1")
 		if err == nil {
 			_ = DrainOpencodeDB(context.Background(), store, capture)
@@ -143,15 +139,14 @@ func TestWaitForOpencodeCaptureUserTurnUsesClaimedResolvedSession(t *testing.T) 
 		DBPath:        dbPath,
 		BaselineMs:    baseline,
 	}
-	if err := store.RegisterCapture(context.Background(), "@1", "card", OpencodeDBSentinelV2(meta)); err != nil {
+	if err := store.RegisterCapture(context.Background(), "@1", "card", OpencodeDBSentinel(meta)); err != nil {
 		t.Fatal(err)
 	}
 	insertSessionTitled(t, db, "ses-stale", "/work", "corr", baseline-1)
 	insertSessionTitled(t, db, "ses-claimed", "/work", "corr", baseline+1)
-	// This pre-baseline part proves the verifier retains and observes the
+	// This pre-baseline message proves the verifier retains and observes the
 	// launch baseline even after the capture path is rewritten on claim.
-	insertMessage(t, db, "old", "ses-claimed", "user", baseline-1)
-	insertPart(t, db, "old-part", "old", "ses-claimed", `{"type":"text","text":"needle"}`, baseline-1)
+	insertUser(t, db, "old", "ses-claimed", "needle", baseline-1)
 	capture, err := store.GetCapture(context.Background(), "@1")
 	if err != nil {
 		t.Fatal(err)
@@ -169,10 +164,8 @@ func TestWaitForOpencodeCaptureUserTurnUsesClaimedResolvedSession(t *testing.T) 
 
 	// A prompt echo in another session must not satisfy the claimed reference.
 	insertSession(t, db, "ses-other", "/work", "", baseline+1)
-	insertMessage(t, db, "other", "ses-other", "user", baseline+1)
-	insertPart(t, db, "other-part", "other", "ses-other", `{"type":"text","text":"needle"}`, baseline+1)
-	insertMessage(t, db, "new", "ses-claimed", "user", baseline+1)
-	insertPart(t, db, "new-part", "new", "ses-claimed", `{"type":"text","text":"needle"}`, baseline+1)
+	insertUser(t, db, "other", "ses-other", "needle", baseline+1)
+	insertUser(t, db, "new", "ses-claimed", "needle", baseline+1)
 
 	got, err := WaitForOpencodeCaptureUserTurn(context.Background(), store, "@1", "corr", "needle", time.Second)
 	if err != nil || !got {

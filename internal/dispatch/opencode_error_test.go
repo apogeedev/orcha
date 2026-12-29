@@ -146,6 +146,54 @@ func TestClassifyOpencodeRuntimeError(t *testing.T) {
 	}
 }
 
+func TestClassifyOpencodeErrorTypes(t *testing.T) {
+	now := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		payload string // fields after "type"
+		want    opencodeErrorClass
+		wait    time.Duration
+	}{
+		{`"name":"aborted","message":"Step interrupted"`, opencodeErrorIgnored, 0},
+		{`"name":"provider.rate-limit"`, opencodeErrorRateLimit, defaultOpencodeRateLimitFallback},
+		{`"name":"provider.rate-limit","statusCode":429,"retryAfterMs":90000`, opencodeErrorRateLimit, 90 * time.Second},
+		{`"name":"provider.quota","retryAfterMs":1500`, opencodeErrorRateLimit, 1500 * time.Millisecond},
+		{`"name":"provider.quota","retryAfterMs":1e300`, opencodeErrorRateLimit, maxOpencodeBackoff},
+		{`"name":"provider.quota","retryAfterMs":0`, opencodeErrorRateLimit, defaultOpencodeRateLimitFallback},
+		{`"name":"provider.timeout","message":"auth service timed out"`, opencodeErrorTransient, defaultOpencodeTransientBackoff},
+		{`"name":"provider.transport"`, opencodeErrorTransient, defaultOpencodeTransientBackoff},
+		{`"name":"provider.internal","statusCode":200,"retryAfterMs":2000`, opencodeErrorTransient, 2 * time.Second},
+		{`"name":"provider.unknown"`, opencodeErrorTransient, defaultOpencodeTransientBackoff},
+		{`"name":"provider.auth"`, opencodeErrorPermanent, 0},
+		{`"name":"provider.no-route"`, opencodeErrorPermanent, 0},
+		{`"name":"provider.invalid-request"`, opencodeErrorPermanent, 0},
+		{`"name":"provider.unsupported-operation"`, opencodeErrorPermanent, 0},
+		// The status outranks the type.
+		{`"name":"provider.invalid-request","statusCode":429`, opencodeErrorRateLimit, defaultOpencodeRateLimitFallback},
+		{`"name":"provider.unknown","statusCode":401`, opencodeErrorPermanent, 0},
+		// OpenCode already retried this one.
+		{`"name":"provider.rate-limit","statusCode":429,"superseded":true`, opencodeErrorIgnored, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.payload, func(t *testing.T) {
+			ev, ok := parseOpencodeRuntimeError(`{"type":"runtime_error",` + tt.payload + `}`)
+			if !ok {
+				t.Fatal("payload not parsed")
+			}
+			got := classifyOpencodeRuntimeError(ev, now)
+			if got.class != tt.want {
+				t.Fatalf("class = %v, want %v", got.class, tt.want)
+			}
+			if tt.wait == 0 {
+				if !got.retryAt.IsZero() {
+					t.Fatalf("retryAt = %v, want none", got.retryAt)
+				}
+			} else if wait := got.retryAt.Sub(now); wait != tt.wait {
+				t.Fatalf("wait = %v, want %v", wait, tt.wait)
+			}
+		})
+	}
+}
+
 func TestParseOpencodeRuntimeError(t *testing.T) {
 	t.Run("decodes the ingested payload shape", func(t *testing.T) {
 		payload := `{"type":"runtime_error","sessionID":"ses_1","messageID":"msg_1","name":"APIError",` +

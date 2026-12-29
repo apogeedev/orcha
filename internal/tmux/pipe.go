@@ -233,7 +233,7 @@ func (c *Client) registerOpencodeDBCapture(ctx context.Context, windowID, cardID
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != cwd {
 		realCwd = resolved
 	}
-	sentinel := conversation.OpencodeDBSentinelV2(conversation.OpencodeCaptureMeta{
+	sentinel := conversation.OpencodeDBSentinel(conversation.OpencodeCaptureMeta{
 		CorrelationID: launchOpt.CorrelationID,
 		Cwd:           cwd,
 		RealCwd:       realCwd,

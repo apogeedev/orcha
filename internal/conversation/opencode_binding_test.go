@@ -33,7 +33,7 @@ func resetOpencodeDBPathCache() {
 
 func insertSessionTitled(t *testing.T, db *sql.DB, id, directory, title string, createdMs int64) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO session (id, directory, title, version, time_created, time_updated)
+	_, err := db.Exec(`INSERT INTO session_v2 (id, directory, title, version, time_created, time_updated)
 		VALUES (?, ?, ?, '1.18.23', ?, ?)`, id, directory, title, createdMs, createdMs)
 	if err != nil {
 		t.Fatalf("insert titled session: %v", err)
@@ -119,6 +119,7 @@ func TestResolveOpencodeDBPathXDGFallbackWhenCommandFails(t *testing.T) {
 	// Cannot run in parallel: mutates package-level hooks.
 
 	t.Setenv(OpencodeDBPathEnvVar, "")
+	t.Setenv("OPENCODE_DB", "")
 	stubOpencodeDBPathCommand(t, func(_ context.Context, _ []string, _ string) (string, error) {
 		return "", errors.New("opencode not installed")
 	})
@@ -137,17 +138,56 @@ func TestResolveOpencodeDBPathXDGFallbackWhenCommandFails(t *testing.T) {
 	}
 }
 
+func TestResolveOpencodeDBPathFallbackHonoursOpencodeDB(t *testing.T) {
+	// Cannot run in parallel: mutates process env and package-level hooks.
+
+	t.Setenv(OpencodeDBPathEnvVar, "")
+	t.Setenv("OPENCODE_DB", "/daemon/own.db")
+	stubOpencodeDBPathCommand(t, func(_ context.Context, _ []string, _ string) (string, error) {
+		return "", errors.New("opencode not installed")
+	})
+	for _, tt := range []struct{ name, value, want string }{
+		{"absolute", "/agent/abs.db", "/agent/abs.db"},
+		{"relative", "agent.db", "/agent/xdg/opencode/agent.db"},
+		{"explicitly unset", "", "/agent/xdg/opencode/opencode.db"},
+	} {
+		env := map[string]string{"XDG_DATA_HOME": "/agent/xdg", "OPENCODE_DB": tt.value}
+		if got := ResolveOpencodeDBPath(context.Background(), env, ""); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	if got := ResolveOpencodeDBPath(context.Background(), map[string]string{"XDG_DATA_HOME": "/agent/xdg"}, ""); got != "/daemon/own.db" {
+		t.Errorf("inherited: got %q, want the daemon's OPENCODE_DB", got)
+	}
+}
+
+// Output that is not one absolute path must not be taken for a database.
+func TestResolveOpencodeDBPathRejectsUnexpectedOutput(t *testing.T) {
+	// Cannot run in parallel: mutates process env and the resolution cache.
+
+	bin := t.TempDir()
+	writeOpencodeStub(t, bin, "data  /x\ndb  /x/opencode.db")
+	t.Setenv(OpencodeDBPathEnvVar, "")
+	t.Setenv("OPENCODE_DB", "")
+	resetOpencodeDBPathCache()
+	t.Cleanup(resetOpencodeDBPathCache)
+	env := map[string]string{"PATH": bin, "XDG_DATA_HOME": "/agent/xdg"}
+	if got := ResolveOpencodeDBPath(context.Background(), env, ""); got != "/agent/xdg/opencode/opencode.db" {
+		t.Fatalf("got %q, want the fallback path", got)
+	}
+}
+
 // writeOpencodeStub installs an executable `opencode` shell stub in dir that
-// prints reported for `db path`.
+// prints reported for `debug paths db` and fails for anything else.
 func writeOpencodeStub(t *testing.T, dir, reported string) {
 	t.Helper()
-	script := "#!/bin/sh\necho '" + reported + "'\n"
+	script := "#!/bin/sh\n[ \"$*\" = 'debug paths db' ] || exit 1\necho '" + reported + "'\n"
 	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write opencode stub: %v", err)
 	}
 }
 
-// TestResolveOpencodeDBPathUsesAgentPATHBinary proves the `opencode db path`
+// TestResolveOpencodeDBPathUsesAgentPATHBinary proves the `opencode debug paths db`
 // probe execs the binary found on the AGENT's effective PATH, not the one the
 // daemon's own PATH resolves — tmux launches the agent's install, so the
 // stored DB path must come from that same binary. Uses the real
@@ -278,7 +318,7 @@ func TestResolveOpencodeDBPathExplicitEmptyOverrideShadowsDaemonOverride(t *test
 
 // --- Sentinel / resolved format round-trips ---
 
-func TestOpencodeSentinelV2RoundTripWithSeparatorsAndColons(t *testing.T) {
+func TestOpencodeSentinelRoundTripWithSeparatorsAndColons(t *testing.T) {
 	t.Parallel()
 
 	meta := OpencodeCaptureMeta{
@@ -289,7 +329,7 @@ func TestOpencodeSentinelV2RoundTripWithSeparatorsAndColons(t *testing.T) {
 		Model:         "llamacoder/qwen3-coder-next",
 		BaselineMs:    1234567890123,
 	}
-	sentinel := OpencodeDBSentinelV2(meta)
+	sentinel := OpencodeDBSentinel(meta)
 
 	if !IsOpencodeDBPath(sentinel) {
 		t.Fatalf("IsOpencodeDBPath(%q) = false", sentinel)
@@ -302,26 +342,9 @@ func TestOpencodeSentinelV2RoundTripWithSeparatorsAndColons(t *testing.T) {
 	if !ok {
 		t.Fatalf("ParseOpencodeCaptureMeta(%q) ok=false", sentinel)
 	}
-	meta.Version = 2
+	meta.Version = 3
 	if got != meta {
 		t.Fatalf("meta round-trip mismatch:\n got %+v\nwant %+v", got, meta)
-	}
-}
-
-func TestParseOpencodeCaptureMetaLegacySentinel(t *testing.T) {
-	t.Parallel()
-
-	baseline := time.Now()
-	sentinel := OpencodeDBSentinel("/work/orcha", baseline)
-	meta, ok := ParseOpencodeCaptureMeta(sentinel)
-	if !ok {
-		t.Fatalf("legacy sentinel not parsed: %q", sentinel)
-	}
-	if meta.Version != 1 || meta.Cwd != "/work/orcha" || meta.BaselineMs != baseline.UnixMilli() {
-		t.Fatalf("legacy meta = %+v", meta)
-	}
-	if meta.CorrelationID != "" || meta.DBPath != "" {
-		t.Fatalf("legacy meta carries fields it cannot know: %+v", meta)
 	}
 }
 
@@ -337,13 +360,7 @@ func TestOpencodeResolvedSessionPathRoundTrip(t *testing.T) {
 	}
 	id, dbPath, ok := ParseOpencodeResolvedSessionPath(path)
 	if !ok || id != "ses_v2" || dbPath != "/custom/opencode.db" {
-		t.Fatalf("v2 resolved parse = (%q, %q, %v)", id, dbPath, ok)
-	}
-
-	// Legacy resolved form: session ID only, empty DB path.
-	id, dbPath, ok = ParseOpencodeResolvedSessionPath(opencodeSessionPrefix + "ses_v1")
-	if !ok || id != "ses_v1" || dbPath != "" {
-		t.Fatalf("v1 resolved parse = (%q, %q, %v)", id, dbPath, ok)
+		t.Fatalf("resolved parse = (%q, %q, %v)", id, dbPath, ok)
 	}
 
 	if _, _, ok := ParseOpencodeResolvedSessionPath("/some/file.jsonl"); ok {
@@ -353,14 +370,14 @@ func TestOpencodeResolvedSessionPathRoundTrip(t *testing.T) {
 
 // --- Correlation-ID discovery and binding ---
 
-// registerV2Capture registers a capture with a v2 sentinel and returns its row.
-func registerV2Capture(t *testing.T, store *Store, windowID, cardID string, meta OpencodeCaptureMeta) Capture {
+// registerTestCapture registers a capture with a sentinel and returns its row.
+func registerTestCapture(t *testing.T, store *Store, windowID, cardID string, meta OpencodeCaptureMeta) Capture {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := store.GetOrCreateConversation(ctx, cardID, "t", "d"); err != nil {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
-	if err := store.RegisterCapture(ctx, windowID, cardID, OpencodeDBSentinelV2(meta)); err != nil {
+	if err := store.RegisterCapture(ctx, windowID, cardID, OpencodeDBSentinel(meta)); err != nil {
 		t.Fatalf("RegisterCapture: %v", err)
 	}
 	c, err := store.GetCapture(ctx, windowID)
@@ -370,12 +387,12 @@ func registerV2Capture(t *testing.T, store *Store, windowID, cardID string, meta
 	return c
 }
 
-// TestDrainOpencodeDBV2BindsEachCaptureToItsOwnCorrelationID covers two
+// TestDrainOpencodeDBBindsEachCaptureToItsOwnCorrelationID covers two
 // concurrent sessions in ONE cwd: each capture binds the session carrying its
 // own correlation ID, never the earliest in the directory. The DB path comes
 // from the sentinel metadata — no daemon-local override is set.
-func TestDrainOpencodeDBV2BindsEachCaptureToItsOwnCorrelationID(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+func TestDrainOpencodeDBBindsEachCaptureToItsOwnCorrelationID(t *testing.T) {
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -395,15 +412,13 @@ func TestDrainOpencodeDBV2BindsEachCaptureToItsOwnCorrelationID(t *testing.T) {
 	insertSessionTitled(t, odb, "ses_b", cwd, "corr-b", ms+10)
 	insertSessionTitled(t, odb, "ses_a", cwd, "corr-a", ms+20)
 
-	insertMessage(t, odb, "msg_a", "ses_a", "user", ms+30)
-	insertPart(t, odb, "prt_a", "msg_a", "ses_a", `{"type":"text","text":"for capture A"}`, ms+31)
-	insertMessage(t, odb, "msg_b", "ses_b", "user", ms+30)
-	insertPart(t, odb, "prt_b", "msg_b", "ses_b", `{"type":"text","text":"for capture B"}`, ms+31)
+	insertUser(t, odb, "msg_a", "ses_a", "for capture A", ms+30)
+	insertUser(t, odb, "msg_b", "ses_b", "for capture B", ms+30)
 
 	metaA := OpencodeCaptureMeta{CorrelationID: "corr-a", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
 	metaB := OpencodeCaptureMeta{CorrelationID: "corr-b", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
-	capA := registerV2Capture(t, store, "@corrA", "orcha-corr-a", metaA)
-	capB := registerV2Capture(t, store, "@corrB", "orcha-corr-b", metaB)
+	capA := registerTestCapture(t, store, "@corrA", "orcha-corr-a", metaA)
+	capB := registerTestCapture(t, store, "@corrB", "orcha-corr-b", metaB)
 
 	ctx := context.Background()
 	if err := DrainOpencodeDB(ctx, store, capA); err != nil {
@@ -430,7 +445,7 @@ func TestDrainOpencodeDBV2BindsEachCaptureToItsOwnCorrelationID(t *testing.T) {
 }
 
 func TestDrainOpencodeDBRejectsStaleAndWrongCwdSessionsWithSameTitle(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -450,7 +465,7 @@ func TestDrainOpencodeDBRejectsStaleAndWrongCwdSessionsWithSameTitle(t *testing.
 	insertSessionTitled(t, odb, "ses_elsewhere", "/work/other", "corr-x", ms+10)
 
 	meta := OpencodeCaptureMeta{CorrelationID: "corr-x", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
-	capX := registerV2Capture(t, store, "@stale", "orcha-stale", meta)
+	capX := registerTestCapture(t, store, "@stale", "orcha-stale", meta)
 
 	ctx := context.Background()
 	err = DrainOpencodeDB(ctx, store, capX)
@@ -468,7 +483,7 @@ func TestDrainOpencodeDBRejectsStaleAndWrongCwdSessionsWithSameTitle(t *testing.
 }
 
 func TestDrainOpencodeDBAmbiguousTitleLeavesCaptureUnresolved(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -486,7 +501,7 @@ func TestDrainOpencodeDBAmbiguousTitleLeavesCaptureUnresolved(t *testing.T) {
 	insertSessionTitled(t, odb, "ses_two", cwd, "corr-dup", ms+20)
 
 	meta := OpencodeCaptureMeta{CorrelationID: "corr-dup", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
-	capD := registerV2Capture(t, store, "@ambig", "orcha-ambig", meta)
+	capD := registerTestCapture(t, store, "@ambig", "orcha-ambig", meta)
 
 	ctx := context.Background()
 	err = DrainOpencodeDB(ctx, store, capD)
@@ -503,7 +518,7 @@ func TestDrainOpencodeDBAmbiguousTitleLeavesCaptureUnresolved(t *testing.T) {
 }
 
 func TestDrainOpencodeDBDelayedDBCreationKeepsPolling(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -518,7 +533,7 @@ func TestDrainOpencodeDBDelayedDBCreationKeepsPolling(t *testing.T) {
 	ms := time.Now().UnixMilli()
 	cwd := "/work/late"
 	meta := OpencodeCaptureMeta{CorrelationID: "corr-late", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
-	capL := registerV2Capture(t, store, "@late", "orcha-late", meta)
+	capL := registerTestCapture(t, store, "@late", "orcha-late", meta)
 
 	ctx := context.Background()
 	// DB file does not exist yet: no error, no resolution.
@@ -539,14 +554,7 @@ func TestDrainOpencodeDBDelayedDBCreationKeepsPolling(t *testing.T) {
 		t.Fatalf("open late db: %v", err)
 	}
 	defer odb.Close()
-	if _, err := odb.Exec(`CREATE TABLE session (
-		id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', slug TEXT NOT NULL DEFAULT '',
-		directory TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '',
-		agent TEXT NOT NULL DEFAULT '', time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
-		CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);
-		CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL);`); err != nil {
-		t.Fatalf("late schema: %v", err)
-	}
+	mustExec(t, odb, opencodeTestSchema)
 	insertSessionTitled(t, odb, "ses_late", cwd, "corr-late", ms+100)
 
 	capL2, _ := store.GetCapture(ctx, "@late")
@@ -560,7 +568,7 @@ func TestDrainOpencodeDBDelayedDBCreationKeepsPolling(t *testing.T) {
 }
 
 func TestDrainOpencodeDBRestartResumesFromResolvedMetadata(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -574,10 +582,9 @@ func TestDrainOpencodeDBRestartResumesFromResolvedMetadata(t *testing.T) {
 
 	ms := time.Now().UnixMilli()
 	insertSessionTitled(t, odb, "ses_resume", "/work/resume", "corr-r", ms+10)
-	insertMessage(t, odb, "msg_r", "ses_resume", "user", ms+20)
-	insertPart(t, odb, "prt_r", "msg_r", "ses_resume", `{"type":"text","text":"after restart"}`, ms+21)
+	insertUser(t, odb, "msg_r", "ses_resume", "after restart", ms+20)
 
-	// Simulate a daemon restart: the capture row already holds a resolved v2
+	// Simulate a daemon restart: the capture row already holds a resolved
 	// path (session + DB path) persisted by the previous process. No global
 	// override or env var points at the DB.
 	ctx := context.Background()
@@ -592,16 +599,16 @@ func TestDrainOpencodeDBRestartResumesFromResolvedMetadata(t *testing.T) {
 
 	capR, _ := store.GetCapture(ctx, "@resume")
 	if err := DrainOpencodeDB(ctx, store, capR); err != nil {
-		t.Fatalf("drain resolved-v2 capture: %v", err)
+		t.Fatalf("drain resolved capture: %v", err)
 	}
 	conv, _ := store.GetConversation(ctx, cardID)
 	if !strings.Contains(conv.RawHistory, "USER: after restart") {
-		t.Fatalf("resolved-v2 capture did not ingest: %q", conv.RawHistory)
+		t.Fatalf("resolved capture did not ingest: %q", conv.RawHistory)
 	}
 }
 
 func TestDrainOpencodeDBSymlinkedCwdMatchesRealDirectory(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -614,7 +621,7 @@ func TestDrainOpencodeDBSymlinkedCwdMatchesRealDirectory(t *testing.T) {
 	defer odb.Close()
 
 	// The agent is launched via a symlinked worktree path, but opencode
-	// records the resolved real path in session.directory.
+	// records the resolved real path in session_v2.directory.
 	base := t.TempDir()
 	realDir := filepath.Join(base, "real-worktree")
 	if err := os.MkdirAll(realDir, 0o755); err != nil {
@@ -639,7 +646,7 @@ func TestDrainOpencodeDBSymlinkedCwdMatchesRealDirectory(t *testing.T) {
 		DBPath:        dbPath,
 		BaselineMs:    ms,
 	}
-	capS := registerV2Capture(t, store, "@sym", "orcha-sym", meta)
+	capS := registerTestCapture(t, store, "@sym", "orcha-sym", meta)
 
 	ctx := context.Background()
 	if err := DrainOpencodeDB(ctx, store, capS); err != nil {
@@ -669,7 +676,7 @@ func TestClaimOpencodeSessionExactlyOneWinner(t *testing.T) {
 			t.Fatalf("GetOrCreate: %v", err)
 		}
 		if err := store.RegisterCapture(ctx, w, "card-"+w,
-			OpencodeDBSentinelV2(OpencodeCaptureMeta{CorrelationID: "c-" + w, Cwd: "/work", BaselineMs: 1})); err != nil {
+			OpencodeDBSentinel(OpencodeCaptureMeta{CorrelationID: "c-" + w, Cwd: "/work", BaselineMs: 1})); err != nil {
 			t.Fatalf("RegisterCapture: %v", err)
 		}
 	}
@@ -694,44 +701,8 @@ func TestClaimOpencodeSessionExactlyOneWinner(t *testing.T) {
 	}
 }
 
-func TestClaimOpencodeSessionConflictsWithLegacyResolvedFormat(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	store, err := Open(root)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	ctx := context.Background()
-	// A capture resolved by a pre-upgrade daemon holds the v1 format.
-	if _, err := store.GetOrCreateConversation(ctx, "card-old", "t", "d"); err != nil {
-		t.Fatalf("GetOrCreate: %v", err)
-	}
-	if err := store.RegisterCapture(ctx, "@old", "card-old", opencodeSessionPrefix+"ses_shared"); err != nil {
-		t.Fatalf("RegisterCapture: %v", err)
-	}
-	if _, err := store.GetOrCreateConversation(ctx, "card-new", "t", "d"); err != nil {
-		t.Fatalf("GetOrCreate: %v", err)
-	}
-	if err := store.RegisterCapture(ctx, "@new", "card-new",
-		OpencodeDBSentinelV2(OpencodeCaptureMeta{CorrelationID: "c", Cwd: "/work", BaselineMs: 1})); err != nil {
-		t.Fatalf("RegisterCapture: %v", err)
-	}
-
-	claimed, err := store.ClaimOpencodeSession(ctx, "@new", "ses_shared",
-		OpencodeResolvedSessionPath("ses_shared", "/db/opencode.db"))
-	if err != nil {
-		t.Fatalf("claim error: %v", err)
-	}
-	if claimed {
-		t.Fatal("v2 claim ignored an existing v1 binding for the same session")
-	}
-}
-
 func TestDrainOpencodeDBSecondCaptureCannotBindClaimedSession(t *testing.T) {
-	// Cannot run in parallel: depends on opencodeDBOverride being unset.
+	t.Parallel()
 
 	root := t.TempDir()
 	store, err := Open(root)
@@ -750,8 +721,8 @@ func TestDrainOpencodeDBSecondCaptureCannotBindClaimedSession(t *testing.T) {
 	// Two captures carry the SAME correlation ID (e.g. a duplicated spawn):
 	// both discover the same session; only one may attach.
 	meta := OpencodeCaptureMeta{CorrelationID: "corr-race", Cwd: cwd, DBPath: dbPath, BaselineMs: ms}
-	capA := registerV2Capture(t, store, "@raceA", "orcha-race-a", meta)
-	capB := registerV2Capture(t, store, "@raceB", "orcha-race-b", meta)
+	capA := registerTestCapture(t, store, "@raceA", "orcha-race-a", meta)
+	capB := registerTestCapture(t, store, "@raceB", "orcha-race-b", meta)
 
 	ctx := context.Background()
 	if err := DrainOpencodeDB(ctx, store, capA); err != nil {
@@ -767,47 +738,6 @@ func TestDrainOpencodeDBSecondCaptureCannotBindClaimedSession(t *testing.T) {
 	gotB, _ := store.GetCapture(ctx, "@raceB")
 	if !IsOpencodeDBSentinel(gotB.LogfilePath) {
 		t.Fatalf("loser capture resolved anyway: %q", gotB.LogfilePath)
-	}
-}
-
-// TestDrainOpencodeDBLegacyResolvedStillReadable: a capture resolved before
-// the upgrade (v1 path, no embedded DB path) keeps draining via the
-// daemon-local DB fallback.
-func TestDrainOpencodeDBLegacyResolvedStillReadable(t *testing.T) {
-	// Cannot run in parallel: mutates opencodeDBOverride.
-
-	root := t.TempDir()
-	store, err := Open(root)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	dbPath, odb := newOpencodeTestDB(t)
-	defer odb.Close()
-	withOpencodeDB(t, dbPath)
-
-	ms := time.Now().UnixMilli()
-	insertSession(t, odb, "ses_legacy", "/work/legacy", "1.14.48", ms+10)
-	insertMessage(t, odb, "msg_l", "ses_legacy", "user", ms+20)
-	insertPart(t, odb, "prt_l", "msg_l", "ses_legacy", `{"type":"text","text":"legacy content"}`, ms+21)
-
-	ctx := context.Background()
-	cardID := "orcha-legacy"
-	if _, err := store.GetOrCreateConversation(ctx, cardID, "t", "d"); err != nil {
-		t.Fatalf("GetOrCreate: %v", err)
-	}
-	if err := store.RegisterCapture(ctx, "@legacy", cardID, opencodeSessionPrefix+"ses_legacy"); err != nil {
-		t.Fatalf("RegisterCapture: %v", err)
-	}
-
-	capL, _ := store.GetCapture(ctx, "@legacy")
-	if err := DrainOpencodeDB(ctx, store, capL); err != nil {
-		t.Fatalf("drain legacy resolved: %v", err)
-	}
-	conv, _ := store.GetConversation(ctx, cardID)
-	if !strings.Contains(conv.RawHistory, "USER: legacy content") {
-		t.Fatalf("legacy resolved capture did not ingest: %q", conv.RawHistory)
 	}
 }
 
@@ -875,7 +805,7 @@ func TestLatestResolvedOpencodeCaptureNotFoundCases(t *testing.T) {
 		t.Fatalf("GetOrCreate: %v", err)
 	}
 	if err := store.RegisterCapture(ctx, "@w2", cardID,
-		OpencodeDBSentinelV2(OpencodeCaptureMeta{CorrelationID: "c", Cwd: "/work", BaselineMs: 1})); err != nil {
+		OpencodeDBSentinel(OpencodeCaptureMeta{CorrelationID: "c", Cwd: "/work", BaselineMs: 1})); err != nil {
 		t.Fatalf("RegisterCapture: %v", err)
 	}
 	_, found, err = store.LatestResolvedOpencodeCapture(ctx, cardID)
@@ -947,7 +877,7 @@ func TestTransferOpencodeCapturePreservesOffsetAndUpdatesBaseline(t *testing.T) 
 		t.Fatalf("GetOrCreate: %v", err)
 	}
 	if err := store.RegisterCapture(ctx, "@third", "card-third",
-		OpencodeDBSentinelV2(OpencodeCaptureMeta{CorrelationID: "c-third", Cwd: "/work", BaselineMs: 1})); err != nil {
+		OpencodeDBSentinel(OpencodeCaptureMeta{CorrelationID: "c-third", Cwd: "/work", BaselineMs: 1})); err != nil {
 		t.Fatalf("RegisterCapture(@third): %v", err)
 	}
 	claimed, err := store.ClaimOpencodeSession(ctx, "@third", "ses_xfer",

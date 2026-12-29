@@ -276,6 +276,36 @@ func TestOpencodeContinueIgnoresNonStopReason(t *testing.T) {
 	}
 }
 
+// A stop left behind by the card's earlier session, claimed or not, must not
+// continue the session of a later launch.
+func TestOpencodeContinueIgnoresStopOfAnotherSession(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		h, turns, _, impl := continueHarness(t)
+		turns.rows[impl.ID] = []conversation.Message{{
+			Role:        conversation.RoleTurnFinish,
+			SourceID:    "oc:part:old",
+			PayloadJSON: `{"type":"turn_finish","reason":"stop","sessionID":"ses_earlier"}`,
+		}}
+		if claimed {
+			if _, err := turns.ClaimHandledEvent(h.ctx, impl.ID, "oc:part:old", h.d.now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, outcome := h.d.tryContinueOpencode(h.ctx, *impl); outcome != opencodeContinueSkip {
+			t.Fatalf("claimed=%v: outcome = %v, want skip", claimed, outcome)
+		}
+
+		turns.rows[impl.ID] = append(turns.rows[impl.ID], conversation.Message{
+			Role:        conversation.RoleTurnFinish,
+			SourceID:    "oc:msg:new:finish",
+			PayloadJSON: `{"type":"turn_finish","reason":"stop","sessionID":"ses_abc"}`,
+		})
+		if _, outcome := h.d.tryContinueOpencode(h.ctx, *impl); outcome != opencodeContinueReady {
+			t.Fatalf("claimed=%v: outcome = %v, want ready for the session's own stop", claimed, outcome)
+		}
+	}
+}
+
 func TestOpencodeContinueNewestReasonWins(t *testing.T) {
 	t.Parallel()
 	h, turns, _, impl := continueHarness(t)

@@ -524,7 +524,7 @@ func (d *Dispatcher) spawnWorker(ctx context.Context, c bdd.Card, role string, a
 // moved onto it via TransferOpencodeCapture — this MUST happen instead of
 // leaving the fresh sentinel SpawnAgent registers for the new window in
 // place, because a second capture would try to claim a session another row
-// already holds and would lose the part.rowid ingest cursor. The transfer's
+// already holds and would lose the message ingest cursor. The transfer's
 // INSERT OR REPLACE overwrites that fresh sentinel outright.
 func (d *Dispatcher) spawnOpencodeContinuation(ctx context.Context, c bdd.Card, role string, agent *agentcfg.Agent, cwd, prompt string, item resumeItem) error {
 	opts := d.launchOptions(agent, item.opencodeCorrelationID)

@@ -490,7 +490,8 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 //   - the card's configured agent is family opencode;
 //   - there is no unhandled runtime error for the card (that recovery takes
 //     precedence and is handled elsewhere);
-//   - a resolved OpenCode session is readable via LatestResolvedOpencodeCapture;
+//   - a resolved OpenCode session is readable via LatestResolvedOpencodeCapture,
+//     and the newest turn_finish event belongs to it;
 //   - the newest unhandled turn_finish event for the card carries reason
 //     "stop", AND this call is the one that durably claims it (ClaimHandledEvent
 //     reports true) - a caller that loses that race must not also act;
@@ -543,6 +544,18 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 		return resumeItem{}, opencodeContinueSkip
 	}
 	if !found {
+		return resumeItem{}, opencodeContinueSkip
+	}
+
+	// A stop event only counts for the session that produced it. After a fresh
+	// launch, events of the card's earlier session (for example one captured
+	// under OpenCode 1.x) are still stored but say nothing about this one.
+	latest, _, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, c.ID, conversation.RoleTurnFinish)
+	if err != nil {
+		d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
+		return resumeItem{}, opencodeContinueSkip
+	}
+	if session := opencodeTurnFinishSession(latest.PayloadJSON); found && session != "" && session != capture.SessionID {
 		return resumeItem{}, opencodeContinueSkip
 	}
 
@@ -663,7 +676,7 @@ func (d *Dispatcher) recoverOpencodeContinuePending(ctx context.Context, cardID 
 }
 
 // opencodeTurnFinishReason decodes the "reason" field of a turn_finish
-// event's payload (see opencodeStepFinishPartToEvents). An undecodable
+// event's payload. An undecodable
 // payload yields an empty reason, which never matches "stop".
 func opencodeTurnFinishReason(payloadJSON string) string {
 	var payload struct {
@@ -673,6 +686,16 @@ func opencodeTurnFinishReason(payloadJSON string) string {
 		return ""
 	}
 	return payload.Reason
+}
+
+// opencodeTurnFinishSession decodes the "sessionID" field of a turn_finish
+// event's payload, or "" when it has none.
+func opencodeTurnFinishSession(payloadJSON string) string {
+	var payload struct {
+		SessionID string `json:"sessionID"`
+	}
+	_ = json.Unmarshal([]byte(payloadJSON), &payload)
+	return payload.SessionID
 }
 
 // acquireLease resolves the deterministic worktree lease for a card. Acquire

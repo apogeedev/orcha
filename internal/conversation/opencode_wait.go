@@ -12,8 +12,8 @@ import (
 // deterministic in tests. It is nil in production.
 var afterInitialOpencodeWaitScanHookForTest func()
 
-// WaitForOpencodeUserTurn polls dbPath for a text part belonging to exactly
-// sessionID. A match must be a user-role message, be written at or after
+// WaitForOpencodeUserTurn polls dbPath for a user message belonging to
+// exactly sessionID. A match must be written at or after
 // baseline, and contain needle. Missing databases and sessions are normal
 // while OpenCode starts; malformed/unreadable databases are returned with
 // enough context to diagnose the failing path.
@@ -106,23 +106,22 @@ func scanOpencodeUserTurn(ctx context.Context, dbPath, sessionID string, baselin
 	}
 	defer db.Close()
 	rows, err := db.QueryContext(ctx, `
-		SELECT p.data, m.data FROM part p JOIN message m ON m.id = p.message_id
-		WHERE p.session_id = ? AND p.time_created >= ? ORDER BY p.rowid`, sessionID, baseline.UnixMilli())
+		SELECT data FROM session_message
+		WHERE session_id = ? AND type = 'user' AND time_created >= ?
+		ORDER BY seq`, sessionID, baseline.UnixMilli())
 	if err != nil {
 		return false, fmt.Errorf("conversation/opencode: query user turns for session %q in %q: %w", sessionID, dbPath, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var partData, messageData string
-		if err := rows.Scan(&partData, &messageData); err != nil {
+		var data string
+		if err := rows.Scan(&data); err != nil {
 			return false, fmt.Errorf("conversation/opencode: scan user turn for session %q: %w", sessionID, err)
 		}
-		var message opencodeMessageData
-		var part opencodePartData
-		if json.Unmarshal([]byte(messageData), &message) != nil || json.Unmarshal([]byte(partData), &part) != nil {
-			continue
+		var message struct {
+			Text string `json:"text"`
 		}
-		if message.Role == "user" && part.Type == "text" && strings.Contains(part.Text, needle) {
+		if json.Unmarshal([]byte(data), &message) == nil && strings.Contains(message.Text, needle) {
 			return true, nil
 		}
 	}

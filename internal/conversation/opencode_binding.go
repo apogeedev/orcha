@@ -15,28 +15,50 @@ import (
 	"time"
 )
 
-// Versioned OpenCode capture formats. The v1 formats (opencodeDBSentinelPrefix,
-// opencodeSessionPrefix in opencode_sqlite.go) remain readable so captures
-// registered before an orcha upgrade keep draining; new registrations always
-// write v2.
+// OpenCode capture formats. New captures are written as v3, whose byte_offset
+// cursor is a session_message.seq in an OpenCode 2.x database. The v1 and v2
+// formats were written against OpenCode 1.x and hold a part-rowid cursor that
+// means nothing in 2.x: they are recognized only so cleanup can remove them,
+// and are never drained or continued.
 const (
-	opencodeDBSentinelV2Prefix = "opencode-sqlite-v2:"
-	opencodeSessionV2Prefix    = "opencode-session-v2:"
+	opencodeCaptureVersion = 3
+
+	opencodeDBSentinelV3Prefix = "opencode-sqlite-v3:"
+	opencodeSessionV3Prefix    = "opencode-session-v3:"
 )
+
+var (
+	opencodeLegacySentinelPrefixes = []string{"opencode-sqlite:", "opencode-sqlite-v2:"}
+	opencodeLegacySessionPrefixes  = []string{"opencode-session:", "opencode-session-v2:"}
+)
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLegacyOpencodeCapture reports whether path was recorded against OpenCode
+// 1.x, resolved or not.
+func isLegacyOpencodeCapture(path string) bool {
+	return hasAnyPrefix(path, opencodeLegacySentinelPrefixes) || hasAnyPrefix(path, opencodeLegacySessionPrefixes)
+}
 
 // OpencodeDBPathEnvVar is the supported override for the OpenCode database
 // location. When set (in the agent's launch env or the daemon's own
-// environment) it wins over `opencode db path` and the XDG fallback, letting
+// environment) it wins over `opencode debug paths db` and the XDG fallback, letting
 // hermetic shell smokes redirect the DB without touching unexported state.
 const OpencodeDBPathEnvVar = "ORCHA_OPENCODE_DB_PATH"
 
-// OpencodeCaptureMeta is the structured metadata a v2 OpenCode capture
+// OpencodeCaptureMeta is the structured metadata an OpenCode capture
 // sentinel carries from spawn time to session resolution. All fields are
 // sampled BEFORE tmux new-window so resolution never depends on the daemon's
 // own environment at ingest time.
 type OpencodeCaptureMeta struct {
-	// Version is the sentinel format version (2 for sentinels produced by
-	// OpencodeDBSentinelV2, 1 for legacy sentinels re-read as meta).
+	// Version is the capture format version, set by OpencodeDBSentinel.
 	Version int `json:"v"`
 	// CorrelationID is the opaque ID used as the OpenCode session title; when
 	// non-empty it is the primary session-binding key.
@@ -47,8 +69,8 @@ type OpencodeCaptureMeta struct {
 	// RealCwd is Cwd with symlinks resolved at spawn time, when it differs.
 	RealCwd string `json:"realCwd,omitempty"`
 	// DBPath is the OpenCode database resolved under the agent's effective
-	// launch environment. Empty means "fall back to the daemon-local default"
-	// (legacy sentinels only).
+	// launch environment. Empty means it could not be resolved, which leaves
+	// the capture unresolved.
 	DBPath string `json:"dbPath,omitempty"`
 	// Model records the provider/model identity the agent was launched with,
 	// for diagnostics.
@@ -58,46 +80,38 @@ type OpencodeCaptureMeta struct {
 	BaselineMs int64 `json:"baselineMs"`
 }
 
-// OpencodeDBSentinelV2 encodes meta as the versioned capture sentinel stored
-// in capture_state.logfile_path until the session is resolved. JSON encoding
-// keeps paths containing ':' or separators unambiguous, which the positional
-// v1 format could not guarantee.
-func OpencodeDBSentinelV2(meta OpencodeCaptureMeta) string {
-	meta.Version = 2
+// OpencodeDBSentinel encodes meta as the versioned capture sentinel stored in
+// capture_state.logfile_path until the session is resolved.
+func OpencodeDBSentinel(meta OpencodeCaptureMeta) string {
+	meta.Version = opencodeCaptureVersion
 	b, _ := json.Marshal(meta)
-	return opencodeDBSentinelV2Prefix + string(b)
+	return opencodeDBSentinelV3Prefix + string(b)
 }
 
-// ParseOpencodeCaptureMeta decodes a v2 sentinel, or lifts a legacy v1
-// sentinel into the meta form (cwd + baseline only). Returns ok=false for
-// resolved paths and non-OpenCode paths.
+// ParseOpencodeCaptureMeta decodes a current-format sentinel. Returns ok=false
+// for resolved paths, non-OpenCode paths and captures from OpenCode 1.x.
 func ParseOpencodeCaptureMeta(s string) (OpencodeCaptureMeta, bool) {
-	if strings.HasPrefix(s, opencodeDBSentinelV2Prefix) {
-		var m OpencodeCaptureMeta
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(s, opencodeDBSentinelV2Prefix)), &m); err != nil {
-			return OpencodeCaptureMeta{}, false
-		}
-		if m.Cwd == "" {
-			return OpencodeCaptureMeta{}, false
-		}
-		return m, true
+	raw, ok := strings.CutPrefix(s, opencodeDBSentinelV3Prefix)
+	if !ok {
+		return OpencodeCaptureMeta{}, false
 	}
-	if cwd, baseline, ok := ParseOpencodeDBSentinel(s); ok {
-		return OpencodeCaptureMeta{Version: 1, Cwd: cwd, BaselineMs: baseline.UnixMilli()}, true
+	var m OpencodeCaptureMeta
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || m.Cwd == "" {
+		return OpencodeCaptureMeta{}, false
 	}
-	return OpencodeCaptureMeta{}, false
+	return m, true
 }
 
 // IsOpencodeDBSentinel reports whether path is an UNRESOLVED OpenCode capture
-// sentinel (v1 or v2). Cleanup paths use this to delete a capture without
+// sentinel in any format. Cleanup paths use this to delete a capture without
 // draining it: draining an unresolved sentinel is the discovery step that
 // could claim an unrelated session.
 func IsOpencodeDBSentinel(path string) bool {
-	return strings.HasPrefix(path, opencodeDBSentinelPrefix) ||
-		strings.HasPrefix(path, opencodeDBSentinelV2Prefix)
+	return strings.HasPrefix(path, opencodeDBSentinelV3Prefix) ||
+		hasAnyPrefix(path, opencodeLegacySentinelPrefixes)
 }
 
-// opencodeResolvedRef is the JSON payload of a v2 resolved capture path. It
+// opencodeResolvedRef is the JSON payload of a resolved capture path. It
 // carries the DB path alongside the session ID so ingest ticks never
 // rediscover the database from the daemon's home directory.
 type opencodeResolvedRef struct {
@@ -108,11 +122,15 @@ type opencodeResolvedRef struct {
 	BaselineMs    int64  `json:"baselineMs,omitempty"`
 }
 
-// OpencodeResolvedSessionPath encodes a resolved session binding in the v2
-// format.
+// OpencodeResolvedSessionPath encodes a resolved session binding.
 func OpencodeResolvedSessionPath(sessionID, dbPath string) string {
-	b, _ := json.Marshal(opencodeResolvedRef{Version: 2, SessionID: sessionID, DBPath: dbPath})
-	return opencodeSessionV2Prefix + string(b)
+	return opencodeResolvedRef{SessionID: sessionID, DBPath: dbPath}.encode()
+}
+
+func (ref opencodeResolvedRef) encode() string {
+	ref.Version = opencodeCaptureVersion
+	b, _ := json.Marshal(ref)
+	return opencodeSessionV3Prefix + string(b)
 }
 
 // OpencodeResolvedSessionPathForCapture carries the launch metadata needed by
@@ -120,50 +138,39 @@ func OpencodeResolvedSessionPath(sessionID, dbPath string) string {
 // keeps the verifier pinned to the claimed session instead of rediscovering a
 // session by title after the capture has resolved.
 func OpencodeResolvedSessionPathForCapture(sessionID string, meta OpencodeCaptureMeta) string {
-	b, _ := json.Marshal(opencodeResolvedRef{
-		Version:       2,
+	return opencodeResolvedRef{
 		SessionID:     sessionID,
 		DBPath:        meta.DBPath,
 		CorrelationID: meta.CorrelationID,
 		BaselineMs:    meta.BaselineMs,
-	})
-	return opencodeSessionV2Prefix + string(b)
+	}.encode()
 }
 
-// ParseOpencodeResolvedSessionPath decodes a resolved capture path in either
-// the v2 or the legacy v1 format. dbPath is empty for v1 paths (callers fall
-// back to the daemon-local default).
+// ParseOpencodeResolvedSessionPath decodes a current-format resolved capture
+// path. Returns ok=false for captures from OpenCode 1.x.
 func ParseOpencodeResolvedSessionPath(s string) (sessionID, dbPath string, ok bool) {
 	ref, ok := parseOpencodeResolvedRef(s)
 	return ref.SessionID, ref.DBPath, ok
 }
 
 // parseOpencodeResolvedRef decodes a resolved capture reference including its
-// optional launch metadata. v1 references intentionally have no metadata.
+// optional launch metadata.
 func parseOpencodeResolvedRef(s string) (opencodeResolvedRef, bool) {
-	if strings.HasPrefix(s, opencodeSessionV2Prefix) {
-		var ref opencodeResolvedRef
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(s, opencodeSessionV2Prefix)), &ref); err != nil {
-			return opencodeResolvedRef{}, false
-		}
-		if ref.SessionID == "" {
-			return opencodeResolvedRef{}, false
-		}
-		return ref, true
+	raw, ok := strings.CutPrefix(s, opencodeSessionV3Prefix)
+	if !ok {
+		return opencodeResolvedRef{}, false
 	}
-	if strings.HasPrefix(s, opencodeSessionPrefix) {
-		id := strings.TrimPrefix(s, opencodeSessionPrefix)
-		if id == "" {
-			return opencodeResolvedRef{}, false
-		}
-		return opencodeResolvedRef{SessionID: id}, true
+	var ref opencodeResolvedRef
+	if err := json.Unmarshal([]byte(raw), &ref); err != nil || ref.SessionID == "" {
+		return opencodeResolvedRef{}, false
 	}
-	return opencodeResolvedRef{}, false
+	return ref, true
 }
 
-// opencodeDBPathCommand runs `opencode db path` under the given environment
-// and launch cwd, and returns the reported path. Overridable so tests never
-// exec the real binary.
+// opencodeDBPathCommand runs `opencode debug paths db` under the given
+// environment and launch cwd, and returns the reported path. Never use
+// `opencode db path` here: OpenCode 2.x takes "db" as a directory to open.
+// Overridable so tests never exec the real binary.
 var opencodeDBPathCommand = func(ctx context.Context, environ []string, cwd string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -177,14 +184,18 @@ var opencodeDBPathCommand = func(ctx context.Context, environ []string, cwd stri
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, bin, "db", "path")
+	cmd := exec.CommandContext(ctx, bin, "debug", "paths", "db")
 	cmd.Env = environ
 	cmd.Dir = cwd
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	p := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(p) || strings.ContainsAny(p, "\r\n") {
+		return "", errors.New("conversation/opencode: `opencode debug paths db` did not report a path")
+	}
+	return p, nil
 }
 
 // environValue returns the value of key in an exec-style KEY=VALUE environ.
@@ -248,15 +259,14 @@ var (
 // overlaid with env, in the launch cwd (the directory tmux new-window -c
 // starts the agent in). Resolution order:
 //
-//  1. ORCHA_OPENCODE_DB_PATH in env, then the in-process test override, then
-//     the daemon's own ORCHA_OPENCODE_DB_PATH;
-//  2. `opencode db path` executed under the effective environment (cached per
+//  1. ORCHA_OPENCODE_DB_PATH in env, then the daemon's own;
+//  2. `opencode debug paths db` executed under the effective environment (cached per
 //     overlay env so repeated spawns of the same agent config do not re-exec;
 //     the cache key includes cwd whenever the effective PATH carries relative
 //     entries, since those resolve to a different binary per worktree);
-//  3. the XDG computation OpenCode itself uses:
-//     ${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db, with env
-//     values winning over the daemon's.
+//  3. the computation OpenCode itself uses: OPENCODE_DB, or opencode.db, under
+//     ${XDG_DATA_HOME:-$HOME/.local/share}/opencode, with env values winning
+//     over the daemon's.
 //
 // The result is carried in the capture sentinel/resolved metadata, which is
 // what ingest ticks consume — they never call this again for a live capture.
@@ -268,13 +278,8 @@ func ResolveOpencodeDBPath(ctx context.Context, env map[string]string, cwd strin
 		if p != "" {
 			return p
 		}
-	} else {
-		if opencodeDBOverride != "" {
-			return opencodeDBOverride
-		}
-		if p := os.Getenv(OpencodeDBPathEnvVar); p != "" {
-			return p
-		}
+	} else if p := os.Getenv(OpencodeDBPathEnvVar); p != "" {
+		return p
 	}
 
 	environ := opencodeEffectiveEnviron(env)
@@ -310,12 +315,21 @@ func opencodeDBPathFallback(env map[string]string) string {
 	// An overlay key that is present but empty is an explicit unset (tmux
 	// spawns agents with `-e KEY=`), so it must not fall back to the daemon's
 	// value for the same variable.
-	xdg, ok := env["XDG_DATA_HOME"]
-	if !ok {
-		xdg = os.Getenv("XDG_DATA_HOME")
+	lookup := func(key string) string {
+		if v, ok := env[key]; ok {
+			return v
+		}
+		return os.Getenv(key)
 	}
-	if xdg != "" {
-		return filepath.Join(xdg, "opencode", "opencode.db")
+	name := lookup("OPENCODE_DB")
+	if filepath.IsAbs(name) {
+		return name
+	}
+	if name == "" {
+		name = "opencode.db"
+	}
+	if xdg := lookup("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "opencode", name)
 	}
 	home, ok := env["HOME"]
 	if !ok {
@@ -324,7 +338,7 @@ func opencodeDBPathFallback(env map[string]string) string {
 	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".local", "share", "opencode", "opencode.db")
+	return filepath.Join(home, ".local", "share", "opencode", name)
 }
 
 // opencodeEnvCacheKey serialises the overlay env deterministically. The
@@ -363,7 +377,7 @@ func opencodeEffectiveEnviron(env map[string]string) []string {
 
 // discoverOpencodeSessionFromMeta finds the session a capture sentinel binds
 // to. With a correlation ID the exact title match is the selector and
-// cwd/creation-time are validators; without one (legacy sentinels) the
+// cwd/creation-time are validators; without one the
 // directory+baseline match must be unique. It never picks an arbitrary first
 // candidate:
 //
@@ -406,7 +420,7 @@ func discoverOpencodeSessionFromMeta(ctx context.Context, dbPath string, meta Op
 
 	if meta.CorrelationID != "" {
 		candidates, err := collect(db.QueryContext(ctx,
-			`SELECT id, directory, time_created FROM session WHERE title = ?`,
+			`SELECT id, directory, time_created FROM session_v2 WHERE title = ?`,
 			meta.CorrelationID))
 		if err != nil {
 			return "", err
@@ -434,11 +448,11 @@ func discoverOpencodeSessionFromMeta(ctx context.Context, dbPath string, meta Op
 		}
 	}
 
-	// Legacy sentinel: no correlation ID to select by. The directory+baseline
+	// No correlation ID to select by. The directory+baseline
 	// match must be unique; multiple matches are ambiguous rather than
 	// first-come-first-bound.
 	candidates, err := collect(db.QueryContext(ctx,
-		`SELECT id, directory, time_created FROM session WHERE time_created >= ?`,
+		`SELECT id, directory, time_created FROM session_v2 WHERE time_created >= ?`,
 		meta.BaselineMs))
 	if err != nil {
 		return "", err
@@ -462,8 +476,7 @@ func discoverOpencodeSessionFromMeta(ctx context.Context, dbPath string, meta Op
 
 // opencodeWantedDirs returns the set of acceptable session directories for a
 // capture: the launch cwd, its spawn-time symlink resolution, and its
-// current symlink resolution (covering legacy sentinels that carry no
-// RealCwd).
+// current symlink resolution.
 func opencodeWantedDirs(meta OpencodeCaptureMeta) map[string]bool {
 	want := map[string]bool{filepath.Clean(meta.Cwd): true}
 	if meta.RealCwd != "" {
@@ -505,7 +518,8 @@ type OpencodeResolvedCapture struct {
 // capture row, or its most recent capture is still an unresolved sentinel
 // (see IsOpencodeDBSentinel): draining an unresolved sentinel is the
 // discovery step that could claim an unrelated session, so callers must not
-// treat that as a session to continue.
+// treat that as a session to continue. A capture from OpenCode 1.x is also
+// not found: its card gets a fresh launch.
 func (s *Store) LatestResolvedOpencodeCapture(ctx context.Context, cardID string) (OpencodeResolvedCapture, bool, error) {
 	var windowID, logfilePath string
 	err := s.db.QueryRowContext(ctx,
@@ -534,7 +548,7 @@ func (s *Store) LatestResolvedOpencodeCapture(ctx context.Context, cardID string
 // oldWindowID to newWindowID in a single transaction, so the ingest cursor
 // and the session claim survive as a unit — there is never a moment with
 // zero or two captures holding the session. byte_offset is carried over
-// unchanged: for OpenCode captures it is the part.rowid ingest cursor, not a
+// unchanged: for OpenCode captures it is the message seq ingest cursor, not a
 // byte count, and resetting it would re-ingest the whole session. Only
 // baselineMs in the resolved reference is rewritten to newBaseline;
 // sessionID, dbPath and correlationID are carried over unchanged.
@@ -567,13 +581,8 @@ func (s *Store) TransferOpencodeCapture(ctx context.Context, oldWindowID, newWin
 	if !ok {
 		return fmt.Errorf("conversation: TransferOpencodeCapture: capture for window_id=%q is not a resolved OpenCode reference", oldWindowID)
 	}
-	ref.Version = 2
 	ref.BaselineMs = newBaseline.UnixMilli()
-	b, err := json.Marshal(ref)
-	if err != nil {
-		return fmt.Errorf("conversation: TransferOpencodeCapture marshal: %w", err)
-	}
-	newLogfilePath := opencodeSessionV2Prefix + string(b)
+	newLogfilePath := ref.encode()
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM capture_state WHERE window_id = ?`, oldWindowID); err != nil {
 		return fmt.Errorf("conversation: TransferOpencodeCapture delete old: %w", err)
@@ -590,8 +599,7 @@ func (s *Store) TransferOpencodeCapture(ctx context.Context, oldWindowID, newWin
 
 // ClaimOpencodeSession atomically binds a discovered OpenCode session to the
 // capture for windowID by writing resolvedPath into capture_state, unless any
-// OTHER capture row (v1 or v2 resolved format) already claims the same
-// session ID. The claim is a single SQL statement, so two captures racing for
+// OTHER capture row already claims the same session ID. The claim is a single SQL statement, so two captures racing for
 // one session serialize inside SQLite and exactly one wins; being persisted
 // in capture_state, it also survives a daemon restart.
 //
@@ -610,13 +618,11 @@ func (s *Store) ClaimOpencodeSession(ctx context.Context, windowID, sessionID, r
 		  AND NOT EXISTS (
 		    SELECT 1 FROM capture_state other
 		    WHERE other.window_id <> capture_state.window_id
-		      AND (other.logfile_path = ?
-		           OR (other.logfile_path LIKE ?
-		               AND json_extract(substr(other.logfile_path, ?), '$.sessionID') = ?))
+		      AND other.logfile_path LIKE ?
+		      AND json_extract(substr(other.logfile_path, ?), '$.sessionID') = ?
 		  )`,
 		resolvedPath, windowID,
-		opencodeSessionPrefix+sessionID,
-		opencodeSessionV2Prefix+"%", len(opencodeSessionV2Prefix)+1, sessionID)
+		opencodeSessionV3Prefix+"%", len(opencodeSessionV3Prefix)+1, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("conversation: claim opencode session: %w", err)
 	}
