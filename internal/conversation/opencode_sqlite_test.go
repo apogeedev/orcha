@@ -379,6 +379,12 @@ func TestDrainOpencodeDBErrors(t *testing.T) {
 		{"same error in an earlier run does not hide a new one", []row{
 			{"assistant", ocFailed(ocAuthErr)}, {"idle", ocIdle("failed", ocAuthErr)}, {"user", `{"text":"again"}`}, {"idle", ocIdle("failed", ocAuthErr)}},
 			[]string{"turn_finish", "runtime_error", "user", "runtime_error"}, []bool{false, false}},
+		{"new prompt after a run without an idle marker", []row{
+			{"assistant", ocFailed(ocAuthErr)}, {"user", `{"text":"again"}`}, {"idle", ocIdle("failed", ocAuthErr)}},
+			[]string{"turn_finish", "runtime_error", "user", "runtime_error"}, []bool{true, false}},
+		{"new prompt's step fails after a run without an idle marker", []row{
+			{"assistant", ocFailed(ocAuthErr)}, {"user", `{"text":"again"}`}, {"assistant", ocFailed(ocAuthErr)}, {"idle", ocIdle("failed", ocAuthErr)}},
+			[]string{"turn_finish", "runtime_error", "user", "turn_finish", "runtime_error"}, []bool{true, false}},
 		{"abort needs no outcome", []row{{"assistant", ocFailed(`{"type":"aborted","message":"Step interrupted"}`)}},
 			[]string{"turn_finish", "runtime_error"}, []bool{false}},
 		{"retry in progress is not an error", []row{{"assistant", `{"time":{"created":2000},"content":[],"retry":{"attempt":2,"at":9,"error":` + overload + `}}`}},
@@ -434,6 +440,51 @@ func TestDrainOpencodeDBErrorPayloadAndSanitization(t *testing.T) {
 	for _, want := range []string{"ERROR[provider.rate-limit] acme/m1 status=429: Slow down", "[redacted]"} {
 		if !strings.Contains(history, want) {
 			t.Errorf("history missing %q: %s", want, history)
+		}
+	}
+}
+
+// OpenCode may put the retry delay only on the idle message that repeats the
+// step's error. The single event must still carry it.
+func TestDrainOpencodeDBMergesRepeatedErrorMetadata(t *testing.T) {
+	t.Parallel()
+	const bare = `{"type":"provider.rate-limit","message":"Slow down"}`
+	const full = `{"type":"provider.rate-limit","message":"Slow down","status":429,"retryAfterMs":2500}`
+	for _, tt := range []struct{ name, step, idle string }{
+		{"only on idle", bare, full},
+		{"only on the step", full, bare},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newOCHarness(t)
+			h.msg("a1", "assistant", 5, ocFailed(tt.step))
+			h.want("turn_finish")
+			h.msg("i1", "idle", 7, ocIdle("failed", tt.idle))
+			msgs := h.want("turn_finish", "runtime_error")
+			if p := payloadOf(t, msgs[1]); p["retryAfterMs"] != 2500.0 || p["statusCode"] != 429.0 {
+				t.Fatalf("payload = %v", p)
+			}
+		})
+	}
+}
+
+func TestDrainOpencodeDBSanitizesFailedTools(t *testing.T) {
+	t.Parallel()
+	h := newOCHarness(t)
+	h.msg("a1", "assistant", 5, ocStop)
+	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"error","input":{"command":"fetch"},"error":`+
+		`{"type":"tool.execution","message":"Request failed\nx-api-key: example-credential\nresponse body: private-body"}}}`)
+	msgs := h.want("tool_call", "tool_result", "turn_finish")
+
+	texts := []string{h.history()}
+	for _, m := range msgs[:2] {
+		texts = append(texts, m.PayloadJSON)
+	}
+	for _, text := range texts {
+		if strings.Contains(text, "example-credential") || strings.Contains(text, "private-body") {
+			t.Errorf("leaked: %s", text)
+		}
+		if !strings.Contains(text, "Request failed") {
+			t.Errorf("diagnostic lost: %s", text)
 		}
 	}
 }
@@ -616,6 +667,18 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 			in:     `upstream error responseBody: {"secret":"leak-me"}`,
 			banned: []string{"leak-me", "secret"},
 			wanted: []string{"upstream error", "[redacted]"},
+		},
+		{
+			name:   "basic authorization value",
+			in:     "request failed, Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
+			banned: []string{"ZXhhbXBsZTpleGFtcGxl"},
+			wanted: []string{"request failed", "[redacted]"},
+		},
+		{
+			name:   "quoted response body key",
+			in:     `request failed {"response_body": "leak-me"}`,
+			banned: []string{"leak-me"},
+			wanted: []string{"request failed", "[redacted]"},
 		},
 		{
 			name:   "multiline collapsed",

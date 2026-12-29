@@ -206,6 +206,22 @@ type opencodeError struct {
 	RetryAfterMs *float64 `json:"retryAfterMs"`
 }
 
+// sameAs reports whether both describe the same failure. OpenCode repeats a
+// step's error on the idle message that ends the run.
+func (e *opencodeError) sameAs(o *opencodeError) bool {
+	return e != nil && o != nil && e.Type == o.Type && e.Message == o.Message
+}
+
+// fillFrom copies the recovery metadata that e lacks from o.
+func (e *opencodeError) fillFrom(o *opencodeError) {
+	if e.Status == nil {
+		e.Status = o.Status
+	}
+	if e.RetryAfterMs == nil {
+		e.RetryAfterMs = o.RetryAfterMs
+	}
+}
+
 type opencodeModelRef struct {
 	ID         string `json:"id"`
 	ProviderID string `json:"providerID"`
@@ -455,7 +471,12 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 		if next.kind == "" {
 			return evs, false, nil
 		}
-		superseded = !next.failed
+		// A new prompt also moves on: if that run fails, it reports itself.
+		superseded = !next.failed || next.newPrompt
+		if !superseded && msg.Error.sameAs(next.err) {
+			// idleEvents skips the repeated error, so keep what only it has.
+			msg.Error.fillFrom(next.err)
+		}
 	}
 	ev := r.runtimeErrorEvent(m, *msg.Error, msg.Model, superseded)
 	ev.Ts = ts
@@ -467,15 +488,22 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 type opencodeBoundary struct {
 	kind   string
 	failed bool // an idle message reporting a failed run
+	err    *opencodeError
+	// newPrompt is set when a user message lies in between, so the boundary
+	// may belong to a later run.
+	newPrompt bool
 }
 
 func (r opencodeReader) nextBoundary(ctx context.Context, seq int64) (opencodeBoundary, error) {
 	var b opencodeBoundary
 	var data string
 	err := r.tx.QueryRowContext(ctx, `
-		SELECT type, data FROM session_message
-		WHERE session_id = ? AND seq > ? AND type IN ('assistant', 'idle')
-		ORDER BY seq LIMIT 1`, r.sessionID, seq).Scan(&b.kind, &data)
+		SELECT type, data, EXISTS (
+			SELECT 1 FROM session_message u
+			WHERE u.session_id = ?1 AND u.type = 'user' AND u.seq > ?2 AND u.seq < m.seq)
+		FROM session_message m
+		WHERE session_id = ?1 AND seq > ?2 AND type IN ('assistant', 'idle')
+		ORDER BY seq LIMIT 1`, r.sessionID, seq).Scan(&b.kind, &data, &b.newPrompt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, nil
 	}
@@ -485,7 +513,7 @@ func (r opencodeReader) nextBoundary(ctx context.Context, seq int64) (opencodeBo
 	if b.kind == "idle" {
 		var idle opencodeIdleData
 		decodeOpencodeJSON(data, &idle)
-		b.failed = idle.Outcome == "failed"
+		b.failed, b.err = idle.Outcome == "failed", idle.Error
 	}
 	return b, nil
 }
@@ -569,11 +597,9 @@ func opencodeToolEvents(item opencodeItem, sourceID string, ts time.Time) []Mess
 	var output string
 	if state.Status == "error" {
 		if state.Error != nil {
-			output = state.Error.Message
-			if strings.HasPrefix(state.Error.Type, "provider.") {
-				// The step failed, not the tool: this is provider text.
-				output = sanitizeOpencodeErrorMessage(output)
-			}
+			// Any failure can quote request headers or a response body, not
+			// just a provider's.
+			output = sanitizeOpencodeErrorMessage(state.Error.Message)
 		}
 	} else {
 		var texts []string
@@ -678,7 +704,8 @@ type opencodeIdleData struct {
 }
 
 // idleEvents reports a failed run, unless the run's last assistant message
-// already carried the same error.
+// already carried the same error. An interrupted run may have no idle message,
+// so a user message starts a new run too.
 func (r opencodeReader) idleEvents(ctx context.Context, m opencodeMessageRow) ([]MessageEvent, bool, error) {
 	var idle opencodeIdleData
 	decodeOpencodeJSON(m.data, &idle)
@@ -690,7 +717,7 @@ func (r opencodeReader) idleEvents(ctx context.Context, m opencodeMessageRow) ([
 		SELECT data FROM session_message
 		WHERE session_id = ?1 AND type = 'assistant' AND seq < ?2
 		  AND seq > COALESCE((SELECT MAX(seq) FROM session_message
-		                      WHERE session_id = ?1 AND type = 'idle' AND seq < ?2), -1)
+		                      WHERE session_id = ?1 AND type IN ('idle', 'user') AND seq < ?2), -1)
 		ORDER BY seq DESC LIMIT 1`, r.sessionID, m.seq).Scan(&data)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, fmt.Errorf("conversation/opencode: query failed step: %w", err)
@@ -699,7 +726,7 @@ func (r opencodeReader) idleEvents(ctx context.Context, m opencodeMessageRow) ([
 	if err == nil {
 		decodeOpencodeJSON(data, &msg)
 	}
-	if msg.Error != nil && msg.Error.Type == idle.Error.Type && msg.Error.Message == idle.Error.Message {
+	if msg.Error.sameAs(idle.Error) {
 		return nil, true, nil
 	}
 	ev := r.runtimeErrorEvent(m, *idle.Error, msg.Model, false)
@@ -743,7 +770,7 @@ var opencodeSecretPatterns = []*regexp.Regexp{
 	// literal word "Bearer".
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`),
 	// name: value / name=value / "name":"value" for credential-bearing keys.
-	regexp.MustCompile(`(?i)("?\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|secret|password|passwd)\b"?)\s*[:=]\s*"?[^\s",;})]+"?`),
+	regexp.MustCompile(`(?i)("?\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|secret|password|passwd)\b"?)\s*[:=]\s*"?(?:(?:basic|digest|token)\s+)?[^\s",;})]+"?`),
 	// Common provider/vendor key shapes.
 	regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
 	regexp.MustCompile(`\b(?:xox[abporsu]-[A-Za-z0-9-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,})`),
@@ -758,7 +785,7 @@ var opencodeSecretKeyPattern = regexp.MustCompile(`(?i)^"?([A-Za-z0-9._-]+)"?\s*
 
 // opencodeBodyMarkers flag a message that is carrying an embedded HTTP
 // response body rather than a human-readable summary.
-var opencodeBodyMarkers = regexp.MustCompile(`(?i)\b(?:response ?body|responseBody|response ?headers|responseHeaders)\b\s*[:=]`)
+var opencodeBodyMarkers = regexp.MustCompile(`(?i)\bresponse[ _-]?(?:body|headers)\b"?\s*[:=]`)
 
 // sanitizeOpencodeErrorMessage turns a provider-supplied error message into a
 // string that is safe to place in rendered history. Provider messages are

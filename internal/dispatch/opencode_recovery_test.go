@@ -183,6 +183,30 @@ func TestOpencodeRateLimitFallbackWhenMetadataAbsent(t *testing.T) {
 	}
 }
 
+// TestOpencodeRateLimitUsesRetryAfterMs covers the payload the 2.x reader
+// emits: the delay is a top-level millisecond count.
+func TestOpencodeRateLimitUsesRetryAfterMs(t *testing.T) {
+	errs := newFakeRuntimeErrors()
+	h := opencodeHarness(t, errs, nil)
+	c := h.newImpl("rate limited work", "role:programmer", "agent:opencode-router")
+	w := h.opencodeWorker(c.ID, "opencode-router")
+	errs.add(c.ID, "oc:msg_1:error", `{"type":"runtime_error","name":"provider.rate-limit",`+
+		`"message":"Slow down","statusCode":429,"retryAfterMs":2500,"providerID":"openrouter"}`)
+
+	if !h.d.handleOpencodeRuntimeErrors(h.ctx, c.ID, w) {
+		t.Fatal("handleOpencodeRuntimeErrors() = false")
+	}
+	agent, _ := h.d.cfg.Registry.Get("opencode-router")
+	h.advance(2 * time.Second)
+	if !h.d.agentBackoffActive(agent) {
+		t.Fatal("backoff expired before retryAfterMs")
+	}
+	h.advance(time.Second)
+	if h.d.agentBackoffActive(agent) {
+		t.Fatal("backoff outlasted retryAfterMs")
+	}
+}
+
 func TestOpencodeBackoffIsProviderScoped(t *testing.T) {
 	errs := newFakeRuntimeErrors()
 	h := opencodeHarness(t, errs, nil)
