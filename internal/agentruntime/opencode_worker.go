@@ -3,7 +3,6 @@ package agentruntime
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,20 +47,25 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 	if timeout <= 0 {
 		timeout = DefaultOpencodeReadyTimeout
 	}
-	password := rand.Text()
-	env := append(os.Environ(), "OPENCODE_PASSWORD="+password)
-
+	// The server passes its environment on to the shell commands it runs for the
+	// agent, so it must not contain the password. Without one the server
+	// generates its own and prints it to standard output, which only we read.
+	env := openCodeEnvWithoutPassword(os.Environ())
 	server, err := startOpenCodeServer(ctx, env)
 	if err != nil {
 		return fmt.Errorf("start OpenCode server: %w", err)
 	}
+	var endpoint openCodeEndpoint
 	includeStderr := true
 	defer func() {
 		server.stop()
 		if resultErr == nil || !includeStderr {
 			return
 		}
-		tail := strings.ReplaceAll(strings.TrimSpace(string(server.stderr)), password, "[redacted]")
+		tail := strings.TrimSpace(string(server.stderr))
+		if endpoint.password != "" {
+			tail = strings.ReplaceAll(tail, endpoint.password, "[redacted]")
+		}
 		if tail != "" {
 			resultErr = fmt.Errorf("%w; OpenCode server stderr: %s", resultErr, tail)
 		}
@@ -76,8 +81,13 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 		return fmt.Errorf("%s: %w", step, err)
 	}
 
+	select {
+	case endpoint = <-server.endpoint:
+	case <-startup.Done():
+		return failed("wait for OpenCode server address and password", startup.Err())
+	}
 	api := openCodeAPI{
-		password: password,
+		openCodeEndpoint: endpoint,
 		// Use a direct connection and never forward authentication on redirects.
 		client: &http.Client{
 			Transport:     &http.Transport{},
@@ -85,11 +95,6 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 		},
 	}
 	defer api.client.CloseIdleConnections()
-	select {
-	case api.base = <-server.address:
-	case <-startup.Done():
-		return failed("wait for OpenCode server address", startup.Err())
-	}
 	if err := api.waitUntilReady(startup); err != nil {
 		return failed("wait for OpenCode server readiness", err)
 	}
@@ -110,7 +115,8 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 	// The TUI shares the server's context, so it stops when the server exits.
 	tuiCtx, stopTUI := context.WithCancel(server.ctx)
 	defer stopTUI()
-	tui := openCodeCommand(tuiCtx, env, "--server", api.base, "--auto", "--session", id)
+	tuiEnv := append(env, "OPENCODE_PASSWORD="+api.password)
+	tui := openCodeCommand(tuiCtx, tuiEnv, "--server", api.base, "--auto", "--session", id)
 	tui.Stdin, tui.Stdout, tui.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := tui.Start(); err != nil {
 		return failed("start OpenCode TUI", err)
@@ -156,6 +162,15 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 	return err
 }
 
+// openCodeEnvWithoutPassword drops both names under which OpenCode 2.x reads the
+// server password.
+func openCodeEnvWithoutPassword(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "OPENCODE_PASSWORD" || name == "OPENCODE_SERVER_PASSWORD"
+	})
+}
+
 // openCodeCommand builds an OpenCode child that is asked to exit when ctx ends,
 // letting it clean up, and is killed if it does not. Children stay in the
 // worker's process group so that closing the pane also hangs them up.
@@ -167,21 +182,26 @@ func openCodeCommand(ctx context.Context, env []string, args ...string) *exec.Cm
 	return cmd
 }
 
+type openCodeEndpoint struct {
+	base     string
+	password string
+}
+
 type openCodeServer struct {
 	// ctx ends when the server exits, is stopped, or the worker is canceled.
 	// Its cause reports an unexpected exit.
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	address chan string
-	done    chan struct{}
-	stderr  openCodeStderrTail // safe to read once done is closed
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	endpoint chan openCodeEndpoint
+	done     chan struct{}
+	stderr   openCodeStderrTail // safe to read once done is closed
 }
 
 func startOpenCodeServer(ctx context.Context, env []string) (*openCodeServer, error) {
-	server := &openCodeServer{address: make(chan string, 1), done: make(chan struct{})}
+	server := &openCodeServer{endpoint: make(chan openCodeEndpoint, 1), done: make(chan struct{})}
 	server.ctx, server.cancel = context.WithCancelCause(ctx)
 	cmd := openCodeCommand(server.ctx, env, "serve", "--hostname", "127.0.0.1", "--port", "0")
-	cmd.Stdout = &openCodeAddressWriter{address: server.address}
+	cmd.Stdout = &openCodeEndpointWriter{endpoint: server.endpoint}
 	cmd.Stderr = &server.stderr
 	if err := cmd.Start(); err != nil {
 		server.cancel(err)
@@ -203,45 +223,52 @@ func (server *openCodeServer) stop() {
 	<-server.done
 }
 
-// openCodeAddressWriter receives the server's standard output. It reports the
-// base URL from the listening line and discards everything else, so the server
-// never blocks on a full pipe and never writes to the pane.
-type openCodeAddressWriter struct {
-	address chan<- string // buffered; receives at most one value
-	line    []byte
-	found   bool
+// openCodeEndpointWriter receives the server's standard output. It reports the
+// base URL and generated password, which the server prints on separate lines,
+// and discards everything else, so the server never blocks on a full pipe and
+// never writes to the pane.
+type openCodeEndpointWriter struct {
+	endpoint chan<- openCodeEndpoint // buffered; receives at most one value
+	line     []byte
+	found    openCodeEndpoint
+	sent     bool
 }
 
-func (w *openCodeAddressWriter) Write(p []byte) (int, error) {
+func (w *openCodeEndpointWriter) Write(p []byte) (int, error) {
 	const maxLine = 4096
-	for rest := p; !w.found && len(rest) > 0; {
+	for rest := p; !w.sent && len(rest) > 0; {
 		part, after, complete := bytes.Cut(rest, []byte("\n"))
 		rest = after
 		w.line = append(w.line, part[:min(len(part), maxLine-len(w.line))]...)
 		if !complete {
 			break
 		}
-		line := strings.TrimSpace(string(w.line))
+		w.readLine(strings.TrimSpace(string(w.line)))
 		w.line = w.line[:0]
-		base, ok := strings.CutPrefix(line, "server listening on ")
-		if !ok {
-			continue
-		}
-		// Credentials are only ever sent to a loopback address.
-		if port, ok := strings.CutPrefix(base, "http://127.0.0.1:"); ok {
-			if n, err := strconv.ParseUint(port, 10, 16); err == nil && n != 0 {
-				w.found = true
-				w.address <- base
-			}
+		if w.found.base != "" && w.found.password != "" {
+			w.sent = true
+			w.endpoint <- w.found
 		}
 	}
 	return len(p), nil
 }
 
+func (w *openCodeEndpointWriter) readLine(line string) {
+	if password, ok := strings.CutPrefix(line, "server password "); ok {
+		w.found.password = password
+		return
+	}
+	// Credentials are only ever sent to a loopback address.
+	if port, ok := strings.CutPrefix(line, "server listening on http://127.0.0.1:"); ok {
+		if n, err := strconv.ParseUint(port, 10, 16); err == nil && n != 0 {
+			w.found.base = "http://127.0.0.1:" + port
+		}
+	}
+}
+
 type openCodeAPI struct {
-	base     string
-	password string
-	client   *http.Client
+	openCodeEndpoint
+	client *http.Client
 }
 
 type openCodeModel struct {

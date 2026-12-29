@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	fakeOpenCodeSession = "ses_fixture"
-	fakeOpenCodePrompt  = "--Read  example.txt.\nSecond line with 'quotes', `ticks` && $symbols.\n"
+	fakeOpenCodeSession  = "ses_fixture"
+	fakeOpenCodePassword = "fixture-generated-password"
+	fakeOpenCodePrompt   = "--Read  example.txt.\nSecond line with 'quotes', `ticks` && $symbols.\n"
 )
 
 func TestRunOpencodeWorkerSubmitsKickoff(t *testing.T) {
@@ -90,6 +91,13 @@ func TestRunOpencodeWorkerSubmitsKickoff(t *testing.T) {
 			if args, want := fake.read(t, "tui.args"), "--server "+fake.url+" --auto --session "+fakeOpenCodeSession; args != want {
 				t.Fatalf("TUI args = %q, want %q", args, want)
 			}
+			// The server's environment reaches the agent's shell commands.
+			if password := fake.read(t, "serve.password"); password != "" {
+				t.Fatalf("server environment contains a password: %q", password)
+			}
+			if password := fake.read(t, "tui.password"); password != fakeOpenCodePassword {
+				t.Fatalf("TUI password = %q, want only the generated one", password)
+			}
 			fake.finishTUI(t)
 			if err := worker.wait(t); err != nil {
 				t.Fatalf("worker error after a clean TUI exit: %v", err)
@@ -124,9 +132,11 @@ func TestRunOpencodeWorkerStartupFailures(t *testing.T) {
 		is                   error
 	}{
 		{name: "server exits early", mode: "serve-exit", opts: newSession,
-			want: []string{"wait for OpenCode server address", "OpenCode server exited: exit status 3", "fixture server failure"}},
+			want: []string{"wait for OpenCode server address and password", "OpenCode server exited: exit status 3", "fixture server failure"}},
 		{name: "no listening line", mode: "serve-silent", opts: newSession, timeout: 300 * time.Millisecond,
-			want: []string{"wait for OpenCode server address", stderrNote}, is: context.DeadlineExceeded},
+			want: []string{"wait for OpenCode server address and password", stderrNote}, is: context.DeadlineExceeded},
+		{name: "no password line", mode: "serve-no-password", opts: newSession, timeout: 300 * time.Millisecond,
+			want: []string{"wait for OpenCode server address and password", stderrNote}, is: context.DeadlineExceeded},
 		{name: "never ready", failPath: "/api/info", opts: newSession, timeout: 500 * time.Millisecond,
 			want: []string{"wait for OpenCode server readiness", stderrNote}, is: context.DeadlineExceeded},
 		{name: "create rejected", failPath: "/api/session", opts: newSession,
@@ -159,7 +169,7 @@ func TestRunOpencodeWorkerStartupFailures(t *testing.T) {
 			if strings.Contains(err.Error(), "discarded prefix") || len(err.Error()) > 4400 {
 				t.Errorf("server stderr in the error is not bounded: %d bytes", len(err.Error()))
 			}
-			if password := fake.password.Load(); password != nil && strings.Contains(err.Error(), password.(string)) {
+			if strings.Contains(err.Error(), fakeOpenCodePassword) {
 				t.Error("worker error contains the server password")
 			}
 			fake.requireStopped(t)
@@ -212,34 +222,41 @@ func TestRunOpencodeWorkerStopsChildren(t *testing.T) {
 	})
 }
 
-func TestOpenCodeAddressWriter(t *testing.T) {
-	const listening = "server listening on http://127.0.0.1:4321\n"
+func TestOpenCodeEndpointWriter(t *testing.T) {
+	const (
+		listening = "server listening on http://127.0.0.1:4321\n"
+		password  = "server password fixture-secret\n"
+	)
+	want := openCodeEndpoint{base: "http://127.0.0.1:4321", password: "fixture-secret"}
 	for _, tc := range []struct {
 		name   string
 		writes []string
-		want   string
+		want   openCodeEndpoint
 	}{
-		{"split across writes", []string{"starting\nserver list", "ening on http://127.0.0.1:43", "21\nlater output"}, "http://127.0.0.1:4321"},
-		{"after an overlong line", []string{strings.Repeat("x", 10000), "\n" + listening}, "http://127.0.0.1:4321"},
-		{"only the first address", []string{listening + "server listening on http://127.0.0.1:1\n"}, "http://127.0.0.1:4321"},
-		{"incomplete line", []string{strings.TrimSpace(listening)}, ""},
-		{"not loopback", []string{"server listening on http://192.0.2.1:4321\n"}, ""},
-		{"invalid port", []string{"server listening on http://127.0.0.1:0\nserver listening on http://127.0.0.1:1@example.com\n"}, ""},
+		{"split across writes", []string{"starting\nserver list", "ening on http://127.0.0.1:43", "21\nserver pass", "word fixture-secret\nlater output"}, want},
+		{"password first", []string{password + listening}, want},
+		{"after an overlong line", []string{strings.Repeat("x", 10000), "\n" + listening + password}, want},
+		{"only the first endpoint", []string{listening + password + "server listening on http://127.0.0.1:1\nserver password other\n"}, want},
+		{"no password", []string{listening}, openCodeEndpoint{}},
+		{"incomplete password line", []string{listening + strings.TrimSpace(password)}, openCodeEndpoint{}},
+		{"incomplete address line", []string{password + strings.TrimSpace(listening)}, openCodeEndpoint{}},
+		{"not loopback", []string{"server listening on http://192.0.2.1:4321\n" + password}, openCodeEndpoint{}},
+		{"invalid port", []string{"server listening on http://127.0.0.1:0\nserver listening on http://127.0.0.1:1@example.com\n" + password}, openCodeEndpoint{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			address := make(chan string, 1)
-			w := &openCodeAddressWriter{address: address}
+			endpoint := make(chan openCodeEndpoint, 1)
+			w := &openCodeEndpointWriter{endpoint: endpoint}
 			for _, data := range tc.writes {
 				if n, err := w.Write([]byte(data)); n != len(data) || err != nil {
 					t.Fatalf("Write = %d, %v; want %d, nil", n, err, len(data))
 				}
 			}
-			got := ""
-			if len(address) > 0 {
-				got = <-address
+			var got openCodeEndpoint
+			if len(endpoint) > 0 {
+				got = <-endpoint
 			}
 			if got != tc.want {
-				t.Fatalf("address = %q, want %q", got, tc.want)
+				t.Fatalf("endpoint = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -253,7 +270,6 @@ type fakeOpenCode struct {
 	dir, url string
 	failPath string // always answered with 503
 	starting atomic.Int32
-	password atomic.Value
 	calls    chan openCodeCall
 }
 
@@ -262,10 +278,9 @@ func newFakeOpenCode(t *testing.T) *fakeOpenCode {
 	fake := &fakeOpenCode{dir: t.TempDir(), calls: make(chan openCodeCall, 8)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, _ := r.BasicAuth()
-		if raw, err := os.ReadFile(filepath.Join(fake.dir, "serve.password")); err != nil || user != "opencode" || password == "" || password != string(raw) {
+		if user != "opencode" || password != fakeOpenCodePassword {
 			t.Error("request lacks the generated server credentials")
 		}
-		fake.password.Store(password)
 		if r.URL.RawQuery != "" {
 			t.Errorf("unexpected query %q", r.URL.RawQuery)
 		}
@@ -297,7 +312,9 @@ func newFakeOpenCode(t *testing.T) *fakeOpenCode {
 	t.Setenv("FAKE_OPENCODE_DIR", fake.dir)
 	t.Setenv("FAKE_OPENCODE_API", server.URL)
 	t.Setenv("FAKE_OPENCODE_MODE", "")
+	t.Setenv("FAKE_OPENCODE_SECRET", fakeOpenCodePassword)
 	t.Setenv("OPENCODE_PASSWORD", "inherited")
+	t.Setenv("OPENCODE_SERVER_PASSWORD", "inherited")
 	t.Setenv("TMUX_PANE", "%8")
 	t.Setenv("PATH", fake.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	const opencode = `#!/bin/sh
@@ -305,22 +322,27 @@ cd "$FAKE_OPENCODE_DIR" || exit 1
 kind=tui
 [ "$1" = serve ] && kind=serve
 printf %s "$*" >$kind.args
-printf %s "$OPENCODE_PASSWORD" >$kind.password
+printf %s "$OPENCODE_PASSWORD$OPENCODE_SERVER_PASSWORD" >$kind.password
 echo $$ >$kind.tmp && mv $kind.tmp $kind.pid
 if [ $kind = serve ]; then
 	if [ "$FAKE_OPENCODE_MODE" = serve-exit ]; then
-		printf 'discarded prefix\n%5000s\nfixture server failure %s\n' x "$OPENCODE_PASSWORD" >&2
+		printf 'discarded prefix\n%5000s\nfixture server failure\n' x >&2
 		exit 3
 	fi
 	echo 'fixture server note' >&2
-	[ "$FAKE_OPENCODE_MODE" = serve-silent ] || echo "server listening on $FAKE_OPENCODE_API"
+	[ "$FAKE_OPENCODE_MODE" = serve-silent ] && exec /bin/sleep 60
+	echo "server listening on $FAKE_OPENCODE_API"
+	if [ "$FAKE_OPENCODE_MODE" != serve-no-password ]; then
+		echo "leaked $FAKE_OPENCODE_SECRET" >&2
+		echo "server password $FAKE_OPENCODE_SECRET"
+	fi
 	exec /bin/sleep 60
 fi
 case "$FAKE_OPENCODE_MODE" in
 	tui-exit) exit 0 ;;
 	tui-blank) exec /bin/sleep 60 ;;
 esac
-cmp -s serve.password tui.password || exit 4
+[ "$OPENCODE_PASSWORD" = "$FAKE_OPENCODE_SECRET" ] || exit 4
 : >composer
 while [ ! -f finish ]; do /bin/sleep 0.05; done
 `
