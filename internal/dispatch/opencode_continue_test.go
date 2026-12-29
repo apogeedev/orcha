@@ -30,6 +30,9 @@ type fakeTurnFinishEvents struct {
 	// window a concurrent claimer races into. Used to simulate another
 	// caller winning ClaimHandledEvent on the same triggering event.
 	afterList func()
+	// afterLatest, when set, runs once, right after LatestEventByRole takes
+	// its snapshot. Used to simulate the ingester storing a newer event.
+	afterLatest func()
 }
 
 func newFakeTurnFinishEvents() *fakeTurnFinishEvents {
@@ -80,7 +83,14 @@ func (f *fakeTurnFinishEvents) UnhandledEventsByRole(_ context.Context, cardID, 
 // row is the last one found scanning the slice.
 func (f *fakeTurnFinishEvents) LatestEventByRole(_ context.Context, cardID, role string) (conversation.Message, bool, bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	hook := f.afterLatest
+	f.afterLatest = nil
+	defer func() {
+		f.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+	}()
 	if f.queryErr != nil {
 		return conversation.Message{}, false, false, f.queryErr
 	}
@@ -335,6 +345,85 @@ func TestOpencodeContinueIgnoresStopOlderThanClaimedFinish(t *testing.T) {
 		if unhandled, _ := turns.UnhandledEventsByRole(h.ctx, impl.ID, conversation.RoleTurnFinish); len(unhandled) != 0 {
 			t.Fatalf("old stop of %s: unhandled = %v, want the old stop retired", oldSession, unhandled)
 		}
+	}
+}
+
+// The ingester can store a newer finish while a pass is deciding on an older
+// one. That pass must neither continue nor release the card; the next pass
+// decides on the newer finish.
+func TestOpencodeContinueDefersToFinishStoredMidPass(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		older, newer string // reasons; an empty older means no finish yet
+		olderClaimed bool
+		olderSession string
+		afterList    bool // store the newer finish after the unhandled read
+		wantContinue bool
+	}{
+		"stop then length":                  {older: "stop", newer: "length"},
+		"length then stop":                  {older: "length", newer: "stop", wantContinue: true},
+		"stop then length, after list":      {older: "stop", newer: "length", afterList: true},
+		"length then stop, after list":      {older: "length", newer: "stop", afterList: true, wantContinue: true},
+		"claimed stop then length":          {older: "stop", olderClaimed: true, newer: "length"},
+		"claimed length then stop":          {older: "length", olderClaimed: true, newer: "stop", wantContinue: true},
+		"earlier session's stop, then stop": {older: "stop", olderSession: "ses_legacy", newer: "stop", wantContinue: true},
+		"no finish, then stop":              {newer: "stop", wantContinue: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, turns, _, impl := continueHarness(t)
+			if tc.older != "" {
+				session := tc.olderSession
+				if session == "" {
+					session = "ses_abc"
+				}
+				turns.rows[impl.ID] = []conversation.Message{{
+					Role:        conversation.RoleTurnFinish,
+					SourceID:    "oc:msg:older:finish",
+					PayloadJSON: `{"type":"turn_finish","reason":"` + tc.older + `","sessionID":"` + session + `"}`,
+				}}
+			}
+			if tc.olderClaimed {
+				if _, err := turns.ClaimHandledEvent(h.ctx, impl.ID, "oc:msg:older:finish", h.d.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := func() { turns.add(impl.ID, "oc:msg:newer:finish", tc.newer) }
+			if tc.afterList {
+				turns.afterList = func() {
+					turns.afterList = nil
+					store()
+				}
+			} else {
+				turns.afterLatest = store
+			}
+
+			h.pass()
+
+			c := h.card(impl.ID)
+			if c.Status != bdd.StatusInProgress || strings.TrimSpace(c.Worktree) == "" {
+				t.Fatalf("status = %s, worktree = %q, want the card kept for the next pass", c.Status, c.Worktree)
+			}
+			if _, ok := h.tmux.windowNamed(impl.ID); ok {
+				t.Fatal("continuation launched from a finish that was no longer the newest")
+			}
+			if turns.claimed[impl.ID+"\x00oc:msg:newer:finish"] {
+				t.Fatal("newer finish claimed by a pass that did not decide on it")
+			}
+
+			h.pass()
+
+			_, launched := h.tmux.windowNamed(impl.ID)
+			if launched != tc.wantContinue {
+				t.Fatalf("second pass: launched = %v, want %v", launched, tc.wantContinue)
+			}
+			wantStatus := bdd.StatusOpen
+			if tc.wantContinue {
+				wantStatus = bdd.StatusInProgress
+			}
+			if c := h.card(impl.ID); c.Status != wantStatus {
+				t.Fatalf("second pass: status = %s, want %s", c.Status, wantStatus)
+			}
+		})
 	}
 }
 

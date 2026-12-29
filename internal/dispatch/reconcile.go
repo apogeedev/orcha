@@ -499,8 +499,11 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 //   - a resolved OpenCode session is readable via LatestResolvedOpencodeCapture,
 //     and the newest turn_finish event belongs to it;
 //   - that same newest event carries reason "stop" (an older stop never
-//     counts, even if it is still unhandled), AND this call is the one that durably claims it (ClaimHandledEvent
-//     reports true) - a caller that loses that race must not also act;
+//     counts, even if it is still unhandled), AND this call is the one that
+//     durably claims it (ClaimHandledEvent reports true) - a caller that loses
+//     that race must not also act;
+//   - no newer turn_finish event is stored while deciding; if one is, the pass
+//     returns opencodeContinuePending and the next one decides on that event;
 //   - the per-card continuation cooldown has elapsed.
 //
 // A claimed "stop" event whose cooldown has not yet elapsed is not lost: it
@@ -566,10 +569,30 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 		d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return resumeItem{}, opencodeContinueSkip
 	}
-	if !found || !opencodeEventOfSession(latest.PayloadJSON, capture.SessionID) {
-		return resumeItem{}, opencodeContinueSkip
+	item, outcome := resumeItem{}, opencodeContinueSkip
+	if found && opencodeEventOfSession(latest.PayloadJSON, capture.SessionID) {
+		item, outcome = d.continueFromFinish(ctx, c, capture, latest, claimed)
 	}
 
+	// The ingester runs concurrently and may have stored a newer finish since
+	// latest was read. The decision is then stale, and a skip would release the
+	// card with no later pass to correct it. Defer instead: the next pass
+	// decides on the newer row. Rows claimed meanwhile are older than it.
+	newest, _, newestFound, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, c.ID, conversation.RoleTurnFinish)
+	if err != nil {
+		d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
+		return resumeItem{}, opencodeContinuePending
+	}
+	if newestFound && (!found || newest.Seq > latest.Seq) {
+		return resumeItem{}, opencodeContinuePending
+	}
+	return item, outcome
+}
+
+// continueFromFinish decides whether latest, the newest turn_finish event of
+// the captured session, owes c a continuation. It claims latest and retires
+// every older unhandled finish.
+func (d *Dispatcher) continueFromFinish(ctx context.Context, c bdd.Card, capture conversation.OpencodeResolvedCapture, latest conversation.Message, claimed bool) (resumeItem, opencodeContinueOutcome) {
 	now := d.now()
 
 	// Durable recovery first: if the newest turn_finish event for this card
@@ -589,8 +612,12 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 			d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
 			return resumeItem{}, opencodeContinueSkip
 		}
-		// Retire the older events. One newer than latest arrived after it was
-		// read and is left for the next pass.
+		if n := len(events); n > 0 && events[n-1].Seq > latest.Seq {
+			// A newer finish arrived after latest was read. Claim nothing and
+			// let the next pass decide on it.
+			return resumeItem{}, opencodeContinuePending
+		}
+		// Retire the older events.
 		for _, ev := range events {
 			if ev.Seq >= latest.Seq {
 				break
