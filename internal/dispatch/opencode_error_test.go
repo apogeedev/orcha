@@ -170,6 +170,9 @@ func TestClassifyOpencodeErrorTypes(t *testing.T) {
 		// The status outranks the type.
 		{`"name":"provider.invalid-request","statusCode":429`, opencodeErrorRateLimit, defaultOpencodeRateLimitFallback},
 		{`"name":"provider.unknown","statusCode":401`, opencodeErrorPermanent, 0},
+		// Stored messages are already sanitized.
+		{`"name":"provider.auth","statusCode":401,"message":"Request failed, Authorization: [redacted]"`, opencodeErrorPermanent, 0},
+		{`"name":"provider.rate-limit","retryAfterMs":2500,"message":"Request failed, Authorization: [redacted]"`, opencodeErrorRateLimit, 2500 * time.Millisecond},
 		// OpenCode already retried this one.
 		{`"name":"provider.rate-limit","statusCode":429,"superseded":true`, opencodeErrorIgnored, 0},
 	}

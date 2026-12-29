@@ -423,7 +423,7 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 				item.State.Status = "error"
 				item.State.Error = &opencodeError{Message: "Tool did not finish"}
 			}
-		default:
+		case "text", "reasoning":
 			// OpenCode inserts text rows empty and writes them whole once the
 			// stream ends, so an empty one can still be filled in even when
 			// later items already exist.
@@ -431,8 +431,13 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 			if !settled {
 				return evs, false, nil
 			}
+		default:
+			// Nothing is known about when such an item ends, and it has no
+			// events to keep in order, so it must not hold back later items.
+			warnUnknownOpencodeType("item", item.Type, r.sessionID)
+			continue
 		}
-		evs = append(evs, opencodeItemEvents(m, item, r.sessionID)...)
+		evs = append(evs, opencodeItemEvents(m, item)...)
 	}
 	if !msg.finished() {
 		return evs, false, nil
@@ -558,7 +563,7 @@ func (r opencodeReader) items(ctx context.Context, m opencodeMessageRow, msg ope
 	return out, nil
 }
 
-func opencodeItemEvents(m opencodeMessageRow, item opencodeItem, sessionID string) []MessageEvent {
+func opencodeItemEvents(m opencodeMessageRow, item opencodeItem) []MessageEvent {
 	sourceID := m.sourceID(fmt.Sprint(item.ordinal))
 	ts := opencodeTime(item.createdMs, m.createdMs)
 
@@ -571,8 +576,6 @@ func opencodeItemEvents(m opencodeMessageRow, item opencodeItem, sessionID strin
 		ev, ok = opencodeTextEvent("reasoning", "reasoning", "THINKING: ", item.Text)
 	case "tool":
 		return opencodeToolEvents(item, sourceID, ts)
-	default:
-		warnUnknownOpencodeType("item", item.Type, sessionID)
 	}
 	if !ok {
 		return nil
@@ -764,9 +767,8 @@ const opencodeMaxErrorRenderBytes = 2048
 // opencodeSecretPatterns match credential-shaped text that providers routinely
 // echo back inside the error message — the message is provider-controlled
 // free text and has been observed to embed the failing request's headers or a
-// verbatim response body. Rendered history must not carry any of that, so each
-// match is replaced before the message reaches raw_history/plain_history. The
-// unredacted text stays in the debug payload only.
+// verbatim response body. Neither rendered history nor event payloads (which the
+// viewer renders) may carry any of that, so each match is replaced first.
 var opencodeSecretPatterns = []*regexp.Regexp{
 	// Bare "Bearer <token>" anywhere in the text. Runs before the key/value
 	// pattern so `authorization: Bearer <token>` loses the token, not just the
@@ -794,33 +796,38 @@ var opencodeSecretHeaderPattern = regexp.MustCompile(
 // only the value.
 var opencodeSecretKeyPattern = regexp.MustCompile(`(?i)^"?([A-Za-z0-9._-]+)"?\s*[:=]`)
 
-// opencodeBodyMarkers flag a message that is carrying an embedded HTTP
-// response body rather than a human-readable summary.
-var opencodeBodyMarkers = regexp.MustCompile(`(?i)\bresponse[ _-]?(?:body|headers)\b"?\s*[:=]`)
+// opencodeBodyMarkers flag a message that is carrying an embedded HTTP body or
+// header dump rather than a human-readable summary. It is applied to the
+// original text, so the words may be separated by a line break.
+var opencodeBodyMarkers = regexp.MustCompile(`(?i)\b(?:request|response)[\s_-]*(?:body|headers)\b[\\"']*\s*[:=]`)
 
 // sanitizeOpencodeErrorMessage turns a provider-supplied error message into a
-// string that is safe to place in rendered history. Provider messages are
+// string that is safe to store and render. Provider messages are
 // untrusted free text: they may embed response bodies, request/response
-// headers, or credentials. The sanitizer collapses the text to a single line
-// (bodies and header dumps are multi-line), redacts credential-shaped values
-// and anything following a response-body/headers marker, and truncates. The
-// full original stays in the structured payload, which is not rendered.
+// headers, or credentials. The sanitizer drops everything from the first
+// body/headers marker onward, redacts credential-shaped values, collapses the
+// text to a single line and truncates it.
 func sanitizeOpencodeErrorMessage(msg string) string {
 	m := strings.TrimSpace(msg)
 	if m == "" {
 		return ""
 	}
+
+	// Drop everything from the first body/headers marker onward: the remainder
+	// is the raw dump, never a summary worth showing. This comes first because
+	// redacting a header on the same line would consume the marker and leave
+	// the following lines of the body behind.
+	marker := ""
+	if loc := opencodeBodyMarkers.FindStringIndex(m); loc != nil {
+		m, marker = m[:loc[0]], " [redacted]"
+	}
+
+	// Needs the original line breaks to know where a header value ends.
 	m = opencodeSecretHeaderPattern.ReplaceAllString(m, "${1}${2}: [redacted]")
 
 	// Collapse all whitespace runs (including newlines) into single spaces so
 	// a multi-line header/body dump cannot smuggle structure into history.
-	m = strings.Join(strings.Fields(m), " ")
-
-	// Drop everything from the first response-body/headers marker onward: the
-	// remainder is the raw payload, never a summary worth showing.
-	if loc := opencodeBodyMarkers.FindStringIndex(m); loc != nil {
-		m = strings.TrimSpace(m[:loc[0]]) + " [redacted]"
-	}
+	m = strings.Join(strings.Fields(m), " ") + marker
 
 	for _, re := range opencodeSecretPatterns {
 		m = re.ReplaceAllStringFunc(m, func(match string) string {
@@ -848,8 +855,8 @@ func SanitizeProviderErrorMessage(msg string) string {
 
 // runtimeErrorEvent converts an OpenCode error into a runtime_error event. The
 // payload keeps the type, status and retry delay that dispatch classifies on.
-// The response body is dropped, and rendered history gets only the identifiers
-// and the sanitized message.
+// The response body is dropped, and both the payload, which the viewer renders,
+// and rendered history get only the sanitized message.
 //
 // superseded marks an error OpenCode already recovered from by itself. It is
 // shown in history but must not trigger recovery.
@@ -860,8 +867,9 @@ func (r opencodeReader) runtimeErrorEvent(m opencodeMessageRow, e opencodeError,
 		"messageID": m.id,
 		"name":      e.Type,
 	}
-	if e.Message != "" {
-		payload["message"] = e.Message
+	message := sanitizeOpencodeErrorMessage(e.Message)
+	if message != "" {
+		payload["message"] = message
 	}
 	if e.Status != nil {
 		payload["statusCode"] = *e.Status
@@ -887,8 +895,8 @@ func (r opencodeReader) runtimeErrorEvent(m opencodeMessageRow, e opencodeError,
 	if e.Status != nil {
 		fmt.Fprintf(&sb, " status=%d", *e.Status)
 	}
-	if text := sanitizeOpencodeErrorMessage(e.Message); text != "" {
-		sb.WriteString(": " + text)
+	if message != "" {
+		sb.WriteString(": " + message)
 	}
 	sb.WriteString("\n\n")
 

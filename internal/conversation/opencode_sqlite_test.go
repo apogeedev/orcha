@@ -462,8 +462,10 @@ func TestDrainOpencodeDBErrorPayloadAndSanitization(t *testing.T) {
 		t.Fatalf("payload = %v", p)
 	}
 	for _, m := range msgs {
-		if strings.Contains(m.PayloadJSON, "private-body") {
-			t.Errorf("payload of %s has the response body", m.Role)
+		for _, banned := range []string{"private-body", "sk-live"} {
+			if strings.Contains(m.PayloadJSON, banned) {
+				t.Errorf("payload of %s leaked %q: %s", m.Role, banned, m.PayloadJSON)
+			}
 		}
 	}
 	history := h.history()
@@ -526,6 +528,43 @@ func TestDrainOpencodeDBSanitizesFailedTools(t *testing.T) {
 	}
 }
 
+// A header and a multi-line body on the same line must both go, in history and
+// in every payload the viewer renders.
+func TestDrainOpencodeDBSanitizesMixedHeaderAndBody(t *testing.T) {
+	t.Parallel()
+	message := func(text string) string {
+		b, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	h := newOCHarness(t)
+	authErr := `{"type":"provider.auth","status":401,"retryAfterMs":2500,"message":` +
+		message(`Request failed, Authorization: Digest username="fixture-user", response="fixture-digest"`) + `}`
+	h.msg("a1", "assistant", 5, ocFailed(authErr))
+	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"error","input":{},"error":{"type":"tool.execution","message":`+
+		message("Request failed, Authorization: Basic fixture-credential; response body: {\n\"value\": \"fixture-private-body\"\n}")+`}}}`)
+	h.msg("i1", "idle", 7, ocIdle("failed", authErr))
+	msgs := h.want("tool_call", "tool_result", "turn_finish", "runtime_error")
+
+	for _, text := range []string{h.history(), msgs[0].PayloadJSON, msgs[1].PayloadJSON, msgs[3].PayloadJSON} {
+		for _, banned := range []string{"fixture-credential", "fixture-private-body", "fixture-user", "fixture-digest"} {
+			if strings.Contains(text, banned) {
+				t.Errorf("leaked %q: %s", banned, text)
+			}
+		}
+		if !strings.Contains(text, "Request failed") {
+			t.Errorf("diagnostic lost: %s", text)
+		}
+	}
+	p := payloadOf(t, msgs[3])
+	if p["message"] != "Request failed, Authorization: [redacted]" || p["name"] != "provider.auth" ||
+		p["statusCode"] != 401.0 || p["retryAfterMs"] != 2500.0 {
+		t.Errorf("runtime_error payload = %v", p)
+	}
+}
+
 func TestDrainOpencodeDBCompactionStates(t *testing.T) {
 	t.Parallel()
 	h := newOCHarness(t)
@@ -563,6 +602,29 @@ func TestDrainOpencodeDBUnknownTypesAreLoggedOnce(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "agent-switched") {
 		t.Errorf("known silent type was logged:\n%s", buf.String())
+	}
+}
+
+func TestDrainOpencodeDBUnknownItemDoesNotHoldBackTools(t *testing.T) {
+	// Cannot run in parallel: replaces the default logger.
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	h := newOCHarness(t)
+	h.msg("k1", "compaction", 4, `{"status":"completed","reason":"manual"}`)
+	h.msg("a1", "assistant", 5, ocRunning)
+	h.part("a1", 0, `{"type":"test-open-item"}`)
+	h.part("a1", 1, `{"type":"tool","id":"c1","name":"shell","state":{"status":"completed","input":{},"content":[{"type":"text","text":"ok"}]}}`)
+	h.want("compaction", "tool_call", "tool_result")
+	if got := h.capture().ByteOffset; got != 4 {
+		t.Fatalf("cursor = %d, want 4 while the message is open", got)
+	}
+	h.msg("a1", "assistant", 5, ocStop)
+	h.want("compaction", "tool_call", "tool_result", "turn_finish")
+	if n := strings.Count(buf.String(), "type=test-open-item"); n != 1 {
+		t.Errorf("unknown item logged %d times, want 1:\n%s", n, buf.String())
 	}
 }
 
@@ -746,6 +808,24 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 			in:     `request failed {"response_body": "leak-me"}`,
 			banned: []string{"leak-me"},
 			wanted: []string{"request failed", "[redacted]"},
+		},
+		{
+			name:   "body marker after a header on the same line",
+			in:     "failed, Cookie: a=leak-a; response body: {\n\"v\": \"leak-b\"\n}",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"failed, Cookie: [redacted]"},
+		},
+		{
+			name:   "body marker split across lines",
+			in:     "failed\nresponse\nbody: leak-a",
+			banned: []string{"leak-a"},
+			wanted: []string{"failed [redacted]"},
+		},
+		{
+			name:   "request body dropped",
+			in:     `failed {\"requestBody\": {\"v\": \"leak-a\"}}`,
+			banned: []string{"leak-a"},
+			wanted: []string{"failed", "[redacted]"},
 		},
 		{
 			name:   "multiline collapsed",
