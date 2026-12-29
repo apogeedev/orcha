@@ -17,8 +17,8 @@ to your checkout.
 - **Go 1.22+**: `brew install go`
 - **tmux**: `brew install tmux`
 - **Claude Code CLI** (`claude`) on PATH — required to run agents:
-  https://claude.com/claude-code. `codex` and `opencode` are optional
-  alternative runtimes.
+  https://claude.com/claude-code. `codex` and `opencode` (2.0.0 or
+  later) are optional alternative runtimes.
 - **`bdd`**, the card-tracker CLI agents shell out to. Install it:
   ```bash
   go install github.com/apogeedev/bdd/cmd/bdd@latest

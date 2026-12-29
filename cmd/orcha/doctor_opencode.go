@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,18 @@ import (
 	"orcha/internal/agentcfg"
 	"orcha/internal/config"
 )
+
+// minOpenCodeVersion is the oldest OpenCode release whose CLI, API and database
+// orcha workers use.
+const minOpenCodeVersion = "2.0.0"
+
+const openCodeUpgradeHint = "upgrade to OpenCode 2.x (https://v2.opencode.ai/migrate-v1)"
+
+// openCodeServiceAdvice says why the shared service should be off and how to
+// turn it off. Orcha never changes the setting itself.
+const openCodeServiceAdvice = "orcha gives each worker a private server, but whenever the shared service starts it resumes sessions that were mid-turn in the common database, " +
+	"which can include a worker's, so two agents could edit one worktree; run 'opencode service set disabled true' " +
+	"(your own 'opencode' then uses private servers too, and device pairing is unavailable)"
 
 // checkOpenCode validates only explicitly configured OpenCode agents. Unlike
 // Claude and Codex, OpenCode has no implicit agent, so a project which does
@@ -70,45 +83,60 @@ func checkOpenCodeEnvironment(group *openCodeEnvironment) Result {
 	if err != nil {
 		return Result{Level: levelFail, Message: "opencode was not found on the configured PATH; install it with 'npm install -g opencode-ai'"}
 	}
-	if _, err := runOpenCode(binary, group.env, "--version"); err != nil {
+	versionOutput, err := runOpenCode(binary, group.env, "--version")
+	if err != nil {
 		return Result{Level: levelFail, Message: "'opencode --version' failed; reinstall OpenCode and verify it can run"}
+	}
+	level := levelOK
+	var messages []string
+	report := func(l checkLevel, message string) {
+		level = maxCheckLevel(level, l)
+		messages = append(messages, message)
+	}
+	// Stop at an older CLI: 1.x takes unknown subcommands as directories to open.
+	if version, ok := parseBDDVersion(versionOutput); !ok {
+		report(levelWarn, fmt.Sprintf("could not parse the output of 'opencode --version'; orcha needs OpenCode %s or later", minOpenCodeVersion))
+	} else if compareBDDVersions(version, minOpenCodeVersion) < 0 {
+		return Result{Level: levelFail, Message: fmt.Sprintf("OpenCode %s is too old, orcha needs %s or later; %s", version, minOpenCodeVersion, openCodeUpgradeHint)}
 	}
 
 	help, err := runOpenCode(binary, group.env, "--help")
 	if err != nil {
-		return Result{Level: levelFail, Message: "could not inspect 'opencode --help'; upgrade OpenCode to a version supporting the interactive TUI"}
+		return Result{Level: levelFail, Message: "could not inspect 'opencode --help'; " + openCodeUpgradeHint}
 	}
-	for _, flag := range []string{"--auto", "--session", "--model", "--hostname", "--port", "--mdns"} {
+	for _, flag := range []string{"--server", "--auto", "--session"} {
 		if !openCodeOptionAdvertised(help, flag) {
-			return Result{Level: levelFail, Message: fmt.Sprintf("'opencode' does not advertise %s; upgrade OpenCode to a version supporting orcha workers", flag)}
+			return Result{Level: levelFail, Message: fmt.Sprintf("'opencode' does not advertise %s; %s", flag, openCodeUpgradeHint)}
 		}
 	}
 
-	dbOutput, err := runOpenCode(binary, group.env, "db", "path")
-	if err != nil {
-		return Result{Level: levelFail, Message: "'opencode db path' failed; run 'opencode' once to initialize its database"}
-	}
-	level := levelOK
-	var messages []string
-	dbPath := strings.TrimSpace(dbOutput)
-	if dbPath == "" {
-		level = levelFail
-		messages = append(messages, "'opencode db path' returned no path; run 'opencode' once to initialize its database")
-	} else if err := usableOpenCodeDB(dbPath); err != nil {
-		if os.IsNotExist(err) {
-			level = levelWarn
-			messages = append(messages, "OpenCode database has not been created yet; run 'opencode' once to initialize it")
-		} else {
-			level = levelFail
-			messages = append(messages, "OpenCode database is not readable; fix its ownership or permissions, then run 'opencode db path'")
-		}
+	// Reading the setting does not start the service.
+	if disabled, err := runOpenCode(binary, group.env, "service", "get", "disabled"); err != nil {
+		report(levelWarn, "could not confirm that the shared OpenCode service is disabled ('opencode service get disabled' failed); "+openCodeServiceAdvice)
+	} else if strings.TrimSpace(disabled) != "true" {
+		report(levelWarn, "the shared OpenCode service is not disabled; "+openCodeServiceAdvice)
 	}
 
-	models, modelsErr := runOpenCode(binary, group.env, "models")
+	// Commands that need a server get --standalone, a private one which exits
+	// with the command. Without it they would start the shared service.
+	models, modelsErr := runOpenCode(binary, group.env, "models", "--standalone")
 	if modelsErr != nil {
-		level = maxCheckLevel(level, levelWarn)
-		messages = append(messages, "could not list OpenCode models; run 'opencode models' and verify configured provider/model entries")
+		report(levelWarn, "could not list OpenCode models; run 'opencode models --standalone' and verify configured provider/model entries")
 	}
+
+	// Checked after the models because that command creates a missing database.
+	dbOutput, err := runOpenCode(binary, group.env, "debug", "paths", "db")
+	dbPath := strings.TrimSpace(dbOutput)
+	if err != nil {
+		report(levelFail, "'opencode debug paths db' failed; "+openCodeUpgradeHint)
+	} else if !filepath.IsAbs(dbPath) {
+		report(levelFail, "'opencode debug paths db' did not report a file; orcha reads worker sessions from that database, so check OPENCODE_DB")
+	} else if err := usableOpenCodeDB(dbPath); os.IsNotExist(err) {
+		report(levelWarn, "OpenCode database has not been created yet; run 'opencode --standalone' once to initialize it")
+	} else if err != nil {
+		report(levelFail, "OpenCode database is not readable; fix the ownership or permissions of the file shown by 'opencode debug paths db'")
+	}
+
 	providers := make([]string, 0, len(group.providers))
 	for provider := range group.providers {
 		providers = append(providers, provider)
@@ -119,18 +147,16 @@ func checkOpenCodeEnvironment(group *openCodeEnvironment) Result {
 			advertisedModels := openCodeModels(models)
 			for _, model := range uniqueStrings(group.providers[provider]) {
 				if !advertisedModels[model] {
-					level = levelFail
-					messages = append(messages, fmt.Sprintf("configured OpenCode model %q is absent from 'opencode models'; configure it or choose an advertised model", model))
+					report(levelFail, fmt.Sprintf("configured OpenCode model %q is absent from 'opencode models --standalone'; configure it or choose an advertised model", model))
 				}
 			}
 		}
 		if !openCodeAuthPlausible(binary, group.env, provider) {
-			level = maxCheckLevel(level, levelWarn)
-			messages = append(messages, fmt.Sprintf("could not confirm credentials for OpenCode provider %q; run 'opencode auth list' or configure that provider's credentials", provider))
+			report(levelWarn, fmt.Sprintf("could not confirm credentials for OpenCode provider %q; run 'opencode auth list --standalone' or configure that provider's credentials", provider))
 		}
 	}
 	if len(messages) == 0 {
-		return Result{Level: levelOK, Message: "OpenCode CLI, database, models, and credentials are ready"}
+		return Result{Level: levelOK, Message: "OpenCode CLI, service setting, database, models, and credentials are ready"}
 	}
 	return Result{Level: level, Message: strings.Join(messages, "; ")}
 }
@@ -139,7 +165,7 @@ var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 
 // openCodeOptionAdvertised recognizes an option as its own help token. A
 // substring check would incorrectly accept options such as --automatic for
-// --auto or --model-file for --model.
+// --auto or --session-list for --session.
 func openCodeOptionAdvertised(help, option string) bool {
 	for _, field := range strings.Fields(ansiEscapeRE.ReplaceAllString(help, "")) {
 		field = strings.Trim(field, ",;:()[]{}")
@@ -214,10 +240,12 @@ func findExecutable(name, path string) (string, error) {
 	return "", exec.ErrNotFound
 }
 
+// runOpenCode returns only standard output, so that a diagnostic on standard
+// error is not taken for part of a path, setting or model list.
 func runOpenCode(binary string, env []string, args ...string) (string, error) {
 	cmd := exec.Command(binary, args...) //nolint:gosec // binary is discovered from configured PATH
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output()
 	return string(out), err
 }
 
@@ -245,8 +273,19 @@ func openCodeProvider(model string) string {
 }
 
 func openCodeAuthPlausible(binary string, env []string, provider string) bool {
-	if output, err := runOpenCode(binary, env, "auth", "list"); err == nil && strings.Contains(strings.ToLower(output), strings.ToLower(provider)) {
-		return true
+	// The default format shows only display names, such as "Amazon Bedrock" for
+	// amazon-bedrock.
+	if output, err := runOpenCode(binary, env, "auth", "list", "--standalone", "--format", "json"); err == nil {
+		var integrations []struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(output), &integrations) == nil {
+			for _, integration := range integrations {
+				if strings.EqualFold(integration.ID, provider) {
+					return true
+				}
+			}
+		}
 	}
 	provider = strings.ToUpper(strings.NewReplacer("-", "_", ".", "_", "/", "_").Replace(provider))
 	for _, item := range env {

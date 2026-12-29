@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,11 +26,12 @@ func writeFakeOpenCode(t *testing.T, dir string) string {
 	const script = `#!/bin/sh
 if [ -n "$OPENCODE_COUNT" ]; then echo "$*" >> "$OPENCODE_COUNT"; fi
 case "$1 $2" in
-  "--version ") echo "OpenCode 1.18.23" ;;
+  "--version ") echo "${OPENCODE_VERSION:-opencode v2.7.0}" ;;
   "--help ") echo "$OPENCODE_HELP" ;;
-  "db path") echo "$OPENCODE_DB" ;;
-  "auth list") echo "$OPENCODE_AUTH" ;;
-  "models ") echo "$OPENCODE_MODELS" ;;
+  "service get") echo "${OPENCODE_SERVICE_DISABLED-true}"; [ -n "${OPENCODE_SERVICE_DISABLED-true}" ] ;;
+  "debug paths") echo "a diagnostic" >&2; echo "$OPENCODE_DB" ;;
+  "auth list") echo "[{\"id\":\"$OPENCODE_AUTH\",\"name\":\"Display Name\"}]" ;;
+  "models --standalone") echo "$OPENCODE_MODELS" ;;
   *) exit 2 ;;
 esac
 `
@@ -82,7 +84,7 @@ func TestCheckOpenCodeDiagnostics(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
 `)
@@ -107,7 +109,7 @@ func TestCheckOpenCodeMissingDBWarnsAndNeverLeaksSecrets(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+filepath.Join(dir, "missing.db")+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       ACME_API_KEY: `+secret+`
 `)
@@ -139,7 +141,7 @@ func TestCheckOpenCodeDeduplicatesSharedEnvironment(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
       OPENCODE_COUNT: `+countPath+`
@@ -149,7 +151,7 @@ func TestCheckOpenCodeDeduplicatesSharedEnvironment(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
       OPENCODE_COUNT: `+countPath+`
@@ -162,8 +164,8 @@ func TestCheckOpenCodeDeduplicatesSharedEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(strings.TrimSpace(string(calls)), "\n") + 1; got != 5 {
-		t.Fatalf("OpenCode invocation count = %d, want 5 (one environment)", got)
+	if got := strings.Count(strings.TrimSpace(string(calls)), "\n") + 1; got != 6 {
+		t.Fatalf("OpenCode invocation count = %d, want 6 (one environment)", got)
 	}
 }
 
@@ -186,11 +188,11 @@ func TestCheckOpenCodeReportsCapabilityModelAndAuthProblems(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: other/model
 `)
 	result := checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models'") {
+	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models --standalone'") {
 		t.Fatalf("result = %+v, want missing model failure", result)
 	}
 
@@ -227,7 +229,7 @@ func TestCheckOpenCodeRejectsNearCollisionCapabilitiesAndModels(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --automatic --model-file --titlecase --session-list
+      OPENCODE_HELP: --server --automatic --session-list
       OPENCODE_MODELS: acme/model-one-preview
       OPENCODE_AUTH: acme
 `)
@@ -241,12 +243,12 @@ func TestCheckOpenCodeRejectsNearCollisionCapabilitiesAndModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = []byte(strings.Replace(string(data), "--automatic --model-file --titlecase --session-list", "--auto --session --model --hostname --port --mdns", 1))
+	data = []byte(strings.Replace(string(data), "--server --automatic --session-list", "--server --auto --session", 1))
 	if err := os.WriteFile(configPath, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	result = checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models'") {
+	if result.Level != levelFail || !strings.Contains(result.Message, "absent from 'opencode models --standalone'") {
 		t.Fatalf("result = %+v, want exact model failure", result)
 	}
 }
@@ -269,13 +271,108 @@ func TestCheckOpenCodeInaccessibleDBFails(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
 `)
 	result := checkOpenCode(dir)
 	if result.Level != levelFail || !strings.Contains(result.Message, "database is not readable") {
 		t.Fatalf("result = %+v, want inaccessible database failure", result)
+	}
+}
+
+// checkFakeOpenCode runs the check for one otherwise healthy agent with extra
+// environment entries, and returns the CLI calls it made.
+func checkFakeOpenCode(t *testing.T, model string, envs map[string]string) (Result, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFakeOpenCode(t, dir)
+	countPath := filepath.Join(dir, "calls")
+	dbPath := filepath.Join(dir, "opencode.db")
+	if err := os.WriteFile(dbPath, []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provider, _, _ := strings.Cut(model, "/")
+	all := map[string]string{
+		"PATH":            dir,
+		"OPENCODE_DB":     dbPath,
+		"OPENCODE_HELP":   "--server --auto --session",
+		"OPENCODE_MODELS": model,
+		"OPENCODE_AUTH":   provider,
+		"OPENCODE_COUNT":  countPath,
+	}
+	for key, value := range envs {
+		all[key] = value
+	}
+	config := "agents:\n  - name: opencode\n    model: " + model + "\n    reviewer: claude\n    envs:\n"
+	for key, value := range all {
+		config += fmt.Sprintf("      %s: %q\n", key, value)
+	}
+	writeOpenCodeConfig(t, dir, config)
+	result := checkOpenCode(dir)
+	calls, err := os.ReadFile(countPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result, strings.Split(strings.TrimSpace(string(calls)), "\n")
+}
+
+func TestCheckOpenCodeVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		level   checkLevel
+		message string
+	}{
+		{"opencode v2.7.0", levelOK, "ready"},
+		{"2.0.0", levelOK, "ready"},
+		{"10.0.0", levelOK, "ready"},
+		{"1.99.9", levelFail, "https://v2.opencode.ai/migrate-v1"},
+		{"opencode v1.4.0", levelFail, "upgrade to OpenCode 2.x"},
+		{"local build", levelWarn, "could not parse"},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			result, calls := checkFakeOpenCode(t, "acme/model-one", map[string]string{"OPENCODE_VERSION": tc.version})
+			if result.Level != tc.level || !strings.Contains(result.Message, tc.message) {
+				t.Fatalf("result = %+v, want level %v and %q", result, tc.level, tc.message)
+			}
+			if tc.level == levelFail && len(calls) != 1 {
+				t.Fatalf("calls = %q, want only --version on an unsupported CLI", calls)
+			}
+		})
+	}
+}
+
+func TestCheckOpenCodeSharedServiceWarning(t *testing.T) {
+	// The fake CLI fails the lookup when the value is empty.
+	for name, value := range map[string]string{"enabled": "false", "unknown": ""} {
+		t.Run(name, func(t *testing.T) {
+			result, _ := checkFakeOpenCode(t, "acme/model-one", map[string]string{"OPENCODE_SERVICE_DISABLED": value})
+			if result.Level != levelWarn {
+				t.Fatalf("result = %+v, want warning", result)
+			}
+			for _, want := range []string{"private server", "two agents could edit one worktree", "'opencode service set disabled true'", "pairing"} {
+				if !strings.Contains(result.Message, want) {
+					t.Errorf("message %q does not mention %q", result.Message, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckOpenCodeMatchesCredentialsByProviderID(t *testing.T) {
+	if result, _ := checkFakeOpenCode(t, "some-cloud/model-one", nil); result.Level != levelOK {
+		t.Fatalf("result = %+v, want OK", result)
+	}
+	result, _ := checkFakeOpenCode(t, "some-cloud/model-one", map[string]string{"OPENCODE_AUTH": "some-cloud-eu"})
+	if result.Level != levelWarn || !strings.Contains(result.Message, "could not confirm credentials") {
+		t.Fatalf("result = %+v, want credentials warning", result)
+	}
+}
+
+func TestCheckOpenCodeRejectsInMemoryDB(t *testing.T) {
+	result, _ := checkFakeOpenCode(t, "acme/model-one", map[string]string{"OPENCODE_DB": ":memory:"})
+	if result.Level != levelFail || !strings.Contains(result.Message, "OPENCODE_DB") {
+		t.Fatalf("result = %+v, want database failure", result)
 	}
 }
 
@@ -298,23 +395,30 @@ func TestDoctorFixDoesNotMutateOpenCode(t *testing.T) {
     envs:
       PATH: `+binDir+`
       OPENCODE_DB: `+dbPath+`
-      OPENCODE_HELP: --auto --session --model --hostname --port --mdns
+      OPENCODE_HELP: --server --auto --session
       OPENCODE_MODELS: acme/model-one
       OPENCODE_AUTH: acme
+      OPENCODE_SERVICE_DISABLED: "false"
       OPENCODE_COUNT: `+countPath+`
 `)
 	chdir(t, dir)
 	saved := doctorChecks
 	t.Cleanup(func() { doctorChecks = saved })
 	doctorChecks = []Check{{Name: "OpenCode worker environments", Run: checkOpenCode}}
-	if err := runDoctor([]string{"--fix"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+	var stdout bytes.Buffer
+	if err := runDoctor([]string{"--fix"}, &stdout, &bytes.Buffer{}); err != nil {
 		t.Fatalf("runDoctor --fix: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "opencode service set disabled true") {
+		t.Fatalf("output = %q, want the command to disable the service", stdout.String())
 	}
 	calls, err := os.ReadFile(countPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Split(strings.TrimSpace(string(calls)), "\n"), []string{"--version", "--help", "db path", "models", "auth list"}; !sameStrings(got, want) {
+	if got, want := strings.Split(strings.TrimSpace(string(calls)), "\n"), []string{
+		"--version", "--help", "service get disabled", "models --standalone", "debug paths db", "auth list --standalone --format json",
+	}; !sameStrings(got, want) {
 		t.Fatalf("OpenCode calls = %q, want diagnostic-only calls %q", got, want)
 	}
 }

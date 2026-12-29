@@ -142,44 +142,91 @@ opencode-family agents have no built-in default. Each one must be declared in `a
 - `model` is required, for example `llamacoder/qwen3-coder-next` or `anthropic/claude-sonnet-4`. orcha refuses to start if it is missing.
 - `reviewer` is required. orcha refuses to start if it is missing.
 - `permission_mode` accepts only `yolo`, which maps to OpenCode's `--auto` permission flag.
-- `effort` is optional. Orcha sends it as the kickoff request's `variant` field. Use a value supported by the selected OpenCode provider and model.
+- `effort` is optional. Orcha sets it as the model variant of the worker's session. Use a value supported by the selected OpenCode provider and model.
 
-Workers use OpenCode's persistent TUI, verified with OpenCode 1.19.6. For a new
-worker, orcha briefly runs `opencode serve` to create a session titled with an
-opaque correlation ID. It then opens that session in tmux with
-`opencode --session <id> --auto --model <provider/model>`. Continuations open
-the existing session directly and keep its title.
+Workers need **OpenCode 2.0.0 or later**. OpenCode 1.x is not supported; see
+[OpenCode's migration guide](https://v2.opencode.ai/migrate-v1). Orcha does not
+continue sessions it started under 1.x; those cards get a fresh launch.
 
-Orcha waits for the TUI's auto-mode composer, submits the kickoff text verbatim
-through OpenCode's local API, and verifies the user turn in the OpenCode
-database. The composer stays available for follow-up messages.
+### How OpenCode workers run
 
-This launch requires tmux pane capture and available TCP ports on
-`127.0.0.1`. Orcha binds the bootstrap and TUI API servers to loopback with
-mDNS disabled and sets `OPENCODE_SERVER_USERNAME` and
-`OPENCODE_SERVER_PASSWORD` for those processes using a generated password.
-Set `dispatch.ready-timeout` to give the worker and dispatcher the same
-readiness budget. Without that setting, OpenCode workers get 30 seconds and
-other workers get 5 seconds.
+Each worker has its own private OpenCode server, which runs as long as the
+worker does:
+
+1. Orcha runs `opencode serve --hostname 127.0.0.1 --port 0` in the worker's
+   tmux window. The server picks a free port and generates its own password.
+2. Through the server's API, orcha creates a session in the worktree, titled
+   with an opaque correlation ID and set to the configured model and variant.
+   A continuation keeps the existing session and its title, and sets its model
+   and variant again.
+3. Orcha opens OpenCode's persistent TUI on that session with
+   `opencode --server <url> --auto --session <id>`. The password is passed in
+   the TUI's environment. It is not in the command line, nor in the environment
+   of the shell commands the agent runs.
+4. When the TUI's auto-mode composer appears, orcha submits the kickoff text
+   verbatim through the API and verifies the user turn in the OpenCode
+   database. The composer stays available for follow-up messages.
+
+The server stops when the TUI exits or the window is closed, and the TUI stops
+if the server exits. The launch requires tmux pane capture and an available TCP
+port on `127.0.0.1`. Set `dispatch.ready-timeout` to give the worker and
+dispatcher the same readiness budget. Without that setting, OpenCode workers get
+30 seconds and other workers get 5 seconds.
+
+OpenCode 2.x has todos off by default, so its todo list is normally empty in the
+dashboard. Turning on OpenCode's experimental `todo` setting does not fill it,
+because orcha does not read OpenCode's todos.
+
+### Disable the shared OpenCode service
+
+By default, `opencode` commands share one background service per user account.
+Orcha's workers do not use it, and we recommend disabling it:
+
+```bash
+opencode service set disabled true
+```
+
+All OpenCode servers of a user share one database by default. Whenever the
+shared service starts, it resumes sessions that were mid-turn in that database.
+These can include a worker's session, so two agents could edit one worktree.
+
+The trade-off is that your own `opencode` then uses private servers too, and
+device pairing, which needs the shared service, is unavailable. The command also
+stops the service if it is running. To go back, run
+`opencode service unset disabled`.
+
+`orcha doctor` warns while the service is not disabled. Orcha never changes this
+setting, including under `orcha doctor --fix`. If an agent's `envs` change where
+OpenCode keeps its configuration, such as `HOME` or `XDG_CONFIG_HOME`, run the
+command with the same values.
 
 ### OpenCode doctor diagnostics
 
 When at least one opencode-family agent is configured, `orcha doctor` runs the
-OpenCode CLI with that agent's `envs` applied. It verifies `opencode --version`,
-the TUI flags shown by `opencode --help`, `opencode db path`, and the
-configured model in `opencode models`; it never refreshes models or changes
-provider settings. `orcha doctor --fix` also makes no OpenCode changes.
+OpenCode CLI with that agent's `envs` applied. It checks the version, the TUI
+flags orcha uses (`--server`, `--auto` and `--session`), the shared service
+setting, the configured models, the database and the provider credentials. It
+never starts the shared service: commands that need a server run with
+`--standalone`, which uses a private server that exits with the command.
+`orcha doctor --fix` makes no OpenCode changes.
 
 - If OpenCode is missing, install it with `npm install -g opencode-ai` and run
   `opencode --version`.
-- If the TUI flags are missing, upgrade OpenCode, then run `opencode --help`.
-- If the database does not exist, run `opencode` once; if it is inaccessible,
-  correct its ownership or permissions and confirm with `opencode db path`.
-- If a configured model is absent, run `opencode models` and either configure
-  the provider/model there or update `agents[].model` to an advertised entry.
-- If authentication cannot be confirmed, run `opencode auth list` and use the
-  provider's OpenCode login/configuration flow (or supply its credential via
-  that agent's `envs`).
+- If the version is below 2.0.0 or a TUI flag is missing, upgrade to
+  OpenCode 2.x.
+- If the shared service is not disabled, see
+  [Disable the shared OpenCode service](#disable-the-shared-opencode-service).
+- If a configured model is absent, run `opencode models --standalone` and either
+  configure the provider/model there or update `agents[].model` to an advertised
+  entry.
+- If the database does not exist, run `opencode --standalone` once; if it is
+  inaccessible, correct the ownership or permissions of the file shown by
+  `opencode debug paths db`.
+- If authentication cannot be confirmed, run `opencode auth list --standalone`
+  and use `opencode auth login` (or supply the credential via that agent's
+  `envs`). The list does not include API keys set in OpenCode's configuration
+  file, so you can ignore the warning for such a provider, or for one that needs
+  no credentials.
 
 ## Workspace location
 
