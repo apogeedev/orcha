@@ -4,114 +4,99 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
 
+const (
+	fakeOpenCodeSession = "ses_fixture"
+	fakeOpenCodePrompt  = "--Read  example.txt.\nSecond line with 'quotes', `ticks` && $symbols.\n"
+)
+
 func TestRunOpencodeWorkerSubmitsKickoff(t *testing.T) {
-	for _, name := range []string{"new session", "resume session"} {
-		t.Run(name, func(t *testing.T) {
-			tmux := fakeOpenCodeCommands(t)
-			cwd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			const prompt = "--Read  example.txt.\nSecond line with 'quotes' and $symbols.\n"
-			const title = "opaque/session title"
-			const sessionID = "ses_fixture"
-			resume := name == "resume session"
-			opts := LaunchOptions{CorrelationID: title, Model: "fixture/vendor/model", Effort: "high", OpencodeReadyTimeout: 5 * time.Second}
-			if resume {
-				opts.OpencodeSessionID = sessionID
-			}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "opaque/session title"
+	createBody := func(model string) string {
+		return fmt.Sprintf(`{"title":%q,"location":{"directory":%q}%s}`, title, cwd, model)
+	}
+	promptBody, err := json.Marshal(map[string]string{"text": fakeOpenCodePrompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionPath = "/api/session/" + fakeOpenCodeSession
+	submit := openCodeCall{"POST", sessionPath + "/prompt", string(promptBody)}
 
-			type call struct {
-				method, path, directory, username, password, contentType string
-				authenticated                                            bool
-				body                                                     json.RawMessage
+	for _, tc := range []struct {
+		name string
+		opts LaunchOptions
+		want []openCodeCall
+	}{
+		{
+			name: "new session, model with several slashes",
+			opts: LaunchOptions{CorrelationID: title, Model: "openrouter/vendor/name", Effort: "high"},
+			want: []openCodeCall{{"POST", "/api/session", createBody(`,"model":{"providerID":"openrouter","id":"vendor/name","variant":"high"}`)}, submit},
+		},
+		{
+			name: "new session, no variant",
+			opts: LaunchOptions{CorrelationID: title, Model: "fixture/model"},
+			want: []openCodeCall{{"POST", "/api/session", createBody(`,"model":{"providerID":"fixture","id":"model"}`)}, submit},
+		},
+		{
+			name: "new session, no model",
+			opts: LaunchOptions{CorrelationID: title, Effort: "high"},
+			want: []openCodeCall{{"POST", "/api/session", createBody("")}, submit},
+		},
+		{
+			name: "continuation",
+			opts: LaunchOptions{OpencodeSessionID: fakeOpenCodeSession, Model: "fixture/vendor/model", Effort: "high"},
+			want: []openCodeCall{{"POST", sessionPath + "/model", `{"model":{"providerID":"fixture","id":"vendor/model","variant":"high"}}`}, submit},
+		},
+		{
+			name: "continuation, no model",
+			opts: LaunchOptions{OpencodeSessionID: fakeOpenCodeSession},
+			want: []openCodeCall{submit},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeOpenCode(t)
+			fake.starting.Store(2)
+			worker := fake.run(t, context.Background(), tc.opts)
+			var got []openCodeCall
+			for range tc.want {
+				got = append(got, fake.nextCall(t, worker))
 			}
-			calls := make(chan call, 4)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body json.RawMessage
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Errorf("decode request: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				user, password, ok := r.BasicAuth()
-				calls <- call{r.Method, r.URL.Path, r.URL.Query().Get("directory"), user, password, r.Header.Get("Content-Type"), ok, body}
-				if r.URL.Path == "/session" {
-					fmt.Fprintf(w, `{"id":%q}`, sessionID)
-				} else {
-					w.WriteHeader(http.StatusNoContent)
-				}
-			}))
-			defer server.Close()
-			t.Setenv("FAKE_OPENCODE_API", server.URL)
-
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-			defer cancel()
-			done := make(chan struct{})
-			exited := make(chan error, 1)
-			go func() {
-				defer close(done)
-				exited <- RunOpencodeWorker(ctx, opts, prompt, tmux)
-			}()
-			defer func() {
-				cancel()
-				<-done
-			}()
-			nextCall := func(path string) call {
-				t.Helper()
-				select {
-				case req := <-calls:
-					if req.path != path || req.method != http.MethodPost {
-						t.Fatalf("request = %s %s, want POST %s", req.method, req.path, path)
-					}
-					if req.directory != cwd || !req.authenticated || req.username != "opencode" || req.password == "" || req.contentType != "application/json" {
-						t.Fatal("request missing the expected directory, JSON content type, or generated Basic Auth")
-					}
-					return req
-				case err := <-exited:
-					t.Fatalf("worker exited before request to %s: %v", path, err)
-				case <-ctx.Done():
-					t.Fatalf("timed out waiting for request to %s", path)
-				}
-				return call{}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("API calls:\n got %q\nwant %q", got, tc.want)
 			}
-
-			var password string
-			if !resume {
-				create := nextCall("/session")
-				var data struct{ Title string }
-				if err := json.Unmarshal(create.body, &data); err != nil || data.Title != title {
-					t.Fatalf("create payload = %s, want title %q (decode error: %v)", create.body, title, err)
-				}
-				password = create.password
+			if left := fake.starting.Load(); left >= 0 {
+				t.Fatalf("session API used before the server was ready (%d pending 503s)", left)
 			}
-			submit := nextCall("/session/" + sessionID + "/prompt_async")
-			if password != "" && password != submit.password {
-				t.Fatal("bootstrap and prompt requests used different passwords")
+			if args, want := fake.read(t, "serve.args"), "serve --hostname 127.0.0.1 --port 0"; args != want {
+				t.Fatalf("server args = %q, want %q", args, want)
 			}
-			var got openCodePrompt
-			if err := json.Unmarshal(submit.body, &got); err != nil {
-				t.Fatal(err)
+			if args, want := fake.read(t, "tui.args"), "--server "+fake.url+" --auto --session "+fakeOpenCodeSession; args != want {
+				t.Fatalf("TUI args = %q, want %q", args, want)
 			}
-			wantModel := openCodeModel{ProviderID: "fixture", ModelID: "vendor/model"}
-			wantParts := []openCodeText{{Type: "text", Text: prompt}}
-			if got.Model == nil || *got.Model != wantModel || got.Variant != "high" || !slices.Equal(got.Parts, wantParts) {
-				t.Fatalf("unexpected prompt payload: %s", submit.body)
+			fake.finishTUI(t)
+			if err := worker.wait(t); err != nil {
+				t.Fatalf("worker error after a clean TUI exit: %v", err)
+			}
+			fake.requireStopped(t)
+			if len(fake.calls) != 0 {
+				t.Fatalf("unexpected extra API call: %q", <-fake.calls)
 			}
 		})
 	}
@@ -128,115 +113,320 @@ func TestRunOpencodeWorkerStartupFailures(t *testing.T) {
 		})
 	}
 
-	t.Run("TUI exits before submission", func(t *testing.T) {
-		tmux := fakeOpenCodeCommands(t)
-		t.Setenv("FAKE_OPENCODE_MODE", "exit")
-		opts := LaunchOptions{OpencodeSessionID: "ses_fixture", OpencodeReadyTimeout: 5 * time.Second}
-		err := RunOpencodeWorker(context.Background(), opts, "kickoff", tmux)
-		if err == nil || !strings.Contains(err.Error(), "exited before kickoff submission") {
-			t.Fatalf("worker error = %v, want early TUI exit", err)
+	newSession := LaunchOptions{CorrelationID: "title", Model: "fixture/model"}
+	resume := LaunchOptions{OpencodeSessionID: fakeOpenCodeSession, Model: "fixture/model"}
+	const stderrNote = "OpenCode server stderr: fixture server note"
+	for _, tc := range []struct {
+		name, mode, failPath string
+		opts                 LaunchOptions
+		timeout              time.Duration
+		want                 []string
+		is                   error
+	}{
+		{name: "server exits early", mode: "serve-exit", opts: newSession,
+			want: []string{"wait for OpenCode server address", "OpenCode server exited: exit status 3", "fixture server failure"}},
+		{name: "no listening line", mode: "serve-silent", opts: newSession, timeout: 300 * time.Millisecond,
+			want: []string{"wait for OpenCode server address", stderrNote}, is: context.DeadlineExceeded},
+		{name: "never ready", failPath: "/api/info", opts: newSession, timeout: 500 * time.Millisecond,
+			want: []string{"wait for OpenCode server readiness", stderrNote}, is: context.DeadlineExceeded},
+		{name: "create rejected", failPath: "/api/session", opts: newSession,
+			want: []string{"create OpenCode session", "HTTP 503", stderrNote}},
+		{name: "model rejected", failPath: "/api/session/" + fakeOpenCodeSession + "/model", opts: resume,
+			want: []string{"set OpenCode session model", "HTTP 503", stderrNote}},
+		{name: "prompt rejected", failPath: "/api/session/" + fakeOpenCodeSession + "/prompt", opts: resume,
+			want: []string{"submit OpenCode kickoff", "HTTP 503", stderrNote}},
+		{name: "TUI exits before submission", mode: "tui-exit", opts: resume,
+			want: []string{"OpenCode TUI exited before kickoff submission", stderrNote}},
+		{name: "composer never appears", mode: "tui-blank", opts: resume, timeout: time.Second,
+			want: []string{"wait for OpenCode's auto-mode composer", stderrNote}, is: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeOpenCode(t)
+			fake.failPath = tc.failPath
+			t.Setenv("FAKE_OPENCODE_MODE", tc.mode)
+			if tc.timeout != 0 {
+				tc.opts.OpencodeReadyTimeout = tc.timeout
+			}
+			err := fake.run(t, context.Background(), tc.opts).wait(t)
+			if err == nil || (tc.is != nil && !errors.Is(err, tc.is)) {
+				t.Fatalf("worker error = %v, want %v", err, tc.is)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("worker error = %q, want it to contain %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "discarded prefix") || len(err.Error()) > 4400 {
+				t.Errorf("server stderr in the error is not bounded: %d bytes", len(err.Error()))
+			}
+			if password := fake.password.Load(); password != nil && strings.Contains(err.Error(), password.(string)) {
+				t.Error("worker error contains the server password")
+			}
+			fake.requireStopped(t)
+		})
+	}
+}
+
+func TestRunOpencodeWorkerStopsChildren(t *testing.T) {
+	opts := LaunchOptions{OpencodeSessionID: fakeOpenCodeSession}
+
+	t.Run("worker canceled during startup", func(t *testing.T) {
+		fake := newFakeOpenCode(t)
+		t.Setenv("FAKE_OPENCODE_MODE", "tui-blank")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		worker := fake.run(t, ctx, opts)
+		fake.pid(t, "tui.pid")
+		cancel()
+		if err := worker.wait(t); !errors.Is(err, context.Canceled) {
+			t.Fatalf("worker error = %v, want cancellation", err)
 		}
+		fake.requireStopped(t)
 	})
 
-	t.Run("composer timeout", func(t *testing.T) {
-		tmux := fakeOpenCodeCommands(t)
-		t.Setenv("FAKE_OPENCODE_MODE", "no-composer")
-		opts := LaunchOptions{OpencodeSessionID: "ses_fixture", OpencodeReadyTimeout: 200 * time.Millisecond}
-		err := RunOpencodeWorker(context.Background(), opts, "kickoff", tmux)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waiting for OpenCode's auto-mode composer") {
-			t.Fatalf("worker error = %v, want composer deadline", err)
+	// The command cancels the worker's context on SIGHUP and SIGTERM.
+	t.Run("worker canceled after kickoff", func(t *testing.T) {
+		fake := newFakeOpenCode(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		worker := fake.run(t, ctx, opts)
+		fake.nextCall(t, worker)
+		cancel()
+		if err := worker.wait(t); err == nil {
+			t.Fatal("canceled worker reported success")
 		}
+		fake.requireStopped(t)
 	})
 
-	t.Run("bootstrap stderr tail", func(t *testing.T) {
-		tmux := fakeOpenCodeCommands(t)
-		t.Setenv("FAKE_OPENCODE_MODE", "bootstrap-error")
-		opts := LaunchOptions{OpencodeReadyTimeout: 5 * time.Second}
-		err := RunOpencodeWorker(context.Background(), opts, "kickoff", tmux)
-		if err == nil || !strings.Contains(err.Error(), "did not report its listening address") ||
-			!strings.HasSuffix(err.Error(), "fixture bootstrap failure") ||
-			strings.Contains(err.Error(), "discarded prefix") || len(err.Error()) > 4300 {
-			t.Fatalf("worker error missing bounded bootstrap diagnostics: %v", err)
+	t.Run("server dies after kickoff", func(t *testing.T) {
+		fake := newFakeOpenCode(t)
+		worker := fake.run(t, context.Background(), opts)
+		fake.nextCall(t, worker)
+		if err := syscall.Kill(fake.pid(t, "serve.pid"), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
 		}
+		if err := worker.wait(t); err == nil || !strings.Contains(err.Error(), "OpenCode server exited: signal: killed") {
+			t.Fatalf("worker error = %v, want server exit", err)
+		}
+		fake.requireStopped(t)
 	})
 }
 
-func fakeOpenCodeCommands(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+func TestOpenCodeAddressWriter(t *testing.T) {
+	const listening = "server listening on http://127.0.0.1:4321\n"
+	for _, tc := range []struct {
+		name   string
+		writes []string
+		want   string
+	}{
+		{"split across writes", []string{"starting\nserver list", "ening on http://127.0.0.1:43", "21\nlater output"}, "http://127.0.0.1:4321"},
+		{"after an overlong line", []string{strings.Repeat("x", 10000), "\n" + listening}, "http://127.0.0.1:4321"},
+		{"only the first address", []string{listening + "server listening on http://127.0.0.1:1\n"}, "http://127.0.0.1:4321"},
+		{"incomplete line", []string{strings.TrimSpace(listening)}, ""},
+		{"not loopback", []string{"server listening on http://192.0.2.1:4321\n"}, ""},
+		{"invalid port", []string{"server listening on http://127.0.0.1:0\nserver listening on http://127.0.0.1:1@example.com\n"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address := make(chan string, 1)
+			w := &openCodeAddressWriter{address: address}
+			for _, data := range tc.writes {
+				if n, err := w.Write([]byte(data)); n != len(data) || err != nil {
+					t.Fatalf("Write = %d, %v; want %d, nil", n, err, len(data))
+				}
+			}
+			got := ""
+			if len(address) > 0 {
+				got = <-address
+			}
+			if got != tc.want {
+				t.Fatalf("address = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	t.Setenv("FAKE_OPENCODE_TEST_BINARY", binary)
+}
+
+type openCodeCall struct{ method, path, body string }
+
+// fakeOpenCode puts fake opencode and tmux commands on PATH. The fake server
+// process only announces the address of an HTTP server run by the test.
+type fakeOpenCode struct {
+	dir, url string
+	failPath string // always answered with 503
+	starting atomic.Int32
+	password atomic.Value
+	calls    chan openCodeCall
+}
+
+func newFakeOpenCode(t *testing.T) *fakeOpenCode {
+	t.Helper()
+	fake := &fakeOpenCode{dir: t.TempDir(), calls: make(chan openCodeCall, 8)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ := r.BasicAuth()
+		if raw, err := os.ReadFile(filepath.Join(fake.dir, "serve.password")); err != nil || user != "opencode" || password == "" || password != string(raw) {
+			t.Error("request lacks the generated server credentials")
+		}
+		fake.password.Store(password)
+		if r.URL.RawQuery != "" {
+			t.Errorf("unexpected query %q", r.URL.RawQuery)
+		}
+		if r.URL.Path == fake.failPath {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/info" {
+			if fake.starting.Add(-1) >= 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return
+		}
+		var body json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("%s %s is not a JSON request: %v", r.Method, r.URL.Path, err)
+		}
+		switch r.URL.Path {
+		case "/api/session":
+			fmt.Fprintf(w, `{"data":{"id":%q}}`, fakeOpenCodeSession)
+		case "/api/session/" + fakeOpenCodeSession + "/model":
+			w.WriteHeader(http.StatusNoContent)
+		}
+		fake.calls <- openCodeCall{r.Method, r.URL.Path, string(body)}
+	}))
+	t.Cleanup(server.Close)
+	fake.url = server.URL
+
+	t.Setenv("FAKE_OPENCODE_DIR", fake.dir)
+	t.Setenv("FAKE_OPENCODE_API", server.URL)
 	t.Setenv("FAKE_OPENCODE_MODE", "")
-	t.Setenv("FAKE_OPENCODE_TUI_READY", filepath.Join(dir, "ready"))
+	t.Setenv("OPENCODE_PASSWORD", "inherited")
 	t.Setenv("TMUX_PANE", "%8")
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", fake.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	const opencode = `#!/bin/sh
-if [ "$1" = serve ]; then
-	case "$FAKE_OPENCODE_MODE" in
-	bootstrap-error)
-		printf 'discarded prefix\n%5000s\nfixture bootstrap failure\n' x >&2
-		exit 1 ;;
-	esac
-	printf 'opencode server listening on %s\n' "$FAKE_OPENCODE_API"
+cd "$FAKE_OPENCODE_DIR" || exit 1
+kind=tui
+[ "$1" = serve ] && kind=serve
+printf %s "$*" >$kind.args
+printf %s "$OPENCODE_PASSWORD" >$kind.password
+echo $$ >$kind.tmp && mv $kind.tmp $kind.pid
+if [ $kind = serve ]; then
+	if [ "$FAKE_OPENCODE_MODE" = serve-exit ]; then
+		printf 'discarded prefix\n%5000s\nfixture server failure %s\n' x "$OPENCODE_PASSWORD" >&2
+		exit 3
+	fi
+	echo 'fixture server note' >&2
+	[ "$FAKE_OPENCODE_MODE" = serve-silent ] || echo "server listening on $FAKE_OPENCODE_API"
 	exec /bin/sleep 60
 fi
 case "$FAKE_OPENCODE_MODE" in
-	exit) exit 0 ;;
-	no-composer) exec /bin/sleep 60 ;;
+	tui-exit) exit 0 ;;
+	tui-blank) exec /bin/sleep 60 ;;
 esac
-exec "$FAKE_OPENCODE_TEST_BINARY" -test.run '^TestOpenCodeTUIHelper$' -- "$@"
+cmp -s serve.password tui.password || exit 4
+: >composer
+while [ ! -f finish ]; do /bin/sleep 0.05; done
 `
 	const tmux = `#!/bin/sh
 [ "$*" = 'capture-pane -p -t %8' ] || exit 1
-if [ -f "$FAKE_OPENCODE_TUI_READY" ]; then
-	printf '  auto · fixture model\n'
-fi
+[ ! -f "$FAKE_OPENCODE_DIR/composer" ] || printf '  Build auto · fixture model\n'
 `
 	for name, script := range map[string]string{"opencode": opencode, "tmux": tmux} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+		if err := os.WriteFile(filepath.Join(fake.dir, name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return filepath.Join(dir, "tmux")
+	return fake
 }
 
-// TestOpenCodeTUIHelper runs only as the fake OpenCode child. It binds the
-// requested TUI port and relays prompt requests to the test's HTTP server.
-func TestOpenCodeTUIHelper(t *testing.T) {
-	if os.Getenv("FAKE_OPENCODE_TEST_BINARY") == "" {
-		return
+type openCodeWorkerRun struct {
+	done chan struct{}
+	err  error
+}
+
+func (fake *fakeOpenCode) run(t *testing.T, ctx context.Context, opts LaunchOptions) *openCodeWorkerRun {
+	t.Helper()
+	if opts.OpencodeReadyTimeout == 0 {
+		opts.OpencodeReadyTimeout = 10 * time.Second
 	}
-	delimiter := slices.Index(os.Args, "--")
-	if delimiter < 0 {
-		t.Fatal("missing TUI argument separator")
+	ctx, cancel := context.WithCancel(ctx)
+	worker := &openCodeWorkerRun{done: make(chan struct{})}
+	go func() {
+		defer close(worker.done)
+		worker.err = RunOpencodeWorker(ctx, opts, fakeOpenCodePrompt, filepath.Join(fake.dir, "tmux"))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-worker.done
+	})
+	return worker
+}
+
+func (worker *openCodeWorkerRun) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case <-worker.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting for the worker to exit")
 	}
-	flags := flag.NewFlagSet("fake OpenCode TUI", flag.ContinueOnError)
-	host := flags.String("hostname", "", "")
-	port := flags.String("port", "", "")
-	session := flags.String("session", "", "")
-	model := flags.String("model", "", "")
-	auto := flags.Bool("auto", false, "")
-	noMDNS := flags.Bool("no-mdns", false, "")
-	args := os.Args[delimiter+1:]
-	if err := flags.Parse(args); err != nil {
-		t.Fatal(err)
+	return worker.err
+}
+
+func (fake *fakeOpenCode) nextCall(t *testing.T, worker *openCodeWorkerRun) openCodeCall {
+	t.Helper()
+	select {
+	case call := <-fake.calls:
+		return call
+	case <-worker.done:
+		t.Fatalf("worker exited before the expected API call: %v", worker.err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting for an API call")
 	}
-	if *host != "127.0.0.1" || *session != "ses_fixture" || *model != "fixture/vendor/model" || !*auto || !*noMDNS {
-		t.Fatalf("unexpected TUI args: %q", args)
-	}
-	target, err := url.Parse(os.Getenv("FAKE_OPENCODE_API"))
+	return openCodeCall{}
+}
+
+func (fake *fakeOpenCode) read(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(fake.dir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(*host, *port))
-	if err != nil {
+	return string(raw)
+}
+
+func (fake *fakeOpenCode) finishTUI(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(fake.dir, "finish"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(os.Getenv("FAKE_OPENCODE_TUI_READY"), nil, 0600); err != nil {
-		t.Fatal(err)
+}
+
+// pid waits for a fake process to start and returns its process ID.
+func (fake *fakeOpenCode) pid(t *testing.T, name string) int {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if raw, err := os.ReadFile(filepath.Join(fake.dir, name)); err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", name)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal(http.Serve(listener, httputil.NewSingleHostReverseProxy(target)))
+}
+
+// requireStopped checks the processes that were started. The worker reaps its
+// children before returning, so a surviving process ID means a leak.
+func (fake *fakeOpenCode) requireStopped(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"serve.pid", "tui.pid"} {
+		if _, err := os.Stat(filepath.Join(fake.dir, name)); name == "tui.pid" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := syscall.Kill(fake.pid(t, name), 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("%s is still running after the worker returned (kill: %v)", name, err)
+		}
+	}
 }

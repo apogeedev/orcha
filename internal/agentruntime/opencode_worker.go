@@ -1,7 +1,6 @@
 package agentruntime
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -9,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,27 +25,59 @@ const OpencodeWorkerCommand = "_opencode-worker"
 // submission, and the dispatcher's database ingestion and readiness polls.
 const DefaultOpencodeReadyTimeout = 30 * time.Second
 
-// RunOpencodeWorker opens OpenCode's persistent TUI and submits the initial
-// turn through its local API. On OpenCode 1.19.6, "run --interactive" exits
-// after one turn, and the TUI has no title or variant flags. The API also
-// preserves prompt text verbatim when resuming, where the TUI ignores --prompt.
-func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBinary string) error {
-	payload := openCodePrompt{Variant: opts.Effort, Parts: []openCodeText{{Type: "text", Text: prompt}}}
-	if opts.Model != "" {
-		provider, model, ok := strings.Cut(opts.Model, "/")
-		if !ok || provider == "" || model == "" {
-			return fmt.Errorf("invalid OpenCode model %q", opts.Model)
-		}
-		payload.Model = &openCodeModel{ProviderID: provider, ModelID: model}
-	}
+// openCodeStopDelay bounds a graceful shutdown before a child is killed. It
+// also bounds waiting for output pipes inherited by a child's own children.
+const openCodeStopDelay = 2 * time.Second
 
+// RunOpencodeWorker runs a private OpenCode server for the life of the worker,
+// attaches the persistent TUI to it, and submits the initial turn through its
+// API. The server is not shared because a shared one would keep a turn running
+// after the worker's window is killed. The API sets the session title and model
+// variant, which have no TUI flags, and preserves the prompt text verbatim.
+func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBinary string) (resultErr error) {
+	model, err := parseOpenCodeModel(opts.Model, opts.Effort)
+	if err != nil {
+		return err
+	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
+	timeout := opts.OpencodeReadyTimeout
+	if timeout <= 0 {
+		timeout = DefaultOpencodeReadyTimeout
+	}
+	password := rand.Text()
+	env := append(os.Environ(), "OPENCODE_PASSWORD="+password)
+
+	server, err := startOpenCodeServer(ctx, env)
+	if err != nil {
+		return fmt.Errorf("start OpenCode server: %w", err)
+	}
+	includeStderr := true
+	defer func() {
+		server.stop()
+		if resultErr == nil || !includeStderr {
+			return
+		}
+		tail := strings.ReplaceAll(strings.TrimSpace(string(server.stderr)), password, "[redacted]")
+		if tail != "" {
+			resultErr = fmt.Errorf("%w; OpenCode server stderr: %s", resultErr, tail)
+		}
+	}()
+	startup, stopStartup := context.WithTimeout(server.ctx, timeout)
+	defer stopStartup()
+	// A canceled startup fails whichever step is in progress. Report why it was
+	// canceled, such as the server exiting, rather than the cancellation.
+	failed := func(step string, err error) error {
+		if cause := context.Cause(startup); cause != nil {
+			err = cause
+		}
+		return fmt.Errorf("%s: %w", step, err)
+	}
+
 	api := openCodeAPI{
-		password:  rand.Text(),
-		directory: dir,
+		password: password,
 		// Use a direct connection and never forward authentication on redirects.
 		client: &http.Client{
 			Transport:     &http.Transport{},
@@ -54,52 +85,57 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 		},
 	}
 	defer api.client.CloseIdleConnections()
-	env := append(os.Environ(), "OPENCODE_SERVER_USERNAME=opencode", "OPENCODE_SERVER_PASSWORD="+api.password)
-	timeout := opts.OpencodeReadyTimeout
-	if timeout <= 0 {
-		timeout = DefaultOpencodeReadyTimeout
+	select {
+	case api.base = <-server.address:
+	case <-startup.Done():
+		return failed("wait for OpenCode server address", startup.Err())
 	}
-	startup, stopStartup := context.WithTimeout(ctx, timeout)
-	defer stopStartup()
+	if err := api.waitUntilReady(startup); err != nil {
+		return failed("wait for OpenCode server readiness", err)
+	}
 
 	id := opts.OpencodeSessionID
 	if id == "" {
-		id, err = api.createSession(startup, env, opts.CorrelationID)
+		id, err = api.createSession(startup, opts.CorrelationID, dir, model)
 		if err != nil {
-			return fmt.Errorf("create OpenCode session: %w", err)
+			return failed("create OpenCode session", err)
+		}
+	} else if model != nil {
+		body := map[string]any{"model": model}
+		if err := api.request(startup, http.MethodPost, openCodeSessionPath(id, "model"), body, nil); err != nil {
+			return failed("set OpenCode session model", err)
 		}
 	}
-	port, err := openCodeLoopbackPort()
-	if err != nil {
-		return err
-	}
-	api.base = "http://127.0.0.1:" + port
-	tuiArgs := []string{"--hostname", "127.0.0.1", "--port", port, "--no-mdns", "--auto", "--session", id}
-	if opts.Model != "" {
-		tuiArgs = append(tuiArgs, "--model", opts.Model)
-	}
 
-	tuiCtx, stopTUI := context.WithCancel(ctx)
+	// The TUI shares the server's context, so it stops when the server exits.
+	tuiCtx, stopTUI := context.WithCancel(server.ctx)
 	defer stopTUI()
-	tui := exec.CommandContext(tuiCtx, Opencode.Command(), tuiArgs...)
-	tui.Env = env
+	tui := openCodeCommand(tuiCtx, env, "--server", api.base, "--auto", "--session", id)
 	tui.Stdin, tui.Stdout, tui.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := tui.Start(); err != nil {
-		return fmt.Errorf("start OpenCode TUI: %w", err)
+		return failed("start OpenCode TUI", err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- tui.Wait() }()
 	submitted := make(chan error, 1)
 	go func() {
 		if err := waitForOpenCodeComposer(startup, tmuxBinary); err != nil {
-			submitted <- err
+			submitted <- failed("wait for OpenCode's auto-mode composer", err)
 			return
 		}
-		submitted <- api.request(startup, http.MethodPost, "/session/"+url.PathEscape(id)+"/prompt_async", payload, nil)
+		body := map[string]string{"text": prompt}
+		if err := api.request(startup, http.MethodPost, openCodeSessionPath(id, "prompt"), body, nil); err != nil {
+			submitted <- failed("submit OpenCode kickoff", err)
+			return
+		}
+		submitted <- nil
 	}()
 
 	select {
 	case err := <-exited:
+		if cause := context.Cause(server.ctx); cause != nil {
+			return fmt.Errorf("OpenCode TUI stopped before kickoff submission: %w", cause)
+		}
 		if err != nil {
 			return fmt.Errorf("OpenCode TUI exited before kickoff submission: %w", err)
 		}
@@ -108,87 +144,181 @@ func RunOpencodeWorker(ctx context.Context, opts LaunchOptions, prompt, tmuxBina
 		if err != nil {
 			stopTUI()
 			<-exited
-			return fmt.Errorf("submit OpenCode kickoff: %w", err)
+			return err
 		}
 	}
 	stopStartup()
-	return <-exited
+	err = <-exited
+	if cause := context.Cause(server.ctx); cause != nil {
+		return cause
+	}
+	includeStderr = false
+	return err
+}
+
+// openCodeCommand builds an OpenCode child that is asked to exit when ctx ends,
+// letting it clean up, and is killed if it does not. Children stay in the
+// worker's process group so that closing the pane also hangs them up.
+func openCodeCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, Opencode.Command(), args...)
+	cmd.Env = env
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = openCodeStopDelay
+	return cmd
+}
+
+type openCodeServer struct {
+	// ctx ends when the server exits, is stopped, or the worker is canceled.
+	// Its cause reports an unexpected exit.
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	address chan string
+	done    chan struct{}
+	stderr  openCodeStderrTail // safe to read once done is closed
+}
+
+func startOpenCodeServer(ctx context.Context, env []string) (*openCodeServer, error) {
+	server := &openCodeServer{address: make(chan string, 1), done: make(chan struct{})}
+	server.ctx, server.cancel = context.WithCancelCause(ctx)
+	cmd := openCodeCommand(server.ctx, env, "serve", "--hostname", "127.0.0.1", "--port", "0")
+	cmd.Stdout = &openCodeAddressWriter{address: server.address}
+	cmd.Stderr = &server.stderr
+	if err := cmd.Start(); err != nil {
+		server.cancel(err)
+		return nil, err
+	}
+	go func() {
+		defer close(server.done)
+		if err := cmd.Wait(); err != nil {
+			server.cancel(fmt.Errorf("OpenCode server exited: %w", err))
+			return
+		}
+		server.cancel(errors.New("OpenCode server exited"))
+	}()
+	return server, nil
+}
+
+func (server *openCodeServer) stop() {
+	server.cancel(context.Canceled)
+	<-server.done
+}
+
+// openCodeAddressWriter receives the server's standard output. It reports the
+// base URL from the listening line and discards everything else, so the server
+// never blocks on a full pipe and never writes to the pane.
+type openCodeAddressWriter struct {
+	address chan<- string // buffered; receives at most one value
+	line    []byte
+	found   bool
+}
+
+func (w *openCodeAddressWriter) Write(p []byte) (int, error) {
+	const maxLine = 4096
+	for rest := p; !w.found && len(rest) > 0; {
+		part, after, complete := bytes.Cut(rest, []byte("\n"))
+		rest = after
+		w.line = append(w.line, part[:min(len(part), maxLine-len(w.line))]...)
+		if !complete {
+			break
+		}
+		line := strings.TrimSpace(string(w.line))
+		w.line = w.line[:0]
+		base, ok := strings.CutPrefix(line, "server listening on ")
+		if !ok {
+			continue
+		}
+		// Credentials are only ever sent to a loopback address.
+		if port, ok := strings.CutPrefix(base, "http://127.0.0.1:"); ok {
+			if n, err := strconv.ParseUint(port, 10, 16); err == nil && n != 0 {
+				w.found = true
+				w.address <- base
+			}
+		}
+	}
+	return len(p), nil
 }
 
 type openCodeAPI struct {
-	base      string
-	password  string
-	directory string
-	client    *http.Client
+	base     string
+	password string
+	client   *http.Client
 }
 
 type openCodeModel struct {
 	ProviderID string `json:"providerID"`
-	ModelID    string `json:"modelID"`
+	ID         string `json:"id"`
+	Variant    string `json:"variant,omitempty"`
 }
 
-type openCodeText struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+type openCodeLocation struct {
+	Directory string `json:"directory"`
 }
 
-type openCodePrompt struct {
-	Model   *openCodeModel `json:"model,omitempty"`
-	Variant string         `json:"variant,omitempty"`
-	Parts   []openCodeText `json:"parts"`
+type openCodeNewSession struct {
+	Title    string           `json:"title"`
+	Location openCodeLocation `json:"location"`
+	Model    *openCodeModel   `json:"model,omitempty"`
 }
 
-func (api openCodeAPI) createSession(ctx context.Context, env []string, title string) (id string, resultErr error) {
-	serverCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	server := exec.CommandContext(serverCtx, Opencode.Command(), "serve", "--hostname", "127.0.0.1", "--port", "0", "--no-mdns")
-	server.Env = env
-	// A child of a launcher script can inherit its output pipes.
-	server.WaitDelay = time.Second
-	var stderr openCodeStderrTail
-	server.Stderr = &stderr
-	out, err := server.StdoutPipe()
-	if err != nil {
+// parseOpenCodeModel splits "provider/model" on the first slash; model IDs may
+// contain more. It returns nil when no model is configured. OpenCode has no way
+// to select a variant without a model, so the variant is then unused.
+func parseOpenCodeModel(name, variant string) (*openCodeModel, error) {
+	if name == "" {
+		return nil, nil
+	}
+	provider, id, ok := strings.Cut(name, "/")
+	if !ok || provider == "" || id == "" {
+		return nil, fmt.Errorf("invalid OpenCode model %q", name)
+	}
+	return &openCodeModel{ProviderID: provider, ID: id, Variant: variant}, nil
+}
+
+func openCodeSessionPath(id, action string) string {
+	return "/api/session/" + url.PathEscape(id) + "/" + action
+}
+
+func (api openCodeAPI) createSession(ctx context.Context, title, dir string, model *openCodeModel) (string, error) {
+	body := openCodeNewSession{Title: title, Location: openCodeLocation{Directory: dir}, Model: model}
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := api.request(ctx, http.MethodPost, "/api/session", body, &created); err != nil {
 		return "", err
 	}
-	if err := server.Start(); err != nil {
-		return "", err
+	if created.Data.ID == "" {
+		return "", errors.New("OpenCode returned an empty session ID")
 	}
-	closeOutput := context.AfterFunc(serverCtx, func() { _ = out.Close() })
-	defer closeOutput()
-	defer func() {
-		stop()
-		_ = server.Wait()
-		if tail := strings.TrimSpace(string(stderr)); resultErr != nil && tail != "" {
-			resultErr = fmt.Errorf("%w; OpenCode bootstrap stderr: %s", resultErr, tail)
-		}
-	}()
+	return created.Data.ID, nil
+}
 
-	scanner := bufio.NewScanner(out)
-	for scanner.Scan() {
-		address, found := strings.CutPrefix(scanner.Text(), "opencode server listening on http://127.0.0.1:")
-		if !found {
-			continue
+// waitUntilReady polls the server, which answers 503 while it is starting.
+func (api openCodeAPI) waitUntilReady(ctx context.Context) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := api.request(ctx, http.MethodGet, "/api/info", nil, nil)
+		var status *openCodeStatusError
+		if !errors.As(err, &status) || status.code != http.StatusServiceUnavailable {
+			return err
 		}
-		port, err := strconv.ParseUint(address, 10, 16)
-		if err != nil || port == 0 {
-			return "", fmt.Errorf("invalid OpenCode server port")
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
 		}
-		api.base = "http://127.0.0.1:" + address
-		var session struct{ ID string }
-		err = api.request(ctx, http.MethodPost, "/session", map[string]string{"title": title}, &session)
-		if err == nil && session.ID == "" {
-			err = fmt.Errorf("OpenCode returned an empty session ID")
-		}
-		return session.ID, err
 	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("read OpenCode bootstrap server address: %w", err)
-	}
-	return "", fmt.Errorf("OpenCode bootstrap server did not report its listening address")
+}
+
+type openCodeStatusError struct {
+	method, path string
+	code         int
+}
+
+func (err *openCodeStatusError) Error() string {
+	return fmt.Sprintf("OpenCode %s %s returned HTTP %d", err.method, err.path, err.code)
 }
 
 type openCodeStderrTail []byte
@@ -207,10 +337,9 @@ func (tail *openCodeStderrTail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The control server starts before the TUI subscribes to session events.
-// Waiting for the auto-mode composer keeps the first permission request on
-// the same native TUI event path as later turns.
-// " auto · " is the composer footer rendered by OpenCode 1.19.6.
+// The TUI, not the server, approves permissions in auto mode, so a prompt sent
+// before the TUI is attached could stall on its first permission request.
+// The composer footer reads "<agent> auto · <model>" (OpenCode 2.7.0).
 func waitForOpenCodeComposer(ctx context.Context, tmuxBinary string) error {
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
@@ -225,7 +354,7 @@ func waitForOpenCodeComposer(ctx context.Context, tmuxBinary string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for OpenCode's auto-mode composer: %w", ctx.Err())
+			return ctx.Err()
 		case <-ticker.C:
 		}
 	}
@@ -240,8 +369,7 @@ func (api openCodeAPI) request(ctx context.Context, method, path string, data, r
 		}
 		body = bytes.NewReader(raw)
 	}
-	query := url.Values{"directory": {api.directory}}
-	req, err := http.NewRequestWithContext(ctx, method, api.base+path+"?"+query.Encode(), body)
+	req, err := http.NewRequestWithContext(ctx, method, api.base+path, body)
 	if err != nil {
 		return err
 	}
@@ -255,19 +383,10 @@ func (api openCodeAPI) request(ctx context.Context, method, path string, data, r
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("OpenCode %s %s returned HTTP %d", method, path, resp.StatusCode)
+		return &openCodeStatusError{method: method, path: path, code: resp.StatusCode}
 	}
 	if result != nil {
 		return json.NewDecoder(resp.Body).Decode(result)
 	}
 	return nil
-}
-
-func openCodeLoopbackPort() (string, error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer listener.Close()
-	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), nil
 }

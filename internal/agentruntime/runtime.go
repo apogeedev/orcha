@@ -119,9 +119,9 @@ type LaunchOptions struct {
 	// CorrelationID is used verbatim as the OpenCode session title. Its value is
 	// generated and bound by the spawner/database integration.
 	CorrelationID string
-	// OpencodeSessionID, when set, continues an existing OpenCode session via
-	// `opencode --session <id>` instead of starting a fresh one. The
-	// session already exists and retains its original title.
+	// OpencodeSessionID, when set, continues an existing OpenCode session
+	// instead of creating one. The session keeps its original title; a
+	// configured Model and Effort are applied to it before the kickoff.
 	OpencodeSessionID string
 	// OpencodeReadyTimeout is the dispatch readiness budget for OpenCode.
 	OpencodeReadyTimeout time.Duration
