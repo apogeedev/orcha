@@ -57,7 +57,8 @@ func (f *fakeTurnFinishEvents) UnhandledEventsByRole(_ context.Context, cardID, 
 		return nil, f.queryErr
 	}
 	var out []conversation.Message
-	for _, m := range f.rows[cardID] {
+	for i, m := range f.rows[cardID] {
+		m.Seq = int64(i + 1)
 		if m.Role != role {
 			continue
 		}
@@ -89,6 +90,7 @@ func (f *fakeTurnFinishEvents) LatestEventByRole(_ context.Context, cardID, role
 		if m.Role != role {
 			continue
 		}
+		m.Seq = int64(i + 1)
 		claimed := f.claimed[cardID+"\x00"+m.SourceID]
 		return m, claimed, true, nil
 	}
@@ -302,6 +304,61 @@ func TestOpencodeContinueIgnoresStopOfAnotherSession(t *testing.T) {
 		})
 		if _, outcome := h.d.tryContinueOpencode(h.ctx, *impl); outcome != opencodeContinueReady {
 			t.Fatalf("claimed=%v: outcome = %v, want ready for the session's own stop", claimed, outcome)
+		}
+	}
+}
+
+// An older stop that is still unhandled must not be acted on once a newer
+// finish has been claimed, for example because retiring the older one failed.
+func TestOpencodeContinueIgnoresStopOlderThanClaimedFinish(t *testing.T) {
+	t.Parallel()
+	for _, oldSession := range []string{"ses_legacy", "ses_abc"} {
+		h, turns, _, impl := continueHarness(t)
+		turns.rows[impl.ID] = []conversation.Message{
+			{
+				Role:        conversation.RoleTurnFinish,
+				SourceID:    "oc:part:old",
+				PayloadJSON: `{"type":"turn_finish","reason":"stop","sessionID":"` + oldSession + `"}`,
+			},
+			{
+				Role:        conversation.RoleTurnFinish,
+				SourceID:    "oc:msg:new:finish",
+				PayloadJSON: `{"type":"turn_finish","reason":"length","sessionID":"ses_abc"}`,
+			},
+		}
+		if _, err := turns.ClaimHandledEvent(h.ctx, impl.ID, "oc:msg:new:finish", h.d.now()); err != nil {
+			t.Fatal(err)
+		}
+		if item, outcome := h.d.tryContinueOpencode(h.ctx, *impl); outcome != opencodeContinueSkip {
+			t.Fatalf("old stop of %s: outcome = %v, item = %+v, want skip", oldSession, outcome, item)
+		}
+		if unhandled, _ := turns.UnhandledEventsByRole(h.ctx, impl.ID, conversation.RoleTurnFinish); len(unhandled) != 0 {
+			t.Fatalf("old stop of %s: unhandled = %v, want the old stop retired", oldSession, unhandled)
+		}
+	}
+}
+
+// An unhandled error that recovery would only claim, such as one OpenCode
+// already retried successfully, must not cost the card its continuation.
+func TestOpencodeContinueDespiteHistoryOnlyError(t *testing.T) {
+	t.Parallel()
+	for name, payload := range map[string]string{
+		"superseded": `{"type":"runtime_error","name":"provider.internal","superseded":true}`,
+		"aborted":    `{"type":"runtime_error","name":"aborted"}`,
+	} {
+		h, turns, _, impl := continueHarness(t)
+		errs := newFakeRuntimeErrors()
+		h.d.cfg.RuntimeErrors = errs
+		errs.add(impl.ID, "oc:msg:a1:error", payload)
+		turns.add(impl.ID, "oc:msg:a2:finish", "stop")
+
+		h.pass()
+
+		if c := h.card(impl.ID); c.Status != bdd.StatusInProgress {
+			t.Fatalf("%s: status = %s, want in_progress retained", name, c.Status)
+		}
+		if _, ok := h.tmux.windowNamed(impl.ID); !ok {
+			t.Fatalf("%s: no continuation window spawned", name)
 		}
 	}
 }

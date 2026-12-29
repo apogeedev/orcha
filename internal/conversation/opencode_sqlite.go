@@ -777,7 +777,7 @@ var opencodeSecretPatterns = []*regexp.Regexp{
 	// name: value / name=value / "name":"value" for credential-bearing keys.
 	// A quoted value runs to its closing quote, or to the end of the text when
 	// the quote is escaped or never closed: its real end is then unknown.
-	regexp.MustCompile(`(?i)[\w-]*(?:api[-_]?key|(?:access|refresh|id|session|auth)[-_]?token|secret|password|passwd|passphrase|private[-_]?key)\b[\\"']*\s*[:=]\s*` +
+	regexp.MustCompile(`(?i)` + opencodeSecretKeyNames + `\b[\\"']*\s*[:=]\s*` +
 		`(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|\\+["'].*|[^\s"'\\]\S*)`),
 	// Common provider/vendor key shapes.
 	regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
@@ -786,13 +786,30 @@ var opencodeSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}`),
 }
 
-// opencodeSecretHeaderPattern matches headers whose value has several parts
-// (cookie pairs, an authorization scheme and its parameters). The value runs to
-// the closing quote in JSON, otherwise to the end of the line and any folded
-// continuation lines, so it must be applied before lines are collapsed.
-var opencodeSecretHeaderPattern = regexp.MustCompile(
-	`(?i)"((?:set-)?cookie|(?:proxy-)?authorization)"\s*:\s*"(?:[^"\\]|\\.)*"` +
-		`|\b((?:set-)?cookie|(?:proxy-)?authorization)\b[\\"']*\s*[:=][^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*`)
+// opencodeSecretKeyNames match the names of credential-bearing fields.
+const opencodeSecretKeyNames = `[\w-]*(?:api[-_]?key|(?:access|refresh|id|session|auth)[-_]?token|secret|password|passwd|passphrase|private[-_]?key)`
+
+// opencodeSecretHeaderPattern matches credential-bearing headers. Their value
+// can have several parts (cookie pairs, a comma-separated key list, an
+// authorization scheme and its parameters), so all of it is redacted: to the
+// closing quote for a quoted JSON field, otherwise to the end of the line and
+// any folded continuation lines, and at least to the end of a quoted value or
+// list that starts it. It must be applied before lines are collapsed.
+//
+// "name=value" counts as a header only for hyphenated names. Other names with
+// "=" are single fields and are left to opencodeSecretPatterns.
+var opencodeSecretHeaderPattern = func() *regexp.Regexp {
+	const (
+		headers    = `(?:set-)?cookie|(?:proxy-)?authorization`
+		hyphenated = `[\w-]*-(?:token|key|secret|signature|credential|password|auth)`
+		value      = `\s*(?:"(?:[^"\\]|\\.)*(?:"|\\?\z)|'(?:[^'\\]|\\.)*(?:'|\\?\z)|\[[^\]]*(?:\]|\z)|\\+["'].*)?` +
+			`[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*`
+	)
+	return regexp.MustCompile(`(?is)` +
+		`"(` + headers + `|` + hyphenated + `|` + opencodeSecretKeyNames + `)"\s*:\s*"(?:[^"\\]|\\.)*"` +
+		`|\b(` + headers + `|` + hyphenated + `)\b[\\"']*\s*[:=]` + value +
+		`|\b(` + opencodeSecretKeyNames + `)\b[\\"']*\s*:` + value)
+}()
 
 // opencodeSecretKeyPattern extracts the key half of a `name: value` match so
 // the redacted rendering keeps the field name (useful for diagnosis) and drops
@@ -831,7 +848,7 @@ func sanitizeOpencodeErrorMessage(msg string) string {
 	}
 
 	// Needs the original line breaks to know where a header value ends.
-	m = opencodeSecretHeaderPattern.ReplaceAllString(m, "${1}${2}: [redacted]")
+	m = opencodeSecretHeaderPattern.ReplaceAllString(m, "${1}${2}${3}: [redacted]")
 
 	// Collapse all whitespace runs (including newlines) into single spaces so
 	// a multi-line header/body dump cannot smuggle structure into history.

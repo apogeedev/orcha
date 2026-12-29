@@ -494,12 +494,12 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 // and returns opencodeContinueReady with a resumeContinue item when every
 // condition holds:
 //   - the card's configured agent is family opencode;
-//   - there is no unhandled runtime error for the card (that recovery takes
-//     precedence and is handled elsewhere);
+//   - there is no unhandled actionable runtime error for the card (that
+//     recovery takes precedence and is handled elsewhere);
 //   - a resolved OpenCode session is readable via LatestResolvedOpencodeCapture,
 //     and the newest turn_finish event belongs to it;
-//   - the newest unhandled turn_finish event for the card carries reason
-//     "stop", AND this call is the one that durably claims it (ClaimHandledEvent
+//   - that same newest event carries reason "stop" (an older stop never
+//     counts, even if it is still unhandled), AND this call is the one that durably claims it (ClaimHandledEvent
 //     reports true) - a caller that loses that race must not also act;
 //   - the per-card continuation cooldown has elapsed.
 //
@@ -534,10 +534,14 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 			d.logger.Warn("opencode.continue.runtime_error_check_failed", slog.String("card", c.ID), slog.Any("err", err))
 			return resumeItem{}, opencodeContinueSkip
 		}
-		if len(errs) > 0 {
-			// An unhandled runtime error takes precedence; it is classified
-			// and recovered from by handleOpencodeRuntimeErrors instead.
-			return resumeItem{}, opencodeContinueSkip
+		for _, row := range errs {
+			// An unhandled runtime error takes precedence; it is recovered from
+			// by handleOpencodeRuntimeErrors instead. Rows that recovery would
+			// only claim (superseded, aborted, undecodable) do not count.
+			ev, ok := parseOpencodeRuntimeError(row.PayloadJSON)
+			if ok && classifyOpencodeRuntimeError(ev, d.now()).class != opencodeErrorIgnored {
+				return resumeItem{}, opencodeContinueSkip
+			}
 		}
 	}
 	if d.cfg.OpencodeSessions == nil || d.cfg.TurnFinishEvents == nil {
@@ -553,15 +557,16 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 		return resumeItem{}, opencodeContinueSkip
 	}
 
-	// A stop event only counts for the session that produced it. After a fresh
-	// launch, events of the card's earlier session (for example one captured
-	// under OpenCode 1.x) are still stored but say nothing about this one.
-	latest, _, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, c.ID, conversation.RoleTurnFinish)
+	// Only the newest finish decides, and only for the session that produced
+	// it. After a fresh launch, events of the card's earlier session (for
+	// example one captured under OpenCode 1.x) are still stored but say nothing
+	// about this one. Everything below acts on this one row.
+	latest, claimed, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, c.ID, conversation.RoleTurnFinish)
 	if err != nil {
 		d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return resumeItem{}, opencodeContinueSkip
 	}
-	if found && !opencodeEventOfSession(latest.PayloadJSON, capture.SessionID) {
+	if !found || !opencodeEventOfSession(latest.PayloadJSON, capture.SessionID) {
 		return resumeItem{}, opencodeContinueSkip
 	}
 
@@ -573,7 +578,7 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 	// restart) was the one that claimed it. This makes the pending state
 	// itself survive a daemon restart - only the cooldown timing is
 	// in-memory, and losing it merely resets a card to the initial delay.
-	reason, sourceID, pending, err := d.recoverOpencodeContinuePending(ctx, c.ID)
+	pending, err := d.opencodeStopPending(ctx, c.ID, latest, claimed)
 	if err != nil {
 		d.logger.Warn("opencode.continue.recover_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return resumeItem{}, opencodeContinueSkip
@@ -584,28 +589,29 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 			d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
 			return resumeItem{}, opencodeContinueSkip
 		}
-		if len(events) == 0 {
-			return resumeItem{}, opencodeContinueSkip
-		}
-
-		// Oldest first: the last element is the newest, and the one whose
-		// claim result decides whether this call acts.
-		newest := events[len(events)-1]
-		for _, ev := range events[:len(events)-1] {
+		// Retire the older events. One newer than latest arrived after it was
+		// read and is left for the next pass.
+		for _, ev := range events {
+			if ev.Seq >= latest.Seq {
+				break
+			}
 			if _, err := d.cfg.TurnFinishEvents.ClaimHandledEvent(ctx, c.ID, ev.SourceID, now); err != nil {
 				d.logger.Warn("opencode.continue.claim_failed", slog.String("card", c.ID), slog.String("source", ev.SourceID), slog.Any("err", err))
 			}
 		}
-		newestReason := opencodeTurnFinishReason(newest.PayloadJSON)
-		claimed, err := d.cfg.TurnFinishEvents.ClaimHandledEvent(ctx, c.ID, newest.SourceID, now)
+		if claimed {
+			// Already dealt with: not a stop, or its continuation launched.
+			return resumeItem{}, opencodeContinueSkip
+		}
+		won, err := d.cfg.TurnFinishEvents.ClaimHandledEvent(ctx, c.ID, latest.SourceID, now)
 		if err != nil {
-			d.logger.Warn("opencode.continue.claim_failed", slog.String("card", c.ID), slog.String("source", newest.SourceID), slog.Any("err", err))
+			d.logger.Warn("opencode.continue.claim_failed", slog.String("card", c.ID), slog.String("source", latest.SourceID), slog.Any("err", err))
 			return resumeItem{}, opencodeContinueSkip
 		}
-		if newestReason != "stop" {
+		if opencodeTurnFinishReason(latest.PayloadJSON) != "stop" {
 			return resumeItem{}, opencodeContinueSkip
 		}
-		if !claimed {
+		if !won {
 			// Another caller claimed this stop event first; it (or a later
 			// pass once its own cooldown allows, possibly after a restart)
 			// owns acting on it via the durable recovery above. Do not also
@@ -613,8 +619,6 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 			// recoverable.
 			return resumeItem{}, opencodeContinuePending
 		}
-		reason = newestReason
-		sourceID = newest.SourceID
 	}
 
 	if !d.opencodeContinueCooldownElapsed(c.ID, now) {
@@ -637,8 +641,8 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 		opencodeCorrelationID: capture.CorrelationID,
 		opencodeOldWindowID:   capture.WindowID,
 		opencodeAttempt:       attempt,
-		opencodeReason:        reason,
-		opencodeSourceID:      sourceID,
+		opencodeReason:        opencodeTurnFinishReason(latest.PayloadJSON),
+		opencodeSourceID:      latest.SourceID,
 	}, opencodeContinueReady
 }
 
@@ -672,14 +676,24 @@ func (d *Dispatcher) recoverOpencodeContinuePending(ctx context.Context, cardID 
 // act on the current session must check it with opencodeEventOfSession.
 func (d *Dispatcher) pendingOpencodeStop(ctx context.Context, cardID string) (conversation.Message, bool, error) {
 	ev, claimed, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, cardID, conversation.RoleTurnFinish)
-	if err != nil || !found || !claimed || opencodeTurnFinishReason(ev.PayloadJSON) != "stop" {
+	if err != nil || !found {
 		return conversation.Message{}, false, err
 	}
-	launched, err := d.cfg.TurnFinishEvents.OpencodeContinueLaunched(ctx, cardID, ev.SourceID)
-	if err != nil || launched {
+	pending, err := d.opencodeStopPending(ctx, cardID, ev, claimed)
+	if err != nil || !pending {
 		return conversation.Message{}, false, err
 	}
 	return ev, true, nil
+}
+
+// opencodeStopPending reports whether ev, the card's newest turn_finish event,
+// is a claimed stop whose continuation has not been launched yet.
+func (d *Dispatcher) opencodeStopPending(ctx context.Context, cardID string, ev conversation.Message, claimed bool) (bool, error) {
+	if !claimed || opencodeTurnFinishReason(ev.PayloadJSON) != "stop" {
+		return false, nil
+	}
+	launched, err := d.cfg.TurnFinishEvents.OpencodeContinueLaunched(ctx, cardID, ev.SourceID)
+	return err == nil && !launched, err
 }
 
 // opencodeTurnFinishReason decodes the "reason" field of a turn_finish

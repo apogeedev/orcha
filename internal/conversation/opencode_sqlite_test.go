@@ -572,6 +572,7 @@ func TestDrainOpencodeDBSanitizesSerializedMessages(t *testing.T) {
 	for _, tt := range []struct{ name, message, banned string }{
 		{"nested response", `request failed {"response":{"body":{"detail":"fixture-private-body"}}}`, "fixture-private-body"},
 		{"quoted password in an object", `request failed {"password":"fixture-word fixture-password-tail"}`, "fixture-password-tail"},
+		{"API key list", "request failed\nX-API-Key: fixture-first-key, fixture-second-key", "fixture-second-key"},
 		{"quoted password", `request failed password="fixture-word fixture-password-tail"`, "fixture-password-tail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -933,6 +934,54 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 			in:     "failed password=\"leak-a\nleak-b",
 			banned: []string{"leak-a", "leak-b"},
 			wanted: []string{"password: [redacted]"},
+		},
+		{
+			name:   "API key list ends with its line",
+			in:     "failed\nX-API-Key: leak-a, leak-b\n leak-c\nstatus: 401",
+			banned: []string{"leak-a", "leak-b", "leak-c"},
+			wanted: []string{"failed X-API-Key: [redacted] status: 401"},
+		},
+		{
+			name:   "quoted API key list",
+			in:     "failed X-API-Key: \"leak-a\", \"leak-b\"\nstatus: 401",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"failed X-API-Key: [redacted] status: 401"},
+		},
+		{
+			name:   "API key array",
+			in:     "failed \"x-api-key\": [\n\"leak-a\",\n\"leak-b\"\n]\nstatus: 401",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"x-api-key: [redacted] status: 401"},
+		},
+		{
+			name:   "API key header with equals sign",
+			in:     "failed x-goog-api-key=leak-a, leak-b",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"failed x-goog-api-key: [redacted]"},
+		},
+		{
+			name:   "other token and key headers",
+			in:     "failed\nX-Amz-Security-Token: leak-a, leak-b\nOcp-Apim-Subscription-Key: leak-c, leak-d",
+			banned: []string{"leak-a", "leak-b", "leak-c", "leak-d"},
+			wanted: []string{"X-Amz-Security-Token: [redacted] Ocp-Apim-Subscription-Key: [redacted]"},
+		},
+		{
+			name:   "header value on the next line",
+			in:     "failed\nX-API-Key:\nleak-a, leak-b",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"failed X-API-Key: [redacted]"},
+		},
+		{
+			name:   "quoted JSON API key keeps later fields",
+			in:     `failed "x-api-key": "leak-a, leak-b", "code": 7`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"x-api-key: [redacted]", `"code": 7`},
+		},
+		{
+			name:   "single field keeps the rest of the line",
+			in:     "failed api_key=leak-a status 401",
+			banned: []string{"leak-a"},
+			wanted: []string{"api_key: [redacted] status 401"},
 		},
 		{
 			name:   "multiline collapsed",
