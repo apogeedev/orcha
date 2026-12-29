@@ -1163,6 +1163,44 @@ func TestOpencodeContinueRestartBindsWindowFoundByReconcile(t *testing.T) {
 	}
 }
 
+// A restart that finds a fresh worker next to a claimed, unlaunched stop of the
+// card's earlier session must supervise the worker and leave the stop alone. A
+// failing marker write must not cost the worker its window.
+func TestOpencodeRestartIgnoresPendingStopOfAnotherSession(t *testing.T) {
+	t.Parallel()
+	for _, markErr := range []error{nil, errors.New("marker write failed")} {
+		h, turns, sessions, impl := continueHarness(t)
+		turns.rows[impl.ID] = []conversation.Message{{
+			Role:        conversation.RoleTurnFinish,
+			SourceID:    "oc:part:old",
+			PayloadJSON: `{"type":"turn_finish","reason":"stop","sessionID":"ses_legacy"}`,
+		}}
+		if _, err := turns.ClaimHandledEvent(h.ctx, impl.ID, "oc:part:old", h.d.now()); err != nil {
+			t.Fatal(err)
+		}
+		turns.markLaunchErr = markErr
+		win := h.tmux.addWindow("[programmer] " + impl.ID + " " + shortDescription(impl.Title))
+		sessions.set(impl.ID, conversation.OpencodeResolvedCapture{WindowID: win, SessionID: "ses_fresh"})
+
+		d2, err := New(h.d.cfg, h.store, h.classifier, StaticRoles{{Tag: "programmer"}, {Tag: "qa"}, {Tag: "it"}}, h.tmux, h.worktrees, nil)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		h.d = d2
+		h.pass()
+
+		if got, ok := h.tmux.windowNamed(impl.ID); !ok || got.ID != win {
+			t.Fatalf("markErr=%v: window = %+v (found %v), want the fresh worker %s kept", markErr, got, ok, win)
+		}
+		if h.d.getWorker(impl.ID) == nil {
+			t.Fatalf("markErr=%v: fresh worker is not supervised", markErr)
+		}
+		if len(turns.launched) != 0 || len(sessions.transfers) != 0 {
+			t.Fatalf("markErr=%v: launched = %v, transfers = %v, want none", markErr, turns.launched, sessions.transfers)
+		}
+	}
+}
+
 // TestOpencodeContinuePendingIsSupersededByRespawn covers review note 2059
 // on orcha-akphzu. A second normal stop can be durably claimed while the
 // first continuation's cooldown is still active. If the worktree becomes

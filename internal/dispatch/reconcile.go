@@ -438,7 +438,7 @@ func (d *Dispatcher) sweepClosedWorktree(ctx context.Context, c bdd.Card) {
 // pass (finding the window gone, with the claim still unspent) launches a
 // second --session continuation from the very same stop event.
 //
-// When a continuation is pending for this card, the binding is completed (or
+// When a continuation of the window's session is pending, the binding is completed (or
 // verified, since bindOpencodeContinuationWindow is idempotent) before the
 // window is handed to ordinary supervision. A bind failure tears the window
 // down and leaves the card exactly as it is; the next pass finds no window
@@ -451,7 +451,7 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 		return
 	}
 
-	_, sourceID, pending, err := d.recoverOpencodeContinuePending(ctx, c.ID)
+	stop, pending, err := d.pendingOpencodeStop(ctx, c.ID)
 	if err != nil {
 		d.logger.Warn("opencode.continue.recover_failed", slog.String("card", c.ID), slog.Any("err", err))
 		d.adoptWindow(ctx, c, window, workerImplementer)
@@ -470,11 +470,17 @@ func (d *Dispatcher) adoptOpencodeWindow(ctx context.Context, c bdd.Card, window
 		d.adoptWindow(ctx, c, window, workerImplementer)
 		return
 	}
+	if !opencodeEventOfSession(stop.PayloadJSON, capture.SessionID) {
+		// The stop belongs to an earlier session of the card, so this window
+		// is a fresh worker, not a continuation of that stop.
+		d.adoptWindow(ctx, c, window, workerImplementer)
+		return
+	}
 
 	item := resumeItem{
 		opencodeSessionID:   capture.SessionID,
 		opencodeOldWindowID: capture.WindowID,
-		opencodeSourceID:    sourceID,
+		opencodeSourceID:    stop.SourceID,
 	}
 	if err := d.bindOpencodeContinuationWindow(ctx, c.ID, window, item, d.now()); err != nil {
 		d.logger.Warn("opencode.continue.restart_bind_failed", slog.String("card", c.ID), slog.String("window", window), slog.Any("err", err))
@@ -555,7 +561,7 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 		d.logger.Warn("opencode.continue.turn_finish_query_failed", slog.String("card", c.ID), slog.Any("err", err))
 		return resumeItem{}, opencodeContinueSkip
 	}
-	if session := opencodeTurnFinishSession(latest.PayloadJSON); found && session != "" && session != capture.SessionID {
+	if found && !opencodeEventOfSession(latest.PayloadJSON, capture.SessionID) {
 		return resumeItem{}, opencodeContinueSkip
 	}
 
@@ -654,25 +660,26 @@ func (d *Dispatcher) tryContinueOpencode(ctx context.Context, c bdd.Card) (resum
 // not pending - the former falls through to the normal unhandled-event
 // detection below, the latter has nothing left to do.
 func (d *Dispatcher) recoverOpencodeContinuePending(ctx context.Context, cardID string) (string, string, bool, error) {
-	ev, claimed, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, cardID, conversation.RoleTurnFinish)
-	if err != nil {
+	stop, pending, err := d.pendingOpencodeStop(ctx, cardID)
+	if err != nil || !pending {
 		return "", "", false, err
 	}
-	if !found || !claimed {
-		return "", "", false, nil
-	}
-	reason := opencodeTurnFinishReason(ev.PayloadJSON)
-	if reason != "stop" {
-		return "", "", false, nil
+	return opencodeTurnFinishReason(stop.PayloadJSON), stop.SourceID, true, nil
+}
+
+// pendingOpencodeStop returns the stop event recoverOpencodeContinuePending
+// reports on. It may belong to an earlier session of the card, so callers that
+// act on the current session must check it with opencodeEventOfSession.
+func (d *Dispatcher) pendingOpencodeStop(ctx context.Context, cardID string) (conversation.Message, bool, error) {
+	ev, claimed, found, err := d.cfg.TurnFinishEvents.LatestEventByRole(ctx, cardID, conversation.RoleTurnFinish)
+	if err != nil || !found || !claimed || opencodeTurnFinishReason(ev.PayloadJSON) != "stop" {
+		return conversation.Message{}, false, err
 	}
 	launched, err := d.cfg.TurnFinishEvents.OpencodeContinueLaunched(ctx, cardID, ev.SourceID)
-	if err != nil {
-		return "", "", false, err
+	if err != nil || launched {
+		return conversation.Message{}, false, err
 	}
-	if launched {
-		return "", "", false, nil
-	}
-	return reason, ev.SourceID, true, nil
+	return ev, true, nil
 }
 
 // opencodeTurnFinishReason decodes the "reason" field of a turn_finish
@@ -688,14 +695,14 @@ func opencodeTurnFinishReason(payloadJSON string) string {
 	return payload.Reason
 }
 
-// opencodeTurnFinishSession decodes the "sessionID" field of a turn_finish
-// event's payload, or "" when it has none.
-func opencodeTurnFinishSession(payloadJSON string) string {
+// opencodeEventOfSession reports whether an event payload belongs to the given
+// session. A payload that names no session is accepted.
+func opencodeEventOfSession(payloadJSON, sessionID string) bool {
 	var payload struct {
 		SessionID string `json:"sessionID"`
 	}
 	_ = json.Unmarshal([]byte(payloadJSON), &payload)
-	return payload.SessionID
+	return payload.SessionID == "" || payload.SessionID == sessionID
 }
 
 // acquireLease resolves the deterministic worktree lease for a card. Acquire

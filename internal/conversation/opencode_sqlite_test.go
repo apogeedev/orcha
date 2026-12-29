@@ -565,6 +565,42 @@ func TestDrainOpencodeDBSanitizesMixedHeaderAndBody(t *testing.T) {
 	}
 }
 
+// Serialized responses and quoted credentials inside the message text must not
+// reach history or any payload, while the summary and the typed fields stay.
+func TestDrainOpencodeDBSanitizesSerializedMessages(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, message, banned string }{
+		{"nested response", `request failed {"response":{"body":{"detail":"fixture-private-body"}}}`, "fixture-private-body"},
+		{"quoted password in an object", `request failed {"password":"fixture-word fixture-password-tail"}`, "fixture-password-tail"},
+		{"quoted password", `request failed password="fixture-word fixture-password-tail"`, "fixture-password-tail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text, err := json.Marshal(tt.message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			errJSON := `{"type":"provider.rate-limit","status":429,"retryAfterMs":2500,"message":` + string(text) + `}`
+			h := newOCHarness(t)
+			h.msg("a1", "assistant", 5, ocFailed(errJSON))
+			h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"error","input":{},"error":`+errJSON+`}}`)
+			h.msg("i1", "idle", 7, ocIdle("failed", errJSON))
+			msgs := h.want("tool_call", "tool_result", "turn_finish", "runtime_error")
+			for _, text := range []string{h.history(), msgs[0].PayloadJSON, msgs[1].PayloadJSON, msgs[3].PayloadJSON} {
+				if strings.Contains(text, tt.banned) {
+					t.Errorf("leaked %q: %s", tt.banned, text)
+				}
+				if !strings.Contains(text, "request failed") {
+					t.Errorf("diagnostic lost: %s", text)
+				}
+			}
+			p := payloadOf(t, msgs[3])
+			if p["name"] != "provider.rate-limit" || p["statusCode"] != 429.0 || p["retryAfterMs"] != 2500.0 {
+				t.Errorf("runtime_error payload = %v", p)
+			}
+		})
+	}
+}
+
 func TestDrainOpencodeDBCompactionStates(t *testing.T) {
 	t.Parallel()
 	h := newOCHarness(t)
@@ -787,13 +823,13 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 		},
 		{
 			name:   "quoted cookie key keeps later fields",
-			in:     `failed {"cookie": "a=leak-a; b=\"leak-b\"", "code": 7}`,
+			in:     `failed "cookie": "a=leak-a; b=\"leak-b\"", "code": 7`,
 			banned: []string{"leak-a", "leak-b"},
 			wanted: []string{"cookie: [redacted]", `"code": 7`},
 		},
 		{
 			name:   "cookie list",
-			in:     `failed {"set-cookie":["a=leak-a","b=leak-b"]}`,
+			in:     `failed "set-cookie":["a=leak-a","b=leak-b"]`,
 			banned: []string{"leak-a", "leak-b"},
 			wanted: []string{"set-cookie: [redacted]"},
 		},
@@ -826,6 +862,77 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 			in:     `failed {\"requestBody\": {\"v\": \"leak-a\"}}`,
 			banned: []string{"leak-a"},
 			wanted: []string{"failed", "[redacted]"},
+		},
+		{
+			name:   "nested response body",
+			in:     `failed {"response":{"body":{"detail":"leak-a"}}}`,
+			banned: []string{"leak-a"},
+			wanted: []string{"failed [redacted]"},
+		},
+		{
+			name:   "object under an unknown key",
+			in:     "failed: [{\n  \"data\": {\"detail\": \"leak-a\"}}]",
+			banned: []string{"leak-a"},
+			wanted: []string{"failed: [ [redacted]"},
+		},
+		{
+			name:   "escaped object",
+			in:     `failed "{\n  \"data\": \"leak-a\"}"`,
+			banned: []string{"leak-a"},
+			wanted: []string{"failed"},
+		},
+		{
+			name:   "object with bare keys",
+			in:     "failed { response: { data: 'leak-a' } }",
+			banned: []string{"leak-a"},
+			wanted: []string{"failed [redacted]"},
+		},
+		{
+			name:   "body property",
+			in:     "failed, response.body = leak-a",
+			banned: []string{"leak-a"},
+			wanted: []string{"failed, [redacted]"},
+		},
+		{
+			name:   "raw HTTP response",
+			in:     "failed\nHTTP/1.1 500 Internal Server Error\r\nX-Id: 1\r\n\r\nleak-a",
+			banned: []string{"leak-a"},
+			wanted: []string{"failed [redacted]"},
+		},
+		{
+			name:   "braces in prose are kept",
+			in:     "unexpected token } after {name} in {}",
+			wanted: []string{"unexpected token } after {name} in {}"},
+		},
+		{
+			name:   "quoted password with spaces",
+			in:     `failed "password":"leak-a leak-b" on host`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"password: [redacted] on host"},
+		},
+		{
+			name:   "quoted password with escaped quotes",
+			in:     `failed password="leak-a \" leak-b" on host`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"password: [redacted] on host"},
+		},
+		{
+			name:   "single-quoted secret with a prefixed name",
+			in:     `failed client_secret='leak-a, leak-b' on host`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"client_secret: [redacted] on host"},
+		},
+		{
+			name:   "escaped quoting",
+			in:     `failed \"password\":\"leak-a leak-b\"`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"password: [redacted]"},
+		},
+		{
+			name:   "unterminated quoted password",
+			in:     "failed password=\"leak-a\nleak-b",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"password: [redacted]"},
 		},
 		{
 			name:   "multiline collapsed",

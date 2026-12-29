@@ -775,7 +775,10 @@ var opencodeSecretPatterns = []*regexp.Regexp{
 	// literal word "Bearer".
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`),
 	// name: value / name=value / "name":"value" for credential-bearing keys.
-	regexp.MustCompile(`(?i)("?\b(?:x-api-key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|secret|password|passwd)\b"?)\s*[:=]\s*"?[^\s",;})]+"?`),
+	// A quoted value runs to its closing quote, or to the end of the text when
+	// the quote is escaped or never closed: its real end is then unknown.
+	regexp.MustCompile(`(?i)[\w-]*(?:api[-_]?key|(?:access|refresh|id|session|auth)[-_]?token|secret|password|passwd|passphrase|private[-_]?key)\b[\\"']*\s*[:=]\s*` +
+		`(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|\\+["'].*|[^\s"'\\]\S*)`),
 	// Common provider/vendor key shapes.
 	regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
 	regexp.MustCompile(`\b(?:xox[abporsu]-[A-Za-z0-9-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,})`),
@@ -794,18 +797,23 @@ var opencodeSecretHeaderPattern = regexp.MustCompile(
 // opencodeSecretKeyPattern extracts the key half of a `name: value` match so
 // the redacted rendering keeps the field name (useful for diagnosis) and drops
 // only the value.
-var opencodeSecretKeyPattern = regexp.MustCompile(`(?i)^"?([A-Za-z0-9._-]+)"?\s*[:=]`)
+var opencodeSecretKeyPattern = regexp.MustCompile(`(?i)^([A-Za-z0-9._-]+)[\\"']*\s*[:=]`)
 
-// opencodeBodyMarkers flag a message that is carrying an embedded HTTP body or
-// header dump rather than a human-readable summary. It is applied to the
-// original text, so the words may be separated by a line break.
-var opencodeBodyMarkers = regexp.MustCompile(`(?i)\b(?:request|response)[\s_-]*(?:body|headers)\b[\\"']*\s*[:=]`)
+// opencodeDumpMarkers match the start of raw data inside a message: a body or
+// headers field, a raw HTTP response, or any serialized object. An object is
+// cut whatever its keys are, because a response can be nested under any of them
+// and no list of key names would be complete. Its keys may be quoted, escaped
+// or bare. This is applied to the original text, so line breaks can occur
+// between the words.
+var opencodeDumpMarkers = regexp.MustCompile(`(?i)\b(?:(?:request|response)[\s._-]*)?(?:body|headers)\b[\\"']*\s*[:=]` +
+	`|\bHTTP/\d(?:\.\d)?\s+\d{3}[^\r\n]*\r?\n` +
+	`|\{(?:\s|\\[nrt])*(?:[\\"']|[\w$-]+\s*[:=])`)
 
 // sanitizeOpencodeErrorMessage turns a provider-supplied error message into a
 // string that is safe to store and render. Provider messages are
 // untrusted free text: they may embed response bodies, request/response
 // headers, or credentials. The sanitizer drops everything from the first
-// body/headers marker onward, redacts credential-shaped values, collapses the
+// dump marker onward, redacts credential-shaped values, collapses the
 // text to a single line and truncates it.
 func sanitizeOpencodeErrorMessage(msg string) string {
 	m := strings.TrimSpace(msg)
@@ -813,12 +821,12 @@ func sanitizeOpencodeErrorMessage(msg string) string {
 		return ""
 	}
 
-	// Drop everything from the first body/headers marker onward: the remainder
+	// Drop everything from the first dump marker onward: the remainder
 	// is the raw dump, never a summary worth showing. This comes first because
 	// redacting a header on the same line would consume the marker and leave
 	// the following lines of the body behind.
 	marker := ""
-	if loc := opencodeBodyMarkers.FindStringIndex(m); loc != nil {
+	if loc := opencodeDumpMarkers.FindStringIndex(m); loc != nil {
 		m, marker = m[:loc[0]], " [redacted]"
 	}
 
