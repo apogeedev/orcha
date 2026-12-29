@@ -63,6 +63,8 @@ type AgentPromptSender interface {
 	// the -l literal flag. Used for TUI navigation in runtimes like opencode
 	// whose select dialogs respond to arrow keys rather than typed text.
 	SendKey(ctx context.Context, session, window, key string) error
+	// SendKeys sends several keys in one tmux command.
+	SendKeys(ctx context.Context, session, window string, keys ...string) error
 }
 
 // AssignmentLoader loads the daemon's persisted active assignment state.
@@ -118,6 +120,13 @@ type AgentsOption func(*agentsOptions)
 type agentsOptions struct {
 	usageLimits  UsageLimitSource
 	resetTargets AgentResetter
+	windowLocks  *AgentWindowLocks
+}
+
+// WithAgentWindowLocks shares the state of AgentAnswerPromptHandler, so that
+// both handlers give an OpenCode rejection form the same prompt ID.
+func WithAgentWindowLocks(locks *AgentWindowLocks) AgentsOption {
+	return func(o *agentsOptions) { o.windowLocks = locks }
 }
 
 // WithUsageLimits wires the conversation store that fills Agent.UsageLimit.
@@ -162,6 +171,11 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 			writeJSONError(w, http.StatusInternalServerError, err)
 			return
 		}
+		if o.windowLocks != nil {
+			for _, agent := range resp {
+				o.windowLocks.bindRejection(tmuxTargetFromDisplay(session, agent.Window), agent.PendingPrompt)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(resp)
@@ -172,7 +186,28 @@ func AgentsHandler(tmuxClient TmuxClient, session string, lister Lister, logger 
 // agent window. It is shared by every handler that types into agent windows,
 // so their key sequences cannot interleave. Keys are tmux window targets as
 // returned by tmuxTargetFromDisplay.
-type AgentWindowLocks struct{ sync.Map }
+type AgentWindowLocks struct {
+	sync.Map
+	// rejections maps a window to the prompt ID of the OpenCode request that
+	// orcha last chose to reject there. The feedback form that follows does not
+	// show its request.
+	rejections sync.Map
+}
+
+// bindRejection adds the request being rejected to the ID of an OpenCode
+// feedback form and returns that request's prompt ID. It returns "" and leaves
+// the prompt unchanged if orcha did not open a form in this window.
+func (l *AgentWindowLocks) bindRejection(window string, prompt *tuipending.PendingPrompt) string {
+	if prompt == nil || prompt.Kind != tuipending.KindOpencodeReject {
+		return ""
+	}
+	request, ok := l.rejections.Load(window)
+	if !ok {
+		return ""
+	}
+	prompt.ID += "|" + url.QueryEscape(request.(string))
+	return request.(string)
+}
 
 // AgentAnswerPromptHandler returns an http.Handler for
 // POST /api/agents/{name}/answer-prompt. It re-captures the named agent
@@ -187,6 +222,10 @@ type AgentWindowLocks struct{ sync.Map }
 // with Enter. "always" is valid only when OpenCode offers it. Rejecting a child
 // session's request opens a second dialog for feedback. Submit that separate
 // prompt's ID with key "confirm-reject" and optional reason text.
+//
+// OpenCode hides the request while "always" is highlighted and in the feedback
+// form. If the server cannot tell which request that is, it brings the request
+// back on screen and returns 409, so that the client can answer it knowingly.
 //
 // The prompt_id body field is a stability guard: when provided, the
 // server validates that the currently visible prompt has the same ID before
@@ -305,6 +344,7 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, inFlight
 				writeJSONError(w, http.StatusConflict, errors.New("prompt already answered or not found"))
 				return
 			}
+			rejecting := inFlight.bindRejection(window, opencodePrompt)
 			if body.PromptID != "" && opencodePrompt.ID != body.PromptID {
 				writeJSONError(w, http.StatusConflict, errors.New("prompt already answered or replaced"))
 				return
@@ -315,13 +355,24 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, inFlight
 					writeJSONError(w, http.StatusBadRequest, errors.New("rejection requires a prompt ID and single-line feedback"))
 					return
 				}
-				err = confirmOpencodeRejection(r.Context(), sender, session, window, opencodePrompt, body.Key, body.Reason)
+				err = confirmOpencodeRejection(r.Context(), sender, session, window, opencodePrompt, rejecting, body.Key, body.Reason)
+				if err == nil || err == errRequestHidden {
+					inFlight.rejections.Delete(window)
+				}
 			default:
+				if body.Key == "reject" {
+					// Stored first: the form can be listed as soon as it opens.
+					inFlight.rejections.Store(window, opencodePrompt.ID)
+				}
 				err = answerOpencodePrompt(r.Context(), sender, session, window, opencodePrompt, body.Key)
 			}
 			if err != nil {
 				if err == errKeyNotInOptions {
 					writeJSONError(w, http.StatusConflict, errors.New("key not in current prompt options"))
+					return
+				}
+				if err == errRequestHidden {
+					writeJSONError(w, http.StatusConflict, err)
 					return
 				}
 				if err == errDuplicateSubmit {
@@ -342,20 +393,22 @@ func AgentAnswerPromptHandler(sender AgentPromptSender, session string, inFlight
 
 var errKeyNotInOptions = errors.New("key not in options")
 var errDuplicateSubmit = errors.New("duplicate submit")
+var errRequestHidden = errors.New("the request was not visible; check the request now shown and answer again")
 
 const opencodeRedrawWait = 500 * time.Millisecond
 
 // answerOpencodePrompt moves the highlight of an OpenCode permission menu to the
 // option identified by key and presses Enter.
 //
-// Enter is sent only once the same dialog shows that option as active, so a
-// dialog that disappeared or was replaced cannot receive it. OpenCode replaces
-// the request with the patterns to save while "always" is active, which leaves
-// nothing to compare. In that case the highlight goes back to where it started,
-// to confirm that the patterns belong to the request, and then returns.
+// The last capture before Enter always shows the request being answered, so a
+// dialog that disappeared or was replaced cannot receive it. For "once" and
+// "reject" that capture also shows the option as active. While "always" is
+// active OpenCode replaces the request with the patterns to save, which another
+// request can share. So the arrow key and Enter are then sent together, straight
+// after the capture that showed the request.
 //
-// Returns errKeyNotInOptions if key is not offered, errDuplicateSubmit if the
-// prompt disappeared or changed.
+// Returns errKeyNotInOptions if key is not offered, errRequestHidden if "always"
+// was already active, errDuplicateSubmit if the prompt disappeared or changed.
 func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key string) error {
 	keys, err := tuipending.NavigationKeys(prompt, key)
 	if err != nil {
@@ -367,48 +420,35 @@ func answerOpencodePrompt(ctx context.Context, sender AgentPromptSender, session
 		}
 		return err
 	}
-	start := activeOptionKey(prompt)
+	if activeOptionKey(prompt) == "always" {
+		if err := sender.SendKey(ctx, session, window, "Left"); err != nil {
+			return err
+		}
+		return errRequestHidden
+	}
+	if key == "always" {
+		return sender.SendKeys(ctx, session, window, keys...)
+	}
 	// The last key is the confirming Enter (see NavigationKeys).
-	target, err := moveOpencodeHighlight(ctx, sender, session, window, prompt, key, keys[:len(keys)-1])
-	if err != nil {
+	if err := sendKeySequence(ctx, sender, session, window, keys[:len(keys)-1]); err != nil {
 		return err
 	}
-	if start != key && (start == "always" || key == "always") {
-		back, err := tuipending.NavigationKeys(target, start)
-		if err != nil {
-			return err
-		}
-		origin, err := moveOpencodeHighlight(ctx, sender, session, window, target, start, back[:len(back)-1])
-		if err != nil {
-			return err
-		}
-		if origin.ID != prompt.ID {
-			return errDuplicateSubmit
-		}
-		again, err := moveOpencodeHighlight(ctx, sender, session, window, origin, key, keys[:len(keys)-1])
-		if err != nil {
-			return err
-		}
-		if again.ID != target.ID {
-			return errDuplicateSubmit
-		}
+	if err := waitForOpencodeOption(ctx, sender, session, window, prompt.ID, key); err != nil {
+		return err
 	}
 	return sender.SendKey(ctx, session, window, "Enter")
 }
 
-// moveOpencodeHighlight sends arrow keys and waits until key is the active
-// option. It returns the prompt as shown then.
-func moveOpencodeHighlight(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key string, arrows []string) (*tuipending.PendingPrompt, error) {
-	if err := sendKeySequence(ctx, sender, session, window, arrows); err != nil {
-		return nil, err
-	}
-	always := activeOptionKey(prompt) == "always"
+// waitForOpencodeOption waits until the menu of the request identified by id
+// has key, which must not be "always", as its active option.
+func waitForOpencodeOption(ctx context.Context, sender AgentPromptSender, session, window, id, key string) error {
 	return waitForOpencodePrompt(ctx, sender, session, window, func(current *tuipending.PendingPrompt) (bool, error) {
 		active := activeOptionKey(current)
-		// The ID is comparable only between prompts that both show the request
-		// or both show the patterns.
-		if current.Kind != prompt.Kind || len(current.Options) != len(prompt.Options) ||
-			(active == "always") == always && current.ID != prompt.ID {
+		if current.Kind != tuipending.KindOpencodeHorizontal || active == "always" {
+			// Not redrawn yet, or on the way past "always".
+			return false, nil
+		}
+		if current.ID != id {
 			return false, errDuplicateSubmit
 		}
 		return active == key, nil
@@ -424,30 +464,63 @@ func activeOptionKey(prompt *tuipending.PendingPrompt) string {
 	return ""
 }
 
-func confirmOpencodeRejection(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, key, reason string) error {
+// confirmOpencodeRejection submits the feedback form of the request whose prompt
+// ID is request, which is empty if unknown.
+//
+// The form does not show its request, so this first cancels it, which returns to
+// the menu of the pending request, and opens it again only for the right one.
+// From there no check is needed: OpenCode builds a new dialog for each request,
+// starting with the menu, so a form that stays open belongs to the same request.
+func confirmOpencodeRejection(ctx context.Context, sender AgentPromptSender, session, window string, prompt *tuipending.PendingPrompt, request, key, reason string) error {
 	if key != prompt.Options[0].Key {
 		return errKeyNotInOptions
 	}
-	typed := prompt.Input == "" && strings.TrimSpace(reason) != ""
-	if typed {
+	// Cancelling discards the feedback, so keep any that someone else typed.
+	if rest, ok := cutOpencodeFeedback(prompt.Input, reason); !ok || prompt.Input != "" && rest != "" {
+		return errDuplicateSubmit
+	}
+	if err := sender.SendKey(ctx, session, window, "Escape"); err != nil {
+		return err
+	}
+	if request == "" {
+		return errRequestHidden
+	}
+	var menu *tuipending.PendingPrompt
+	if err := waitForOpencodePrompt(ctx, sender, session, window, func(current *tuipending.PendingPrompt) (bool, error) {
+		menu = current
+		return current.Kind == tuipending.KindOpencodeHorizontal, nil
+	}); err != nil {
+		return err
+	}
+	if menu.ID != request {
+		return errRequestHidden
+	}
+	if err := answerOpencodePrompt(ctx, sender, session, window, menu, "reject"); err != nil {
+		return err
+	}
+	if err := waitForOpencodePrompt(ctx, sender, session, window, func(current *tuipending.PendingPrompt) (bool, error) {
+		if current.Kind != tuipending.KindOpencodeReject {
+			if current.ID != request {
+				return false, errDuplicateSubmit
+			}
+			return false, nil
+		}
+		return current.Input == "", nil
+	}); err != nil {
+		return err
+	}
+	if strings.TrimSpace(reason) != "" {
 		if err := sender.SendLiteral(ctx, session, window, reason); err != nil {
 			return err
 		}
 	}
-	matches := func(current *tuipending.PendingPrompt) bool {
-		rest, ok := cutOpencodeFeedback(current.Input, reason)
-		// The end of a long reason can be below the pane. Accept that only for
-		// text typed into the empty field just now.
-		return ok && (rest == "" || typed && current.Input != "" && current.InputClipped)
-	}
-	if !typed && !matches(prompt) {
-		return errDuplicateSubmit
-	}
-	if _, err := waitForOpencodePrompt(ctx, sender, session, window, func(current *tuipending.PendingPrompt) (bool, error) {
-		if current.ID != prompt.ID {
+	if err := waitForOpencodePrompt(ctx, sender, session, window, func(current *tuipending.PendingPrompt) (bool, error) {
+		if current.Kind != tuipending.KindOpencodeReject {
 			return false, errDuplicateSubmit
 		}
-		return matches(current), nil
+		rest, ok := cutOpencodeFeedback(current.Input, reason)
+		// The end of a long reason can be below the pane.
+		return ok && (rest == "" || current.Input != "" && current.InputClipped), nil
 	}); err != nil {
 		return err
 	}
@@ -472,28 +545,28 @@ func cutOpencodeFeedback(input, reason string) (rest string, ok bool) {
 
 // waitForOpencodePrompt polls the pane until ready accepts the prompt on it.
 // tmux can finish sending keys before OpenCode has redrawn the dialog.
-func waitForOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, ready func(*tuipending.PendingPrompt) (bool, error)) (*tuipending.PendingPrompt, error) {
+func waitForOpencodePrompt(ctx context.Context, sender AgentPromptSender, session, window string, ready func(*tuipending.PendingPrompt) (bool, error)) error {
 	deadline := time.Now().Add(opencodeRedrawWait)
 	for {
 		pane, err := sender.CapturePaneStyled(ctx, session, window, agentPaneCaptureLines)
 		if err != nil || ctx.Err() != nil {
-			return nil, errDuplicateSubmit
+			return errDuplicateSubmit
 		}
 		current := tuipending.DetectOpencode(pane)
 		if current == nil {
-			return nil, errDuplicateSubmit
+			return errDuplicateSubmit
 		}
 		if ok, err := ready(current); err != nil {
-			return nil, err
+			return err
 		} else if ok {
-			return current, nil
+			return nil
 		}
 		if time.Now().After(deadline) {
-			return nil, errDuplicateSubmit
+			return errDuplicateSubmit
 		}
 		select {
 		case <-ctx.Done():
-			return nil, errDuplicateSubmit
+			return errDuplicateSubmit
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

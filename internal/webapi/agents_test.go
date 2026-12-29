@@ -481,6 +481,10 @@ func (f *fakeAgentPromptSender) SendKey(_ context.Context, _, _, key string) err
 	return nil
 }
 
+func (f *fakeAgentPromptSender) SendKeys(ctx context.Context, session, window string, keys ...string) error {
+	return sendKeySequence(ctx, f, session, window, keys)
+}
+
 func TestAgentsPendingPromptOpencode(t *testing.T) {
 	t.Parallel()
 

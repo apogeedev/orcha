@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -215,18 +216,23 @@ func (c *Client) SendLiteral(ctx context.Context, session, window, text string) 
 // Use this for interactive-form navigation where the target process reads raw
 // key codes rather than text lines.
 func (c *Client) SendKey(ctx context.Context, session, window, key string) error {
+	return c.SendKeys(ctx, session, window, key)
+}
+
+// SendKeys is SendKey for several keys, delivered together by one tmux command.
+func (c *Client) SendKeys(ctx context.Context, session, window string, keys ...string) error {
 	if err := validateName(session); err != nil {
 		return err
 	}
 	if strings.TrimSpace(window) == "" {
 		return errors.New("tmux: window name is required")
 	}
-	if strings.TrimSpace(key) == "" {
+	if len(keys) == 0 || slices.ContainsFunc(keys, func(key string) bool { return strings.TrimSpace(key) == "" }) {
 		return errors.New("tmux: key name is required")
 	}
 	target := windowTarget(session, window)
-	if _, err := c.run(ctx, "send-keys", "-t", target, key); err != nil {
-		return fmt.Errorf("send-key %q to %s: %w", key, target, err)
+	if _, err := c.run(ctx, append([]string{"send-keys", "-t", target}, keys...)...); err != nil {
+		return fmt.Errorf("send-key %q to %s: %w", strings.Join(keys, " "), target, err)
 	}
 	return nil
 }

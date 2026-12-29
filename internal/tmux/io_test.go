@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -369,6 +370,26 @@ func TestInspectWindowOnMissingWindowReturnsSentinel(t *testing.T) {
 	_, err := client.InspectWindow(ctx, session, "does-not-exist", 10)
 	if !errors.Is(err, ErrWindowNotFound) {
 		t.Fatalf("InspectWindow() err = %v, want ErrWindowNotFound", err)
+	}
+}
+
+func TestSendKeysUsesOneCommand(t *testing.T) {
+	t.Parallel()
+	var calls [][]string
+	client := New(WithRunner(func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		return nil, nil
+	}))
+	if err := client.SendKeys(context.Background(), "sess", "win", "Right", "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"send-keys", "-t", "=sess:win", "Right", "Enter"}}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
+	}
+	for _, keys := range [][]string{nil, {"Right", ""}} {
+		if err := client.SendKeys(context.Background(), "sess", "win", keys...); err == nil {
+			t.Errorf("SendKeys(%q) error = nil", keys)
+		}
 	}
 }
 
