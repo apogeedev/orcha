@@ -36,6 +36,12 @@ if [ "$INSTALL" -eq 1 ]; then
       ;;
   esac
   mkdir -p "$DEST_DIR"
-  cp bin/orcha "$DEST_DIR/orcha"
+  # Replace the inode so macOS cannot reuse a stale code signature after reinstalling.
+  TMP_BIN="$(mktemp "$DEST_DIR/.orcha.XXXXXX")"
+  trap 'rm -f "$TMP_BIN"' EXIT
+  cp bin/orcha "$TMP_BIN"
+  chmod 755 "$TMP_BIN"
+  "$TMP_BIN" version
+  mv -f "$TMP_BIN" "$DEST_DIR/orcha"
   echo "Installed to $DEST_DIR/orcha"
 fi
