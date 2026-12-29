@@ -414,7 +414,9 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 		switch item.Type {
 		case "tool":
 			if s := item.State.Status; s != "completed" && s != "error" {
-				if next.kind == "" {
+				// A prompt can arrive while tools still run, so by itself it
+				// only settles the tools of a failed step.
+				if next.kind == "" && !(next.newPrompt && msg.Error != nil) {
 					return evs, false, nil
 				}
 				// The session moved on without settling this tool.
@@ -468,7 +470,7 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 		// OpenCode retries some failed steps itself, in a new message. Acting
 		// on such an error would kill a worker that is about to recover, so
 		// wait until the run either ends or moves on.
-		if next.kind == "" {
+		if next.kind == "" && !next.newPrompt {
 			return evs, false, nil
 		}
 		// A new prompt also moves on: if that run fails, it reports itself.
@@ -483,36 +485,37 @@ func (r opencodeReader) assistantEvents(ctx context.Context, m opencodeMessageRo
 	return append(evs, ev), true, nil
 }
 
-// opencodeBoundary is the assistant or idle message that follows a message;
-// kind is empty when there is none yet.
+// opencodeBoundary is what follows a message: the next assistant or idle
+// message, and whether a user prompt came first. kind is empty when there is
+// no such message yet; newPrompt can already be set then.
 type opencodeBoundary struct {
 	kind   string
 	failed bool // an idle message reporting a failed run
 	err    *opencodeError
-	// newPrompt is set when a user message lies in between, so the boundary
-	// may belong to a later run.
+	// newPrompt is set when a user message comes before the boundary, which
+	// may then belong to a later run.
 	newPrompt bool
 }
 
 func (r opencodeReader) nextBoundary(ctx context.Context, seq int64) (opencodeBoundary, error) {
 	var b opencodeBoundary
-	var data string
+	var data sql.NullString
 	err := r.tx.QueryRowContext(ctx, `
-		SELECT type, data, EXISTS (
-			SELECT 1 FROM session_message u
-			WHERE u.session_id = ?1 AND u.type = 'user' AND u.seq > ?2 AND u.seq < m.seq)
-		FROM session_message m
-		WHERE session_id = ?1 AND seq > ?2 AND type IN ('assistant', 'idle')
-		ORDER BY seq LIMIT 1`, r.sessionID, seq).Scan(&b.kind, &data, &b.newPrompt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return b, nil
-	}
+		WITH next AS (
+			SELECT seq, type, data FROM session_message
+			WHERE session_id = ?1 AND seq > ?2 AND type IN ('assistant', 'idle')
+			ORDER BY seq LIMIT 1)
+		SELECT COALESCE((SELECT type FROM next), ''), (SELECT data FROM next), EXISTS (
+			SELECT 1 FROM session_message
+			WHERE session_id = ?1 AND type = 'user' AND seq > ?2
+			  AND seq < COALESCE((SELECT seq FROM next), 9223372036854775807))`,
+		r.sessionID, seq).Scan(&b.kind, &data, &b.newPrompt)
 	if err != nil {
 		return b, fmt.Errorf("conversation/opencode: query next step: %w", err)
 	}
 	if b.kind == "idle" {
 		var idle opencodeIdleData
-		decodeOpencodeJSON(data, &idle)
+		decodeOpencodeJSON(data.String, &idle)
 		b.failed, b.err = idle.Outcome == "failed", idle.Error
 	}
 	return b, nil
@@ -770,13 +773,21 @@ var opencodeSecretPatterns = []*regexp.Regexp{
 	// literal word "Bearer".
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`),
 	// name: value / name=value / "name":"value" for credential-bearing keys.
-	regexp.MustCompile(`(?i)("?\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|secret|password|passwd)\b"?)\s*[:=]\s*"?(?:(?:basic|digest|token)\s+)?[^\s",;})]+"?`),
+	regexp.MustCompile(`(?i)("?\b(?:x-api-key|api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|secret|password|passwd)\b"?)\s*[:=]\s*"?[^\s",;})]+"?`),
 	// Common provider/vendor key shapes.
 	regexp.MustCompile(`\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}`),
 	regexp.MustCompile(`\b(?:xox[abporsu]-[A-Za-z0-9-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,})`),
 	// JWTs (three base64url segments) — often a whole credential on its own.
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}`),
 }
+
+// opencodeSecretHeaderPattern matches headers whose value has several parts
+// (cookie pairs, an authorization scheme and its parameters). The value runs to
+// the closing quote in JSON, otherwise to the end of the line and any folded
+// continuation lines, so it must be applied before lines are collapsed.
+var opencodeSecretHeaderPattern = regexp.MustCompile(
+	`(?i)"((?:set-)?cookie|(?:proxy-)?authorization)"\s*:\s*"(?:[^"\\]|\\.)*"` +
+		`|\b((?:set-)?cookie|(?:proxy-)?authorization)\b[\\"']*\s*[:=][^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*`)
 
 // opencodeSecretKeyPattern extracts the key half of a `name: value` match so
 // the redacted rendering keeps the field name (useful for diagnosis) and drops
@@ -799,6 +810,8 @@ func sanitizeOpencodeErrorMessage(msg string) string {
 	if m == "" {
 		return ""
 	}
+	m = opencodeSecretHeaderPattern.ReplaceAllString(m, "${1}${2}: [redacted]")
+
 	// Collapse all whitespace runs (including newlines) into single spaces so
 	// a multi-line header/body dump cannot smuggle structure into history.
 	m = strings.Join(strings.Fields(m), " ")

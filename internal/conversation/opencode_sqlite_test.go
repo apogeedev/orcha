@@ -411,6 +411,41 @@ func TestDrainOpencodeDBErrors(t *testing.T) {
 	}
 }
 
+// A new prompt must show up even if its run never gets as far as a step.
+func TestDrainOpencodeDBPromptAfterFailedStep(t *testing.T) {
+	t.Parallel()
+	h := newOCHarness(t)
+	h.msg("a1", "assistant", 5, ocFailed(ocAuthErr))
+	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"running","input":{}}}`)
+	h.want()
+	h.msg("u1", "user", 7, `{"text":"again"}`)
+	want := []string{"tool_call", "tool_result", "turn_finish", "runtime_error", "user"}
+	msgs := h.want(want...)
+	if payloadOf(t, msgs[3])["superseded"] != true {
+		t.Fatalf("old error is still actionable: %s", msgs[3].PayloadJSON)
+	}
+	h.msg("i1", "idle", 9, ocIdle("failed", ocAuthErr))
+	msgs = h.want(append(want, "runtime_error")...)
+	if payloadOf(t, msgs[5])["superseded"] == true {
+		t.Fatalf("new error is not actionable: %s", msgs[5].PayloadJSON)
+	}
+}
+
+// A prompt sent while a tool runs must not settle that tool.
+func TestDrainOpencodeDBPromptDuringRunningTool(t *testing.T) {
+	t.Parallel()
+	h := newOCHarness(t)
+	h.msg("a1", "assistant", 5, ocStop)
+	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"running","input":{}}}`)
+	h.msg("u1", "user", 7, `{"text":"also this"}`)
+	h.want()
+	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"completed","input":{},"content":[{"type":"text","text":"done"}]}}`)
+	msgs := h.want("tool_call", "tool_result", "turn_finish", "user")
+	if got := payloadOf(t, msgs[1])["output"]; got != "done" {
+		t.Fatalf("output = %v", got)
+	}
+}
+
 func TestDrainOpencodeDBErrorPayloadAndSanitization(t *testing.T) {
 	t.Parallel()
 	h := newOCHarness(t)
@@ -472,7 +507,7 @@ func TestDrainOpencodeDBSanitizesFailedTools(t *testing.T) {
 	h := newOCHarness(t)
 	h.msg("a1", "assistant", 5, ocStop)
 	h.part("a1", 0, `{"type":"tool","id":"c1","name":"shell","state":{"status":"error","input":{"command":"fetch"},"error":`+
-		`{"type":"tool.execution","message":"Request failed\nx-api-key: example-credential\nresponse body: private-body"}}}`)
+		`{"type":"tool.execution","message":"Request failed\nx-api-key: example-credential\nCookie: first=fixture-first-value; second=fixture-second-value\nresponse body: private-body"}}}`)
 	msgs := h.want("tool_call", "tool_result", "turn_finish")
 
 	texts := []string{h.history()}
@@ -480,8 +515,10 @@ func TestDrainOpencodeDBSanitizesFailedTools(t *testing.T) {
 		texts = append(texts, m.PayloadJSON)
 	}
 	for _, text := range texts {
-		if strings.Contains(text, "example-credential") || strings.Contains(text, "private-body") {
-			t.Errorf("leaked: %s", text)
+		for _, banned := range []string{"example-credential", "fixture-first-value", "fixture-second-value", "private-body"} {
+			if strings.Contains(text, banned) {
+				t.Errorf("leaked %q: %s", banned, text)
+			}
 		}
 		if !strings.Contains(text, "Request failed") {
 			t.Errorf("diagnostic lost: %s", text)
@@ -673,6 +710,36 @@ func TestSanitizeOpencodeErrorMessage(t *testing.T) {
 			in:     "request failed, Authorization: Basic ZXhhbXBsZTpleGFtcGxl",
 			banned: []string{"ZXhhbXBsZTpleGFtcGxl"},
 			wanted: []string{"request failed", "[redacted]"},
+		},
+		{
+			name:   "cookie header keeps the next line",
+			in:     "failed\nSet-Cookie: a=leak-a; Path=/; b=leak-b\nstatus 500",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"failed Set-Cookie: [redacted] status 500"},
+		},
+		{
+			name:   "folded cookie header",
+			in:     "failed\r\nCookie: a=leak-a;\r\n b=leak-b\r\nstatus 500",
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"Cookie: [redacted] status 500"},
+		},
+		{
+			name:   "quoted cookie key keeps later fields",
+			in:     `failed {"cookie": "a=leak-a; b=\"leak-b\"", "code": 7}`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"cookie: [redacted]", `"code": 7`},
+		},
+		{
+			name:   "cookie list",
+			in:     `failed {"set-cookie":["a=leak-a","b=leak-b"]}`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"set-cookie: [redacted]"},
+		},
+		{
+			name:   "authorization parameters",
+			in:     `failed, Authorization: Digest username="leak-a", response="leak-b"`,
+			banned: []string{"leak-a", "leak-b"},
+			wanted: []string{"Authorization: [redacted]"},
 		},
 		{
 			name:   "quoted response body key",
