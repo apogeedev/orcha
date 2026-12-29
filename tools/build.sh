@@ -41,7 +41,7 @@ if [ "$INSTALL" -eq 1 ]; then
   trap 'rm -f "$TMP_BIN"' EXIT
   cp bin/orcha "$TMP_BIN"
   chmod 755 "$TMP_BIN"
-  "$TMP_BIN" version
+  "$TMP_BIN" version >/dev/null
   mv -f "$TMP_BIN" "$DEST_DIR/orcha"
   echo "Installed to $DEST_DIR/orcha"
 fi
