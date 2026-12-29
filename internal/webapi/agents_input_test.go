@@ -15,17 +15,22 @@ func TestBuildAgentsInputStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
-		name, pane, cardStatus, want string
+		name, runtime, pane, cardStatus, want string
 	}{
-		{"dialog", string(auq), "in_progress", "input"},
-		{"no dialog", "working\n", "in_progress", "running"},
-		{"review wins", string(auq), "awaiting_review", "review"},
+		{"dialog", "claude", string(auq), "in_progress", "input"},
+		{"no dialog", "claude", "working\n", "in_progress", "running"},
+		{"review wins", "claude", string(auq), "awaiting_review", "review"},
+		{"opencode permission", "opencode", opencodePane(t, "narrow_two_once"), "in_progress", "input"},
+		{"opencode feedback", "opencode", opencodePane(t, "wide_feedback_empty"), "in_progress", "input"},
+		{"opencode idle", "opencode", opencodePane(t, "wide_idle"), "in_progress", "running"},
+		{"opencode running", "opencode", opencodePane(t, "wide_running"), "in_progress", "running"},
+		{"opencode quoted dialog", "opencode", opencodePane(t, "wide_quoted"), "in_progress", "running"},
 	} {
 		tmuxClient := &fakeTmuxClient{
 			windows:  []tmux.Window{{ID: "@1", Index: 1, Name: "[programmer] orcha-123 x"}},
 			captured: map[string]string{"@1": tt.pane},
 		}
-		record := Record{ID: "orcha-123", Status: tt.cardStatus, Assignee: "claude-1", Worktree: "/work/orcha-123", Labels: []string{"role:programmer", "runtime:claude"}}
+		record := Record{ID: "orcha-123", Status: tt.cardStatus, Assignee: tt.runtime + "-1", Worktree: "/work/orcha-123", Labels: []string{"role:programmer", "runtime:" + tt.runtime}}
 		lister := &fakeLister{inFlight: []Record{record}}
 		agents, err := buildAgents(context.Background(), tmuxClient, "orcha", lister, nil)
 		if err != nil {

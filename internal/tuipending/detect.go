@@ -17,6 +17,7 @@ import (
 // It remains constant across consecutive pane captures for the same dialog
 // even as the Active cursor moves between options. Clients should include ID
 // in answer-prompt requests so the server can detect duplicate submissions.
+// OpenCode is the exception: see DetectOpencode.
 type PendingPrompt struct {
 	ID       string         `json:"id"`
 	Question string         `json:"question"`
@@ -31,11 +32,14 @@ type PendingPrompt struct {
 	// Input is the visible text in the OpenCode rejection feedback field,
 	// with newlines between wrapped rows.
 	Input string `json:"-"`
+	// InputClipped is true when the feedback is too long for the pane, so
+	// that Input holds only its beginning.
+	InputClipped bool `json:"-"`
 }
 
 // UsesHorizontalNavigation reports whether the options are arranged left to right.
 func (p *PendingPrompt) UsesHorizontalNavigation() bool {
-	return p.Kind == KindOpencodeHorizontal || p.Kind == KindOpencodeAlways
+	return p.Kind == KindOpencodeHorizontal
 }
 
 // PromptOption is one selectable entry in the permission dialog.
@@ -1168,143 +1172,4 @@ func DetectCodex(pane string) *PendingPrompt {
 		Context:  context,
 		Options:  options,
 	}
-}
-
-// opencodeMenuRowRe matches an opencode permission-dialog option row. The three
-// canonical labels (Allow once, Allow always, Reject; formerly Once, Always,
-// Reject) may appear with a leading ❯ cursor
-// and optional surrounding whitespace, or with leading spaces only (non-active).
-//
-// Examples:
-//
-//	❯ Once
-//	  Always
-//	  Reject
-//	  ❯ Once   (cursor indented)
-var opencodeMenuRowRe = regexp.MustCompile(`^\s*(?:❯\s+)?(Allow once|Allow always|Once|Always|Reject)\s*$`)
-
-// ansiEscapeRe removes terminal control sequences that tmux may preserve in a
-// capture. Permission matching is deliberately based on visible text only.
-var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-
-func stripANSI(s string) string { return ansiEscapeRe.ReplaceAllString(s, "") }
-
-// opencodeKeyForLabel maps the displayLabel to the semantic key sent to the API.
-var opencodeKeyForLabel = map[string]string{
-	"Once":         "once",
-	"Always":       "always",
-	"Reject":       "reject",
-	"Allow once":   "once",
-	"Allow always": "always",
-}
-
-// DetectOpencode parses the bottom portion of an opencode TUI pane and returns
-// the detected permission dialog, or nil when the dialog is not active.
-//
-// The permission menu has three options with semantic keys "once", "always",
-// and "reject". Mini renders them horizontally and marks the active option with
-// a distinct background, which requires a styled capture. Mini has separate
-// dialogs for confirming an always-allow rule and entering rejection feedback.
-//
-// Vertical menu detection finds the contiguous run of Once/Always/Reject rows
-// that contains the ❯ cursor and all three canonical keys. Stale dialog blocks
-// that no longer have a cursor are ignored, preventing navigation against stale
-// row positions when a new dialog replaces a previous one. Only opencode-family
-// panes should be passed; for other runtimes callers should not call this function.
-func DetectOpencode(pane string) *PendingPrompt {
-	if prompt := detectOpencodeMini(pane); prompt != nil {
-		return prompt
-	}
-	lines := lastNonEmptyLines(stripANSI(pane), bottomScanLines)
-
-	type optMatch struct {
-		lineIdx int
-		key     string
-		label   string
-		active  bool
-	}
-
-	// Group option rows into maximal contiguous runs. A run is broken when a
-	// non-option line appears between option rows.
-	var allRuns [][]optMatch
-	var currentRun []optMatch
-
-	for i, line := range lines {
-		m := opencodeMenuRowRe.FindStringSubmatch(line)
-		if m != nil {
-			label := m[1]
-			key, ok := opencodeKeyForLabel[label]
-			if !ok {
-				if len(currentRun) > 0 {
-					allRuns = append(allRuns, currentRun)
-					currentRun = nil
-				}
-				continue
-			}
-			// Cursor is present when ❯ appears anywhere in the raw line.
-			// TrimLeft strips leading spaces to expose the cursor character.
-			active := strings.HasPrefix(strings.TrimLeft(line, " \t"), "❯")
-			currentRun = append(currentRun, optMatch{lineIdx: i, key: key, label: label, active: active})
-		} else {
-			if len(currentRun) > 0 {
-				allRuns = append(allRuns, currentRun)
-				currentRun = nil
-			}
-		}
-	}
-	if len(currentRun) > 0 {
-		allRuns = append(allRuns, currentRun)
-	}
-
-	// Find the contiguous run that contains the ❯ cursor and all three canonical
-	// keys. Stale blocks without a cursor are skipped.
-	for _, run := range allRuns {
-		found := map[string]bool{}
-		cursorSeen := false
-		for _, om := range run {
-			found[om.key] = true
-			if om.active {
-				cursorSeen = true
-			}
-		}
-		if !cursorSeen || !found["once"] || !found["always"] || !found["reject"] {
-			continue
-		}
-
-		// The two non-empty lines immediately before the menu identify the
-		// permission request. They are intentionally found from menu structure,
-		// rather than a footer, box border, or theme-specific indentation.
-		question := ""
-		context := ""
-		firstOptLineIdx := run[0].lineIdx
-		if firstOptLineIdx > 0 {
-			candidate := lines[firstOptLineIdx-1]
-			// Don't adopt a line that is itself an option row.
-			if opencodeMenuRowRe.FindString(candidate) == "" {
-				question = candidate
-			}
-			if firstOptLineIdx > 1 {
-				candidate = lines[firstOptLineIdx-2]
-				if opencodeMenuRowRe.FindString(candidate) == "" {
-					context = candidate
-				}
-			}
-		}
-
-		options := make([]PromptOption, len(run))
-		for i, om := range run {
-			options[i] = PromptOption{Key: om.key, Label: om.label, Active: om.active}
-		}
-
-		return &PendingPrompt{
-			// OpenCode's question line can remain the same while the preceding
-			// permission/tool context changes. Include both in the stable dialog
-			// identity so an answer cannot be committed to the replacement.
-			ID:       PromptIDWithContext(question, context, options),
-			Question: question,
-			Context:  context,
-			Options:  options,
-		}
-	}
-	return nil
 }

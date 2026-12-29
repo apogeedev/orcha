@@ -23,8 +23,11 @@ func TestAwaitingInput(t *testing.T) {
 		{"claude working", agentruntime.Claude, claudeV2234WorkingPane, false},
 		{"codex approval", agentruntime.Codex, codexApprovalPane, true},
 		{"codex idle", agentruntime.Codex, "› \n", false},
-		{"opencode permission", agentruntime.Opencode, opencodeV11823OncePane, true},
-		{"opencode dialog gone", agentruntime.Opencode, opencodeDisappearedPane, false},
+		{"opencode permission", agentruntime.Opencode, opencodePane(t, "wide_once"), true},
+		{"opencode permission in a plain capture", agentruntime.Opencode, ansiEscapeRe.ReplaceAllString(opencodePane(t, "wide_once"), ""), true},
+		{"opencode rejection feedback", agentruntime.Opencode, opencodePane(t, "wide_feedback_empty"), true},
+		{"opencode idle", agentruntime.Opencode, opencodePane(t, "wide_idle"), false},
+		{"opencode running", agentruntime.Opencode, opencodePane(t, "narrow_running"), false},
 		{"unknown runtime", "", askUserQuestionV2120Pane, false},
 	}
 	for _, tt := range tests {

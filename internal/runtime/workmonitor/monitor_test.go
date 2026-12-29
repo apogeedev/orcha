@@ -280,7 +280,9 @@ func testCodexPendingForcesIdle(t *testing.T, pendingPane string) {
 // dialogs were never forced idle): DetectOpencode must be invoked for
 // opencode-family windows, including custom agent names like "opencode-glm".
 func TestMonitor_OpencodeFamilyDetectsPending(t *testing.T) {
-	pendingPane := "some context\nallow this action?\n❯ Once\n  Always\n  Reject\n"
+	// The monitor takes plain captures.
+	pendingPane := "  ┃\n  ┃  △ Permission required\n  ┃\n  ┃  $ git status\n  ┃\n" +
+		"  ┃   Allow once   Always allow   Reject  ctrl+f fullscreen  ⇆ select  enter con\n  ┃\n"
 
 	ft := &fakeTmux{panes: map[string]string{"win1": "working content"}}
 	ws := &fakeWorkerSource{windows: []WorkerWindow{{Window: "win1", AgentName: "opencode-glm"}}}

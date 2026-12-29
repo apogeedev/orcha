@@ -148,10 +148,43 @@ func TestWatchdogDefersOnCaptureFailure(t *testing.T) {
 	}
 }
 
+func TestWatchdogSparesOpencodePermissionDialog(t *testing.T) {
+	for _, name := range []string{"narrow_once", "wide_two_once", "wide_feedback_empty"} {
+		t.Run(name, func(t *testing.T) {
+			dialog, err := os.ReadFile("../tuipending/testdata/opencode_v2.7.0_" + name + "_pane.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newHarness(t, func(c *Config) {
+				c.StuckThreshold = 10 * time.Minute
+				c.Registry = opencodeRegistry(t)
+			})
+			w, supervise := inputWatch(t, h, "opencode-router")
+			h.tmux.panes[w.window] = "unchanged\n"
+			h.tmux.visible[w.window] = string(dialog)
+			for range 4 {
+				supervise()
+				h.advance(9 * time.Minute)
+			}
+			if len(h.tmux.killed) != 0 {
+				t.Fatalf("pending dialog: killed = %v", h.tmux.killed)
+			}
+
+			h.tmux.visible[w.window] = "idle\n"
+			supervise()
+			h.advance(11 * time.Minute)
+			supervise()
+			if len(h.tmux.killed) != 1 {
+				t.Fatalf("idle pane: killed = %v, want one", h.tmux.killed)
+			}
+		})
+	}
+}
+
 // Structured OpenCode errors stay unclaimed while a prompt is pending, so
 // their recovery still runs after it clears.
 func TestPendingInputOutranksOpencodeRuntimeError(t *testing.T) {
-	prompt, err := os.ReadFile("../tuipending/testdata/opencode_v1.18.23_once_pane.txt")
+	prompt, err := os.ReadFile("../tuipending/testdata/opencode_v2.7.0_wide_once_pane.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

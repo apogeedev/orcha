@@ -1,7 +1,0 @@
-Run a command?
-  bash: printf hello
-    ❯ Once
-      Always
-      Reject
-  tab agents  ctrl+p commands
-  extra footer content

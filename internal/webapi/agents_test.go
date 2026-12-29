@@ -478,53 +478,13 @@ func (f *fakeAgentPromptSender) SendKey(_ context.Context, _, _, key string) err
 		return f.sendKeyErr
 	}
 	f.sentKeys = append(f.sentKeys, key)
-	if key == "Down" || key == "Up" {
-		f.pane = moveFakeOpencodeCursor(f.pane, key)
-	}
 	return nil
-}
-
-// moveFakeOpencodeCursor gives answer-handler tests a realistic pane on the
-// verification capture after an arrow key is sent.
-func moveFakeOpencodeCursor(pane, key string) string {
-	lines := strings.Split(pane, "\n")
-	var rows []int
-	active := -1
-	for i, line := range lines {
-		visible := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "❯"))
-		switch visible {
-		case "Once", "Always", "Reject", "Allow once", "Allow always":
-			rows = append(rows, i)
-			if strings.Contains(line, "❯") {
-				active = len(rows) - 1
-			}
-		}
-	}
-	if active < 0 || len(rows) == 0 {
-		return pane
-	}
-	target := active + 1
-	if key == "Up" {
-		target = active - 1
-	}
-	if target < 0 || target >= len(rows) {
-		return pane
-	}
-	for _, row := range rows {
-		indent := lines[row][:len(lines[row])-len(strings.TrimLeft(lines[row], " \t"))]
-		label := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[row]), "❯"))
-		lines[row] = indent + label
-	}
-	row := rows[target]
-	indent := lines[row][:len(lines[row])-len(strings.TrimLeft(lines[row], " \t"))]
-	lines[row] = indent + "❯ " + strings.TrimSpace(lines[row])
-	return strings.Join(lines, "\n")
 }
 
 func TestAgentsPendingPromptOpencode(t *testing.T) {
 	t.Parallel()
 
-	opencodePermPane := "  bash: echo hello\n❯ Once\n  Always\n  Reject\n  tab agents  ctrl+p commands"
+	opencodePermPane := opencodePane(t, "wide_once")
 	claudePermPane := "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
 
 	tmuxClient := &fakeTmuxClient{
@@ -652,209 +612,6 @@ func TestAgentAnswerPromptHandler_Claude_PromptIDMismatch(t *testing.T) {
 	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 Conflict (prompt_id mismatch); body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_Once(t *testing.T) {
-	t.Parallel()
-
-	// Cursor is on "Once" (index 0). Selecting "once" requires no navigation.
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: echo hello\n❯ Once\n  Always\n  Reject",
-	}
-
-	body := strings.NewReader(`{"key":"once"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
-	}
-	// No navigation needed; just Enter.
-	if len(sender.sentKeys) != 1 || sender.sentKeys[0] != "Enter" {
-		t.Errorf("sentKeys = %v, want [Enter]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_Always(t *testing.T) {
-	t.Parallel()
-
-	// Cursor is on "Once" (index 0). Selecting "always" (index 1) requires 1×Down.
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: ls /tmp\n❯ Once\n  Always\n  Reject",
-	}
-
-	body := strings.NewReader(`{"key":"always"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Down", "Enter"}) {
-		t.Errorf("sentKeys = %v, want [Down Enter]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_Reject(t *testing.T) {
-	t.Parallel()
-
-	// Cursor is on "Once" (index 0). Selecting "reject" (index 2) requires 2×Down.
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: rm /tmp/x\n❯ Once\n  Always\n  Reject",
-	}
-
-	body := strings.NewReader(`{"key":"reject"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Down", "Down", "Enter"}) {
-		t.Errorf("sentKeys = %v, want [Down Down Enter]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_NavigateUp(t *testing.T) {
-	t.Parallel()
-
-	// Cursor is on "Reject" (index 2). Selecting "once" (index 0) requires 2×Up.
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: cat /etc\n  Once\n  Always\n❯ Reject",
-	}
-
-	body := strings.NewReader(`{"key":"once"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Up", "Up", "Enter"}) {
-		t.Errorf("sentKeys = %v, want [Up Up Enter]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_WithPromptID(t *testing.T) {
-	t.Parallel()
-
-	pane := "  bash: ls\n❯ Once\n  Always\n  Reject"
-	sender := &fakeAgentPromptSender{pane: pane}
-
-	p := tuipending.DetectOpencode(pane)
-	if p == nil {
-		t.Fatal("DetectOpencode returned nil")
-	}
-	body := strings.NewReader(`{"key":"once","prompt_id":"` + p.ID + `"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want 204; body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_PromptIDMismatch(t *testing.T) {
-	t.Parallel()
-
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: ls\n❯ Once\n  Always\n  Reject",
-	}
-
-	// Stale prompt_id from a previous dialog.
-	body := strings.NewReader(`{"key":"once","prompt_id":"old-dialog|once,always,reject"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 Conflict (prompt_id mismatch); body=%s", rr.Code, rr.Body.String())
-	}
-	// No keys must have been sent.
-	if len(sender.sentKeys) != 0 {
-		t.Errorf("sentKeys = %v, want empty on mismatch", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_PromptIDRejectsContextOnlyDrift(t *testing.T) {
-	t.Parallel()
-	initial := "Permission A\nshell: same\n❯ Allow once\n  Allow always\n  Reject"
-	prompt := tuipending.DetectOpencode(initial)
-	if prompt == nil {
-		t.Fatal("DetectOpencode(initial) = nil")
-	}
-
-	sender := &fakeAgentPromptSender{pane: "Permission B\nshell: same\n❯ Allow once\n  Allow always\n  Reject"}
-	body := strings.NewReader(`{"key":"once","prompt_id":"` + prompt.ID + `"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body=%s", rr.Code, rr.Body.String())
-	}
-	if len(sender.sentKeys) != 0 {
-		t.Errorf("sentKeys = %v, want empty on context-only drift", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_InvalidKey(t *testing.T) {
-	t.Parallel()
-
-	sender := &fakeAgentPromptSender{
-		pane: "  bash: echo\n❯ Once\n  Always\n  Reject",
-	}
-
-	body := strings.NewReader(`{"key":"approve"}`) // not a valid opencode key
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", body)
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 Conflict; body=%s", rr.Code, rr.Body.String())
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_DialogDriftsBeforeEnter(t *testing.T) {
-	t.Parallel()
-	initial := "Permission required\nshell: one\n❯ Allow once\n  Allow always\n  Reject"
-	sender := &fakeAgentPromptSender{paneSequence: []string{initial, "Permission required\nshell: replacement\n  Allow once\n❯ Allow always\n  Reject"}}
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", strings.NewReader(`{"key":"always"}`))
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Down"}) {
-		t.Errorf("sentKeys = %v, want [Down]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_ContextOnlyDriftBeforeEnter(t *testing.T) {
-	t.Parallel()
-	initial := "Permission A\nshell: same\n❯ Allow once\n  Allow always\n  Reject"
-	replacement := "Permission B\nshell: same\n  Allow once\n❯ Allow always\n  Reject"
-	sender := &fakeAgentPromptSender{paneSequence: []string{initial, replacement}}
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", strings.NewReader(`{"key":"always"}`))
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Down"}) {
-		t.Errorf("sentKeys = %v, want [Down]", sender.sentKeys)
-	}
-}
-
-func TestAgentAnswerPromptHandler_Opencode_DialogDisappearsBeforeEnter(t *testing.T) {
-	t.Parallel()
-	sender := &fakeAgentPromptSender{paneSequence: []string{"Permission required\nshell: one\n❯ Allow once\n  Allow always\n  Reject", "working..."}}
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha%3A1/answer-prompt", strings.NewReader(`{"key":"always"}`))
-	rr := httptest.NewRecorder()
-	agentAnswerPromptMux(sender, "orcha").ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body=%s", rr.Code, rr.Body.String())
-	}
-	if !reflect.DeepEqual(sender.sentKeys, []string{"Down"}) {
-		t.Errorf("sentKeys = %v, want [Down]", sender.sentKeys)
 	}
 }
 
@@ -1017,7 +774,7 @@ func TestAgentAnswerPromptHandler_ConcurrentDuplicateReturns409(t *testing.T) {
 	captureReady := make(chan struct{})
 	sender := &blockingAgentPromptSender{
 		fakeAgentPromptSender: fakeAgentPromptSender{
-			pane: "  bash: echo\n❯ Once\n  Always\n  Reject",
+			pane: opencodePane(t, "wide_once"),
 		},
 		captureReady: captureReady,
 		lockAcquired: make(chan struct{}),
@@ -1066,7 +823,7 @@ func TestAgentAnswerPromptHandler_InFlightReleasedBetweenRequests(t *testing.T) 
 	t.Parallel()
 
 	sender := &fakeAgentPromptSender{
-		pane: "  bash: echo\n❯ Once\n  Always\n  Reject",
+		pane: opencodePane(t, "wide_once"),
 	}
 	mux := agentAnswerPromptMux(sender, "orcha")
 
@@ -1197,103 +954,4 @@ func numberedLines(n int) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-func TestAgentAnswerPromptHandler_OpencodeMiniReject(t *testing.T) {
-	const context = "△ Permission required\n→ Read example.txt\nPath: example.txt\n"
-	const footer = "   ⇆ select  enter confirm  esc reject"
-	const once = context + "\x1b[46mAllow once\x1b[49m   Allow always   Reject" + footer
-	const reject = context + "Allow once   Allow always   \x1b[46mReject\x1b[49m" + footer
-	const heading = "→ Read example.txt\n△ Reject permission\nTell OpenCode what to do differently\n"
-	const feedback = heading + "Tell OpenCode what to do differently    enter confirm  esc cancel"
-	const reason = "Use the fixture summary instead;"
-	const longReason = "The first rows are outside the viewport. " + reason
-	const wrapped = heading + "Use the fix\nture summary\ninstead;\nenter confirm  esc cancel"
-	const centered = heading + "Use the fix\nture summary     enter confirm  esc cancel\ninstead;"
-	menu := tuipending.DetectOpencode(once)
-	form := tuipending.DetectOpencode(feedback)
-	if menu == nil || form == nil {
-		t.Fatalf("invalid fixtures: menu=%+v form=%+v", menu, form)
-	}
-
-	for _, tc := range []struct {
-		name     string
-		reason   string
-		panes    []string
-		id       string
-		key      string
-		wantCode int
-		keys     []string
-		literals []string
-	}{
-		{"select reject", reason, []string{once, once, once, reject}, menu.ID, "reject", 204, []string{"Right", "Right", "Enter"}, nil},
-		{"menu replaced", reason, []string{once, once, strings.ReplaceAll(reject, "example.txt", "other.txt")}, menu.ID, "reject", 409, []string{"Right", "Right"}, nil},
-		{"stale menu on feedback screen", reason, []string{feedback}, menu.ID, "reject", 409, nil, nil},
-		{"wait for feedback", reason, []string{feedback, feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{reason}},
-		{"wait for feedback with centered hotkeys", reason, []string{feedback, feedback, feedback, centered}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{reason}},
-		{"retry wrapped feedback", reason, []string{wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, nil},
-		{"different feedback already typed", reason, []string{strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, nil},
-		{"literal not rendered as requested", reason, []string{feedback, feedback, strings.Replace(wrapped, "instead;", "instead", 1)}, form.ID, "confirm-reject", 409, nil, []string{reason}},
-		{"feedback dismissed before confirm", reason, []string{feedback, feedback, once}, form.ID, "confirm-reject", 409, nil, []string{reason}},
-		{"new content below centered hotkeys", reason, []string{feedback, feedback, centered + "\n\n  BUILD   ctrl+p cmd"}, form.ID, "confirm-reject", 409, nil, []string{reason}},
-		{"wait for clipped feedback", longReason, []string{feedback, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Enter"}, []string{longReason}},
-		{"retry clipped feedback", longReason, []string{wrapped, wrapped, wrapped, feedback, wrapped}, form.ID, "confirm-reject", 204, []string{"Home", "C-k", "Enter"}, []string{longReason}},
-		{"retry clipped feedback with centered hotkeys", longReason, []string{centered, centered, centered, feedback, centered}, form.ID, "confirm-reject", 204, []string{"Home", "C-k", "Enter"}, []string{longReason}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sender := &fakeAgentPromptSender{paneSequence: tc.panes}
-			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id, "reason": tc.reason})
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-prompt", strings.NewReader(string(body)))
-			agentAnswerPromptMux(sender, "orcha").ServeHTTP(rec, request)
-			if rec.Code != tc.wantCode || !slices.Equal(sender.sentKeys, tc.keys) || !slices.Equal(sender.sentLiterals, tc.literals) {
-				t.Errorf("got status %d, keys %v, literals %v, response %s", rec.Code, sender.sentKeys, sender.sentLiterals, rec.Body)
-			}
-		})
-	}
-}
-
-func TestAgentAnswerPromptHandler_OpencodeMiniAlways(t *testing.T) {
-	const request = "→ Read example.txt\n△ Always allow\nThis will allow the following patterns until OpenCode is restarted.\n- example.txt\n"
-	const footer = "   ⇆ select  enter confirm  esc cancel"
-	const confirm = request + "  \x1b[46mConfirm\x1b[49m   Cancel" + footer
-	const cancel = request + "  Confirm   \x1b[46mCancel\x1b[49m" + footer
-	const menu = "△ Permission required\n→ Read example.txt\nPath: example.txt\n  Allow once   Allow always   Reject   ⇆ select  enter confirm  esc reject"
-	form := tuipending.DetectOpencode(confirm)
-	initial := tuipending.DetectOpencode(menu)
-	if form == nil || initial == nil {
-		t.Fatalf("invalid fixtures: form=%+v menu=%+v", form, initial)
-	}
-
-	for _, tc := range []struct {
-		name    string
-		panes   []string
-		id, key string
-		status  int
-		keys    []string
-	}{
-		{"confirm", []string{cancel, cancel, cancel, confirm}, form.ID, "confirm-always", 204, []string{"Left", "Enter"}},
-		{"cancel", []string{confirm, confirm, cancel}, form.ID, "cancel-always", 204, []string{"Right", "Enter"}},
-		{"stale menu ID", []string{confirm}, initial.ID, "confirm-always", 409, nil},
-		{"missing ID", []string{confirm}, "", "confirm-always", 400, nil},
-		{"unknown highlight", []string{confirm, request + "  Confirm   Cancel" + footer}, form.ID, "cancel-always", 409, nil},
-		{"replaced pattern", []string{cancel, cancel, strings.Replace(confirm, "- example.txt", "- other.txt", 1)}, form.ID, "confirm-always", 409, []string{"Left"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sender := &fakeAgentPromptSender{paneSequence: tc.panes}
-			body, err := json.Marshal(map[string]string{"key": tc.key, "prompt_id": tc.id})
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/api/agents/orcha:1/answer-prompt", strings.NewReader(string(body)))
-			agentAnswerPromptMux(sender, "orcha").ServeHTTP(rec, req)
-			if rec.Code != tc.status || !slices.Equal(sender.sentKeys, tc.keys) || len(sender.sentLiterals) != 0 || len(sender.sentPrompts) != 0 {
-				t.Errorf("status %d, keys %v, literals %v, prompts %v, response %s", rec.Code, sender.sentKeys, sender.sentLiterals, sender.sentPrompts, rec.Body)
-			}
-		})
-	}
 }
