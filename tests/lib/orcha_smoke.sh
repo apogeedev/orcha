@@ -470,15 +470,34 @@ while (( $# )); do
     fi
     shift
 done
+# Echo stays off: Claude draws its own input, and a frozen pane keeps the
+# daemon's nudges from registering as activity.
+stty -echo 2>/dev/null || true
 printf 'Claude Code v0.0.0\n'
+# Enable bracketed paste, as Claude does. Orcha refuses to paste without it.
+printf '\033[?2004h'
 # U+276F HEAVY RIGHT-POINTING ANGLE QUOTATION MARK — matches claudeInputMarker.
 printf '\xe2\x9d\xaf '
 
+# Read the kickoff: one bracketed paste followed by Enter. Until Enter, show the
+# placeholder that Claude folds a long paste into. Orcha waits for it, and the
+# text itself could wrap at any column, where orcha would not recognize it.
+paste_start=$'\033[200~'
+paste_end=$'\033[201~'
 full_kickoff=''
-while IFS= read -r -t 2 line; do
-    full_kickoff="${full_kickoff}${line}
+pasted=0
+while IFS= read -r line; do
+    if [[ "$line" == "$paste_start"* ]]; then
+        pasted=1
+        line=${line#"$paste_start"}
+        printf '[Pasted text #1]'
+    fi
+    full_kickoff="${full_kickoff}${line%"$paste_end"}
 "
-done || true
+    if (( ! pasted )) || [[ "$line" == *"$paste_end" ]]; then break; fi
+done
+# Submitted: the text moves to the transcript above an empty input line.
+printf '\r\033[K%s\n\xe2\x9d\xaf ' "$full_kickoff"
 
 # Record a JSONL user turn so conversation.WaitForUserTurn (used by the
 # daemon's verified prompt delivery) observes the paste. The directory slug
@@ -526,9 +545,7 @@ with open(os.path.join(outdir, (session_id or str(uuid.uuid4())) + '.jsonl'), 'w
         f.write(json.dumps(event) + '\n')
 PYEOF
 
-# Keep the pane frozen from here on: suppress echo so the daemon's nudges do
-# not register as activity. tail -f is portable; `sleep infinity` is not.
-stty -echo 2>/dev/null || true
+# tail -f is portable; `sleep infinity` is not.
 exec tail -f /dev/null
 FAKE_READY
       ;;
@@ -594,15 +611,17 @@ smoke_workspace_file() {
 # smoke_write_fake_opencode <dir> — build the fake opencode CLI into dir and
 # set the globals its agent configuration needs.
 #
-# Sets: FAKE_OPENCODE_DIR, FAKE_OPENCODE_DB, FAKE_OPENCODE_STATE_DIR.
+# Sets: FAKE_OPENCODE_DIR, FAKE_OPENCODE_XDG, FAKE_OPENCODE_DB,
+#       FAKE_OPENCODE_STATE_DIR.
 #
 # Unlike smoke_write_fake_claude, this fake is a compiled binary rather than a
 # shell script: it stands in for both OpenCode's HTTP server and its TUI, and
 # writes its SQLite database. See tests/fakeopencode.
 #
-# The database lives inside the throwaway instance, reached through the
-# supported ORCHA_OPENCODE_DB_PATH override, so the real
-# ~/.local/share/opencode path is never read or written.
+# The agents get XDG directories inside the throwaway instance, so the real
+# OpenCode database, config and service state are out of reach even if a real
+# opencode were started by mistake. Orcha finds the database there by itself,
+# through `opencode debug paths db`.
 smoke_write_fake_opencode() {
   local dir=$1
   [[ -n "${REPO_ROOT:-}" ]] || fail "smoke_write_fake_opencode: REPO_ROOT is not set"
@@ -612,8 +631,11 @@ smoke_write_fake_opencode() {
     || fail "go build ./tests/fakeopencode failed"
 
   FAKE_OPENCODE_DIR="$dir"
-  FAKE_OPENCODE_DB="${dir}/opencode.db"
+  FAKE_OPENCODE_XDG="${dir}/xdg"
+  FAKE_OPENCODE_DB="${FAKE_OPENCODE_XDG}/data/opencode/opencode.db"
   FAKE_OPENCODE_STATE_DIR="${dir}/state"
+  # Inherited by the daemon, these would override the XDG location.
+  unset ORCHA_OPENCODE_DB_PATH OPENCODE_DB
   mkdir -p "$FAKE_OPENCODE_STATE_DIR"
 
   # Same shell-startup isolation as the claude fake: zsh sources .zshenv for
@@ -629,7 +651,8 @@ smoke_write_fake_opencode() {
 # for the config's `agents:` sequence, wired to the fake built by
 # smoke_write_fake_opencode.
 #
-# mode is the fake's ORCHA_FAKE_OPENCODE_MODE (ready, permission, pane-only).
+# mode is the fake's ORCHA_FAKE_OPENCODE_MODE (ready, permission, pane-only,
+# premature-stop).
 # The caller emits the `agents:` key itself, so several agents can share one
 # block.
 smoke_fake_opencode_agent_yaml() {
@@ -648,7 +671,10 @@ smoke_fake_opencode_agent_yaml() {
       PATH: ${FAKE_OPENCODE_DIR}:${PATH}
       ZDOTDIR: ${FAKE_OPENCODE_DIR}/zdotdir
       BASH_ENV: /dev/null
-      ORCHA_OPENCODE_DB_PATH: ${FAKE_OPENCODE_DB}
+      XDG_DATA_HOME: ${FAKE_OPENCODE_XDG}/data
+      XDG_CONFIG_HOME: ${FAKE_OPENCODE_XDG}/config
+      XDG_STATE_HOME: ${FAKE_OPENCODE_XDG}/state
+      XDG_CACHE_HOME: ${FAKE_OPENCODE_XDG}/cache
       ORCHA_FAKE_OPENCODE_MODE: ${mode}
       ORCHA_FAKE_OPENCODE_STATE_DIR: ${FAKE_OPENCODE_STATE_DIR}
       ORCHA_FAKE_OPENCODE_MARKER: ${marker}
@@ -656,8 +682,16 @@ YAML
 }
 
 # smoke_opencode_state_file <worktree-path> <suffix> — echo the path the fake
-# opencode records per launch directory (invocations.jsonl, sessions.jsonl,
-# prompts.jsonl, answers.txt).
+# opencode records per launch directory (invocations.jsonl, probes.jsonl,
+# sessions.jsonl, models.jsonl, prompts.jsonl, answers.jsonl, rejected.jsonl).
 smoke_opencode_state_file() {
   printf '%s/%s.%s\n' "$FAKE_OPENCODE_STATE_DIR" "$(basename "$1")" "$2"
+}
+
+# smoke_assert_opencode_contract — fail if the fake opencode refused any
+# command line or request during the run. Orcha can hide a refusal by retrying.
+smoke_assert_opencode_contract() {
+  local rejected
+  rejected=$(find "$FAKE_OPENCODE_STATE_DIR" -name '*.rejected.jsonl' -exec cat {} +)
+  [[ -z "$rejected" ]] || fail "the fake opencode refused what orcha sent: $rejected"
 }

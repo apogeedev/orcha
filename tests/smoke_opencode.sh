@@ -2,36 +2,35 @@
 # End-to-end smoke test for the OpenCode dispatcher path.
 #
 # Hermetic by construction: it drives a *fake* opencode CLI (tests/fakeopencode,
-# built as a binary literally named `opencode`) whose SQLite database lives
-# inside the throwaway instance, reached through the supported
-# ORCHA_OPENCODE_DB_PATH override. No opencode install, no network, no
-# credentials, and the real ~/.local/share/opencode database is never touched.
-# Everything runs against an isolated instance created under /tmp with its own
-# bdd workspace and its own tmux session — never the live daemon and never the
-# real repo workspace.
+# built as a binary literally named `opencode`) whose XDG directories, and so
+# its SQLite database, are inside the throwaway instance. No opencode install, no
+# network, no credentials, and the real OpenCode database, config and service are
+# never touched. Everything runs against an isolated instance created under /tmp
+# with its own bdd workspace and its own tmux session, never the live daemon and
+# never the real repo workspace.
 #
 # What it exercises:
-#   1. A `agent:opencode` card is claimed and dispatched into an agent window.
-#   2. The persistent worker contract of OpenCode 1.19.6: `serve` bootstrap,
-#      authenticated session creation titled with the correlation ID, the TUI in
-#      `--auto` on that session, and one prompt_async kickoff sent only after the
-#      composer is up. The fake rejects any other shape, so drift fails here.
-#   3. Readiness completes — which for OpenCode means the dispatcher verified a
-#      durable user turn in the database, not that a pane looked alive.
+#   1. The fake itself refuses the OpenCode 1.x flags, `db path` and endpoints,
+#      so passing the rest means that orcha speaks 2.x.
+#   2. A `agent:opencode` card is claimed and dispatched into an agent window.
+#   3. The persistent worker contract of OpenCode 2.x: a private `serve` process
+#      for the life of the worker, authenticated session creation titled with
+#      the correlation ID, the TUI attached to that server in `--auto`, and one
+#      prompt sent only after the composer is up.
 #   4. The kickoff is present as a user turn in the OpenCode database itself,
 #      asserted by querying that database rather than by reading the pane.
-#   5. The conversation reaches the ingestion/history path and the dashboard API.
-#   6. A permission dialog is presented and answered through the web API, with
+#   5. Readiness completes, which for OpenCode means the dispatcher verified that
+#      durable user turn, not that a pane looked alive.
+#   6. The conversation reaches the ingestion/history path and the dashboard API.
+#   7. A permission dialog is presented and answered through the web API, with
 #      all three options (once / always / reject) reached by TUI navigation.
-#   7. The card reaches awaiting_review, the window is torn down, and the
+#   8. The card reaches awaiting_review, the window is torn down, and the
 #      self-test finalize path closes it.
-#   8. NEGATIVE CHECK: a runtime whose kickoff is visible in the pane but absent
+#   9. NEGATIVE CHECK: a runtime whose kickoff is visible in the pane but absent
 #      from the database is NOT accepted as ready. This is the regression guard
 #      against a silent fallback to unverified send-keys delivery.
-#
-# Requirements: bdd, tmux, git, python3, sqlite3, curl, go (unless ORCHA_BIN is
-# set). No LLM is needed: every card has an explicit role, so the
-# classifier never runs.
+#  10. A run that stops before the card is complete continues in its session.
+#  11. Killing a worker's tmux window also ends its server process.
 #
 # Environment overrides:
 #   ORCHA_BIN  path to a pre-built orcha binary
@@ -72,16 +71,14 @@ oc_sql() { sqlite3 "$FAKE_OPENCODE_DB" "$1"; }
 # history_sql <query> — query orcha's conversation history database.
 history_sql() { sqlite3 "$HISTORY_DB" "$1"; }
 
-# oc_user_turn_count <needle> — how many user text parts contain needle.
+# oc_user_turn_count <needle> — how many user messages contain needle.
 #
 # This is the assertion the whole smoke exists for: kickoff delivery is proven
 # from OpenCode's own durable store, never from pane text.
 oc_user_turn_count() {
   local needle=$1
-  oc_sql "select count(*) from part p join message m on m.id = p.message_id
-          where json_extract(m.data, '\$.role') = 'user'
-            and json_extract(p.data, '\$.type') = 'text'
-            and json_extract(p.data, '\$.text') like '%${needle}%';"
+  oc_sql "select count(*) from session_message
+          where type = 'user' and json_extract(data, '\$.text') like '%${needle}%';"
 }
 
 # oc_has_user_turn <needle> — exit 0 when at least one such turn exists.
@@ -123,7 +120,7 @@ sys.exit(0 if any(needle in n.get("body", "") for n in d.get("notes", [])) else 
 }
 
 # wait_for_prompt <card-id> <question-needle> — block until the dashboard API
-# reports a pending prompt whose question contains the needle.
+# reports a pending prompt whose request contains the needle.
 wait_for_prompt() {
   local card=$1 needle=$2
   wait_for 45 1000 "a pending prompt matching '$needle' on $card" \
@@ -154,12 +151,112 @@ record_count() { if [[ -f "$1" ]]; then wc -l <"$1" | tr -d ' '; else echo 0; fi
 # has_records <file> <n> — exit 0 once the file holds at least n records.
 has_records() { (( $(record_count "$1") >= $2 )); }
 
+# opencode_pids <invocations-file> [serve] — the process IDs of the recorded
+# opencode processes, or only those of the servers.
+opencode_pids() {
+  python3 - "$1" "${2:-}" <<'PYEOF'
+import json, sys
+for line in open(sys.argv[1]):
+    record = json.loads(line)
+    if sys.argv[2] in ("", record["argv"][0]):
+        print(record["pid"])
+PYEOF
+}
+
+# all_exited <pid>... — exit 0 once none of the processes exists.
+all_exited() {
+  local pid
+  for pid in "$@"; do
+    if kill -0 "$pid" 2>/dev/null; then return 1; fi
+  done
+}
+
 # ---------------------------------------------------------------------------
 step "preflight"
 # ---------------------------------------------------------------------------
 smoke_require bdd tmux git python3 sqlite3 curl
 smoke_build_orcha
 smoke_write_fake_opencode "${LOG_DIR}/opencode"
+
+# ---------------------------------------------------------------------------
+step "the fake refuses the OpenCode 1.x contract"
+# ---------------------------------------------------------------------------
+python3 - "${FAKE_OPENCODE_DIR}/opencode" "$LOG_DIR" <<'PYEOF' || fail "the fake opencode does not enforce the 2.x contract"
+import base64, json, os, subprocess, sys, urllib.error, urllib.request
+
+binary, scratch = sys.argv[1:]
+cwd = os.path.realpath(scratch)
+env = {"PATH": os.environ["PATH"], "HOME": scratch, "PWD": cwd,
+       "XDG_DATA_HOME": os.path.join(scratch, "contract-data"),
+       "ORCHA_FAKE_OPENCODE_MODE": "ready"}
+
+def opencode(*args, **extra):
+    return subprocess.run([binary, *args], env={**env, **extra}, cwd=cwd, timeout=10,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+serve = ["serve", "--hostname", "127.0.0.1", "--port", "0"]
+url = "http://127.0.0.1:1"
+for args in (["db", "path"], serve + ["--no-mdns"], serve[:1],
+             ["--hostname", "127.0.0.1", "--port", "4096", "--no-mdns", "--auto", "--session", "ses_x"],
+             ["--server", url, "--auto", "--session", "ses_x", "--model", "a/b"],
+             ["--auto", "--session", "ses_x"]):
+    result = opencode(*args, OPENCODE_PASSWORD="x")
+    if result.returncode == 0 or "unexpected argv" not in result.stderr:
+        sys.exit("argv %r was not refused: %r" % (args, result))
+if "contains OPENCODE_PASSWORD" not in opencode(*serve, OPENCODE_PASSWORD="x").stderr:
+    sys.exit("a server password in the environment was not refused")
+path = opencode("debug", "paths", "db").stdout.strip()
+if path != os.path.join(env["XDG_DATA_HOME"], "opencode", "opencode.db"):
+    sys.exit("debug paths db reported %r" % path)
+
+server = subprocess.Popen([binary, *serve], env=env, cwd=cwd, stdout=subprocess.PIPE, text=True)
+try:
+    base = server.stdout.readline().strip().removeprefix("server listening on ")
+    password = server.stdout.readline().strip().removeprefix("server password ")
+
+    def request(method, path, body=None, password=password):
+        req = urllib.request.Request(base + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode())
+        token = base64.b64encode(("opencode:" + password).encode()).decode()
+        req.add_header("Authorization", "Basic " + token)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+
+    def want(status, *args, **kwargs):
+        got, body = request(*args, **kwargs)
+        if got != status:
+            sys.exit("%r returned HTTP %d %r, want %d" % (args, got, body, status))
+        return body
+
+    want(401, "GET", "/api/info", password="wrong")
+    while request("GET", "/api/info")[0] == 503:
+        pass
+    new = {"title": "contract", "location": {"directory": cwd}}
+    session = json.loads(want(200, "POST", "/api/session", new))["data"]["id"]
+    api = "/api/session/" + session
+    model = {"providerID": "a", "id": "b"}
+    want(204, "POST", api + "/model", {"model": model})
+    # OpenCode 1.x endpoints.
+    want(405, "POST", "/session", {"title": "contract"})
+    want(405, "POST", "/session/" + session + "/prompt_async", {"parts": [{"type": "text", "text": "x"}]})
+    want(405, "POST", api + "/prompt_async", {"text": "x"})
+    # Bodies and queries that are not 2.x.
+    want(400, "POST", "/api/session", {"title": "contract"})
+    want(400, "POST", "/api/session?directory=" + cwd, new)
+    want(400, "POST", api + "/model", model)
+    want(400, "POST", api + "/prompt", {"parts": [{"type": "text", "text": "x"}]})
+    want(404, "POST", "/api/session/ses_unknown/prompt", {"text": "x"})
+    # No TUI is attached.
+    want(409, "POST", api + "/prompt", {"text": "x"})
+finally:
+    server.terminate()
+    server.wait(timeout=10)
+PYEOF
+note "1.x flags, 'db path', 1.x endpoints and malformed 2.x requests are refused"
 
 # ---------------------------------------------------------------------------
 step "bootstrap isolated project $PROJECT_DIR"
@@ -172,12 +269,13 @@ smoke_role_rune programmer "[role] Programmer — opencode smoke — Go implemen
   "Role rune for programmer work in the opencode smoke test."
 smoke_conventions_rune "Throwaway conventions for the opencode smoke test."
 
-# Three opencode agents share one fake binary and one database, differing only
-# in the fake's mode: `opencode` records the kickoff durably,
-# `opencode-paneonly` paints it to the pane and writes nothing (step 9 uses
-# this to prove pane-visible delivery is never accepted on its own), and
-# `opencode-prematurestop` ends its first run on a normal "stop" before the
-# card is complete, to exercise the continuation path.
+# Four opencode agents share one fake binary and one database, differing only
+# in the fake's mode: `opencode` records the kickoff durably and asks for
+# permissions, `opencode-ready` only does the former, `opencode-paneonly`
+# paints the kickoff to the pane and writes nothing (to prove that pane-visible
+# delivery is never accepted on its own), and `opencode-prematurestop` ends its
+# first run on a normal "stop" before the card is complete, to exercise the
+# continuation path.
 cat >"$CONFIG_PATH" <<YAML
 project:
   name: ${PROJECT_NAME}
@@ -196,6 +294,7 @@ llm:
   manage-server: false
 agents:
 $(smoke_fake_opencode_agent_yaml opencode permission "$MARKER")
+$(smoke_fake_opencode_agent_yaml opencode-ready ready)
 $(smoke_fake_opencode_agent_yaml opencode-paneonly pane-only)
 $(smoke_fake_opencode_agent_yaml opencode-prematurestop premature-stop "$CONT_MARKER")
 YAML
@@ -253,32 +352,33 @@ def check(ok, what):
     if not ok:
         sys.exit("%s: invocations=%r sessions=%r" % (what, invocations, sessions))
 
-check(len(invocations) == 2, "want one bootstrap server and one TUI")
+check(len(invocations) == 2, "want one server and one TUI")
 serve, tui = invocations
-check(serve["argv"][0] == "serve", "first process is not the bootstrap server")
+check(serve["argv"][0] == "serve", "first process is not the server")
 check(len(sessions) == 1, "want exactly one created session")
 session = sessions[0]
 # The correlation ID is the session-binding key: it must identify this card.
 check(session["title"].startswith("orcha-%s-" % card), "title does not identify the card")
+check(session["model"] == {"providerID": "openrouter", "id": "z-ai/glm-5.3-flash", "variant": "high"},
+      "wrong session model")
 argv = tui["argv"]
 check("--auto" in argv, "TUI is not in auto mode")
 check(argv[argv.index("--session") + 1] == session["id"], "TUI opened another session")
-check(argv[argv.index("--model") + 1] == "openrouter/z-ai/glm-5.3-flash", "wrong TUI model")
 check(len(prompts) == 1 and prompts[0]["session"] == session["id"], "want one kickoff on that session")
-body = prompts[0]["body"]
-check(body["model"] == {"providerID": "openrouter", "modelID": "z-ai/glm-5.3-flash"}, "wrong prompt model")
-check(body["variant"] == "high", "wrong prompt variant")
-text = body["parts"][0]["text"]
+text = prompts[0]["text"]
 check(("bdd show %s" % card) in text, "kickoff does not carry the card brief")
-# The bootstrap server must not outlive session creation.
-try:
-    os.kill(serve["pid"], 0)
-    sys.exit("bootstrap server pid %d is still running" % serve["pid"])
-except ProcessLookupError:
-    pass
+# The server runs the turn, so it must live as long as the worker.
+for process in invocations:
+    try:
+        os.kill(process["pid"], 0)
+    except ProcessLookupError:
+        sys.exit("%r exited while the worker is running" % process["argv"])
 print("contract OK: title=%s kickoff=%d bytes" % (session["title"], len(text)))
 PYEOF
 note "worker contract verified from $FAKE_OPENCODE_STATE_DIR"
+
+has_records "$(smoke_opencode_state_file "$WORKTREE" probes.jsonl)" 1 \
+  || fail "orcha did not ask 'opencode debug paths db' for the database location"
 
 # ---------------------------------------------------------------------------
 step "the kickoff is recorded as a user turn in the OpenCode database"
@@ -333,23 +433,24 @@ step "permission dialogs are answered through the web API"
 # ---------------------------------------------------------------------------
 # The fake presents three dialogs in sequence. Answering a different option each
 # time exercises every navigation distance: 'once' is already under the cursor,
-# 'always' is one Down, 'reject' is two.
+# 'always' is one Right, 'reject' is two.
 for pair in "1:once" "2:always" "3:reject"; do
   index=${pair%%:*}
   key=${pair##*:}
-  wait_for_prompt "$CARD_ID" "request ${index} of 3"
-  QUESTION=$(agent_json "$CARD_ID" 'a.get("pendingPrompt", {}).get("question", "")')
+  wait_for_prompt "$CARD_ID" "fake-tool-${index}.sh"
+  QUESTION=$(agent_json "$CARD_ID" '"%(question)s: %(context)s" % a["pendingPrompt"]')
+  [[ "$QUESTION" == "Permission required: \$ ./scripts/fake-tool-${index}.sh" ]] \
+    || fail "dialog ${index} was read as '${QUESTION}'"
   note "dialog ${index} detected: ${QUESTION}"
   answer_prompt "$CARD_ID" "$key"
 done
 
-ANSWERS_FILE=$(smoke_opencode_state_file "$WORKTREE" answers.txt)
-wait_for 30 500 "the fake opencode to record three answers" \
-  bash -c "[[ \$(wc -l <'$ANSWERS_FILE' 2>/dev/null || echo 0) -eq 3 ]]"
-GOT_ANSWERS=$(tr '\n' ',' <"$ANSWERS_FILE")
-[[ "$GOT_ANSWERS" == "once,always,reject," ]] \
-  || fail "the runtime received answers '${GOT_ANSWERS}', want 'once,always,reject,'"
-note "all three options reached by TUI navigation: ${GOT_ANSWERS%,}"
+ANSWERS_FILE=$(smoke_opencode_state_file "$WORKTREE" answers.jsonl)
+wait_for 30 500 "the fake opencode to record three answers" has_records "$ANSWERS_FILE" 3
+GOT_ANSWERS=$(python3 -c 'import json,sys; print(",".join("%(dialog)d:%(key)s" % json.loads(l) for l in open(sys.argv[1])))' "$ANSWERS_FILE")
+[[ "$GOT_ANSWERS" == "1:once,2:always,3:reject" ]] \
+  || fail "the runtime received answers '${GOT_ANSWERS}', want '1:once,2:always,3:reject'"
+note "all three options reached by TUI navigation: ${GOT_ANSWERS}"
 
 # ---------------------------------------------------------------------------
 step "awaiting_review tears the window down and finalizes the card"
@@ -359,6 +460,8 @@ sbdd update "$CARD_ID" --status awaiting_review >/dev/null \
 smoke_wait_log "msg=awaiting_review.window_killed.*card=${CARD_ID}" \
   "daemon to kill the opencode window for $CARD_ID" 45
 smoke_wait_no_window "$WIN_NAME" 45
+wait_for 10 200 "the OpenCode processes of $CARD_ID to exit" \
+  all_exited $(opencode_pids "$INVOCATIONS")
 poll_until 60 2 "card $CARD_ID to be closed by the self-test finalize path" \
   sbdd_status_is "$CARD_ID" closed
 note "worker reached awaiting_review and the daemon finalized the card"
@@ -406,7 +509,7 @@ step "OpenCode premature stop: orcha continues the same session"
 # ---------------------------------------------------------------------------
 # The fake ends its first run on a normal assistant "stop" before the card is
 # complete: no marker, no commit, no permission dialog - just a kickoff turn,
-# a step-finish(reason=stop) part, and an immediate exit. The tmux window
+# an assistant message with finish "stop", and an exit. The tmux window
 # disappears with the card untouched. orcha must recognize this as recoverable
 # and reopen the TUI with `--session <id>` on the very same session,
 # not release the card back to the ready queue and redispatch fresh.
@@ -428,18 +531,19 @@ CONT_WORKTREE=$(sbdd_field "$CONT_ID" worktree)
 
 CONT_INVOCATIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" invocations.jsonl)
 CONT_SESSIONS=$(smoke_opencode_state_file "$CONT_WORKTREE" sessions.jsonl)
+CONT_MODELS=$(smoke_opencode_state_file "$CONT_WORKTREE" models.jsonl)
 CONT_PROMPTS=$(smoke_opencode_state_file "$CONT_WORKTREE" prompts.jsonl)
 wait_for 30 500 "the first kickoff prompt of $CONT_ID" has_records "$CONT_PROMPTS" 1
 
 wait_for 20 500 "the fake opencode database to record the first session for $CONT_ID" \
-  bash -c "sqlite3 '$FAKE_OPENCODE_DB' \"select id from session where directory = '${CONT_WORKTREE}';\" | grep -q ."
-SESSION1=$(oc_sql "select id from session where directory = '${CONT_WORKTREE}';")
+  bash -c "sqlite3 '$FAKE_OPENCODE_DB' \"select id from session_v2 where directory = '${CONT_WORKTREE}';\" | grep -q ."
+SESSION1=$(oc_sql "select id from session_v2 where directory = '${CONT_WORKTREE}';")
 [[ -n "$SESSION1" ]] || fail "could not resolve the first OpenCode session id for $CONT_ID"
 note "first session id: $SESSION1"
 
-wait_for 20 500 "the step-finish 'stop' part to land in the OpenCode database" \
-  bash -c "sqlite3 '$FAKE_OPENCODE_DB' \"select count(*) from part where session_id = '${SESSION1}' and json_extract(data,'\\\$.type') = 'step-finish' and json_extract(data,'\\\$.reason') = 'stop';\" | grep -q '^1\$'"
-note "step-finish(reason=stop) recorded for session $SESSION1"
+wait_for 20 500 "the assistant message with finish 'stop' to land in the OpenCode database" \
+  bash -c "sqlite3 '$FAKE_OPENCODE_DB' \"select count(*) from session_message where session_id = '${SESSION1}' and type = 'assistant' and json_extract(data,'\\\$.finish') = 'stop';\" | grep -q '^1\$'"
+note "finish 'stop' recorded for session $SESSION1"
 
 # Acceptance 1: the first premature-stop run must leave the worktree clean and
 # create no commit. Capture HEAD and assert a clean status now, before the
@@ -456,7 +560,7 @@ note "worktree $CONT_WORKTREE clean at HEAD $CONT_HEAD1 after the first prematur
 # The TUI exits shortly after that write - no idle, no marker, no permission
 # dialog - so its window dies without any daemon action. `smoke_wait_window`
 # alone is not a safe sync point: it matches on card id only and can succeed
-# against the still-alive first-run window. A second prompt_async record is
+# against the still-alive first-run window. A second prompt record is
 # proof that a new TUI was launched and handed the continuation, which can only
 # happen after the first window died and the daemon relaunched.
 wait_for 45 1000 "a continuation prompt for $CONT_ID" has_records "$CONT_PROMPTS" 2
@@ -493,32 +597,31 @@ CONT_STATUS2=$(git -C "$CONT_WORKTREE" status --porcelain)
   || fail "worktree $CONT_WORKTREE is not clean after the continuation launch: $CONT_STATUS2"
 note "worktree $CONT_WORKTREE still clean at HEAD $CONT_HEAD2 after the continuation launch, no commit"
 
-python3 - "$CONT_INVOCATIONS" "$CONT_SESSIONS" "$CONT_PROMPTS" "$SESSION1" <<'PYEOF' || fail "the second launch did not continue session $SESSION1"
+python3 - "$CONT_INVOCATIONS" "$CONT_SESSIONS" "$CONT_MODELS" "$CONT_PROMPTS" "$SESSION1" <<'PYEOF' || fail "the second launch did not continue session $SESSION1"
 import json, sys
 
 load = lambda path: [json.loads(line) for line in open(path)]
-invocations, sessions, prompts = (load(p) for p in sys.argv[1:4])
-session1 = sys.argv[4]
+invocations, sessions, models, prompts = (load(p) for p in sys.argv[1:5])
+session1 = sys.argv[5]
 
 def check(ok, what):
     if not ok:
         sys.exit("%s: invocations=%r sessions=%r" % (what, invocations, sessions))
 
 kinds = ["serve" if i["argv"][0] == "serve" else "tui" for i in invocations]
-# A resume starts the TUI alone: no bootstrap server and no new session.
-check(kinds == ["serve", "tui", "tui"], "unexpected process sequence")
+# Each run has its own server, but a resume creates no new session.
+check(kinds == ["serve", "tui"] * 2, "unexpected process sequence")
 check([s["id"] for s in sessions] == [session1], "want only the original session")
-for invocation in invocations[1:]:
+for invocation in invocations[1::2]:
     argv = invocation["argv"]
     check(argv[argv.index("--session") + 1] == session1, "TUI opened another session")
 check([p["session"] for p in prompts] == [session1, session1], "prompts left the session")
-first, second = (p["body"] for p in prompts)
-check(first["parts"] != second["parts"], "the kickoff was replayed instead of a continuation prompt")
-check((second["model"], second["variant"]) == (first["model"], first["variant"]), "model or variant changed")
+check(prompts[0]["text"] != prompts[1]["text"], "the kickoff was replayed instead of a continuation prompt")
+check(models == [{"session": session1, "model": sessions[0]["model"]}], "model or variant changed: %r" % models)
 PYEOF
-note "continuation verified: TUI and prompt_async on $SESSION1, no new session"
+note "continuation verified: new server, TUI and prompt on $SESSION1, no new session"
 
-SESSION_ROWS=$(oc_sql "select count(*) from session where id = '${SESSION1}';")
+SESSION_ROWS=$(oc_sql "select count(*) from session_v2 where id = '${SESSION1}';")
 [[ "$SESSION_ROWS" == "1" ]] \
   || fail "session $SESSION1 has $SESSION_ROWS rows in the OpenCode database, want exactly 1 (no duplicate session)"
 note "the continued session was not duplicated in the OpenCode database"
@@ -531,9 +634,9 @@ USER_TURNS=$(history_sql "select count(*) from messages where card_id = '${CONT_
 [[ "$USER_TURNS" == "2" ]] \
   || fail "card $CONT_ID has $USER_TURNS ingested user turns, want 2 (first kickoff + continuation prompt), no duplicates"
 FINISH_TURNS=$(history_sql "select count(*) from messages where card_id = '${CONT_ID}' and role = 'turn_finish';")
-[[ "$FINISH_TURNS" == "1" ]] \
-  || fail "card $CONT_ID has $FINISH_TURNS ingested turn_finish events, want exactly 1"
-note "conversation carries both runs' turns with no duplication: 2 user turns, 1 turn_finish event"
+[[ "$FINISH_TURNS" == "2" ]] \
+  || fail "card $CONT_ID has $FINISH_TURNS ingested turn_finish events, want 2 (one per run)"
+note "conversation carries both runs' turns with no duplication: 2 user turns, 2 turn_finish events"
 
 card_notes_contain "$CONT_ID" "no live window and no recoverable work" \
   && fail "card $CONT_ID carries the release-and-abandon note; the continuation regressed to release + fresh dispatch"
@@ -553,6 +656,50 @@ smoke_wait_no_window "$WIN2" 45
 poll_until 60 2 "card $CONT_ID to be closed by the self-test finalize path" \
   sbdd_status_is "$CONT_ID" closed
 note "continued card reached awaiting_review and the daemon finalized it"
+
+# ---------------------------------------------------------------------------
+step "killing a worker's tmux window ends its OpenCode server"
+# ---------------------------------------------------------------------------
+# The server runs the turn, so one that outlives its window would keep an agent
+# working on the card unseen, next to the worker that replaces it.
+KILL_ID=$(sbdd_create "Lose the opencode window" \
+  "Idle until the tmux window is killed." 2 \
+  role:programmer agent:opencode-ready orcha-selftest "$SMOKE_LABEL")
+[[ -n "$KILL_ID" ]] || fail "could not create the window-kill card"
+poll_until 60 1 "a persisted worktree path on $KILL_ID" worktree_persisted "$KILL_ID"
+KILL_WORKTREE=$(sbdd_field "$KILL_ID" worktree)
+KILL_INVOCATIONS=$(smoke_opencode_state_file "$KILL_WORKTREE" invocations.jsonl)
+KILL_PROMPTS=$(smoke_opencode_state_file "$KILL_WORKTREE" prompts.jsonl)
+wait_for 30 500 "the kickoff prompt of $KILL_ID" has_records "$KILL_PROMPTS" 1
+wait_for 30 500 "the finished turn of $KILL_ID in $HISTORY_DB" \
+  bash -c "sqlite3 '$HISTORY_DB' \"select count(*) from messages where card_id = '${KILL_ID}' and role = 'turn_finish';\" | grep -q '^1\$'"
+
+KILL_PIDS=$(opencode_pids "$KILL_INVOCATIONS")
+SERVER_PID=$(opencode_pids "$KILL_INVOCATIONS" serve)
+[[ "$SERVER_PID" =~ ^[0-9]+$ ]] || fail "want one server process for $KILL_ID, got '$SERVER_PID'"
+kill -0 "$SERVER_PID" 2>/dev/null || fail "server $SERVER_PID of $KILL_ID exited before its window was killed"
+tmux kill-window -t "${TARGET_SESSION}:=$(smoke_window_for "$KILL_ID")" \
+  || fail "could not kill the window of $KILL_ID"
+wait_for 10 200 "server $SERVER_PID and the TUI of $KILL_ID to exit with their window" \
+  all_exited $KILL_PIDS
+note "server $SERVER_PID exited with its window"
+
+# The daemon replaces the lost worker. Let it finish, so that the check below
+# covers every server of the run.
+wait_for 45 500 "a replacement worker for $KILL_ID" has_records "$KILL_PROMPTS" 2
+smoke_wait_window "$KILL_ID" 30
+KILL_WIN=$(smoke_window_for "$KILL_ID")
+sbdd update "$KILL_ID" --status awaiting_review >/dev/null \
+  || fail "bdd update $KILL_ID --status awaiting_review failed"
+smoke_wait_no_window "$KILL_WIN" 45
+
+# ---------------------------------------------------------------------------
+step "no OpenCode process is left and no request was refused"
+# ---------------------------------------------------------------------------
+ALL_PIDS=$(for f in "$FAKE_OPENCODE_STATE_DIR"/*.invocations.jsonl; do opencode_pids "$f"; done)
+wait_for 10 200 "all recorded OpenCode processes to exit" all_exited $ALL_PIDS
+note "$(wc -w <<<"$ALL_PIDS" | tr -d ' ') recorded OpenCode processes, all gone"
+smoke_assert_opencode_contract
 
 # ---------------------------------------------------------------------------
 printf '\nOPENCODE SMOKE OK — %d steps passed.\nDaemon log: %s\n' "$STEP" "$DAEMON_LOG"

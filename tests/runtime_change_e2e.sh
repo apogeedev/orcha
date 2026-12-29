@@ -334,5 +334,6 @@ sbdd_status_is "$SACRIFICE_ID" in_progress || fail "resumed card is no longer in
 expect_single_label "$SACRIFICE_ID" launched-agent:opencode-qa
 expect_single_label "$SACRIFICE_ID" runtime:opencode
 expect_single_label "$SACRIFICE_ID" agent:opencode-qa
+smoke_assert_opencode_contract
 
 printf '\nAGENT OVERRIDE E2E OK — %d steps passed.\nDaemon log: %s\n' "$STEP" "$DAEMON_LOG"
