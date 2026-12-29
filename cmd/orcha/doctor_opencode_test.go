@@ -60,7 +60,7 @@ func TestCheckOpenCodeMissingBinaryFails(t *testing.T) {
       PATH: `+filepath.Join(dir, "empty-bin")+`
 `)
 	result := checkOpenCode(dir)
-	if result.Level != levelFail || !strings.Contains(result.Message, "not found") {
+	if result.Level != levelFail || !strings.Contains(result.Message, "not found") || !strings.Contains(result.Message, "'npm install -g @opencode/cli'") {
 		t.Fatalf("result = %+v, want missing binary failure", result)
 	}
 }

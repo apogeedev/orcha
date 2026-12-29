@@ -210,10 +210,11 @@ never starts the shared service: commands that need a server run with
 `--standalone`, which uses a private server that exits with the command.
 `orcha doctor --fix` makes no OpenCode changes.
 
-- If OpenCode is missing, install it with `npm install -g opencode-ai` and run
+- If OpenCode is missing, install it with `npm install -g @opencode/cli` and run
   `opencode --version`.
 - If the version is below 2.0.0 or a TUI flag is missing, upgrade to
-  OpenCode 2.x.
+  OpenCode 2.x. Remove a 1.x installed by a package manager first, for example
+  with `npm uninstall -g opencode-ai`.
 - If the shared service is not disabled, see
   [Disable the shared OpenCode service](#disable-the-shared-opencode-service).
 - If a configured model is absent, run `opencode models --standalone` and either
@@ -223,10 +224,10 @@ never starts the shared service: commands that need a server run with
   inaccessible, correct the ownership or permissions of the file shown by
   `opencode debug paths db`.
 - If authentication cannot be confirmed, run `opencode auth list --standalone`
-  and use `opencode auth login` (or supply the credential via that agent's
-  `envs`). The list does not include API keys set in OpenCode's configuration
-  file, so you can ignore the warning for such a provider, or for one that needs
-  no credentials.
+  and use `opencode auth login --standalone` (or supply the credential via that
+  agent's `envs`). The list does not include API keys set in OpenCode's
+  configuration file, so you can ignore the warning for such a provider, or for
+  one that needs no credentials.
 
 ## Workspace location
 

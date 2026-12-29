@@ -81,7 +81,7 @@ func checkOpenCodeEnvironment(group *openCodeEnvironment) Result {
 	path := envValue(group.env, "PATH")
 	binary, err := findExecutable("opencode", path)
 	if err != nil {
-		return Result{Level: levelFail, Message: "opencode was not found on the configured PATH; install it with 'npm install -g opencode-ai'"}
+		return Result{Level: levelFail, Message: "opencode was not found on the configured PATH; install it with 'npm install -g @opencode/cli'"}
 	}
 	versionOutput, err := runOpenCode(binary, group.env, "--version")
 	if err != nil {
