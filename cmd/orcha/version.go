@@ -1,4 +1,4 @@
 package main
 
-var Version = "2.8.1"
+var Version = "3.0.0"
 var Commit = "unknown"
