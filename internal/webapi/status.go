@@ -183,13 +183,10 @@ func buildStatus(ctx context.Context, lister Lister, maxActive int, pause PauseS
 		readyIDs[r.ID] = struct{}{}
 	}
 
-	// Route InFlight records: in_progress/blocked/deferred always go to In
-	// Progress; open goes to In Progress when it is held for a person (carries
-	// the human label, whatever its started_at or parent state — e.g. a card
-	// whose worker claim was released on escalation) or when started_at is
-	// set; either way only if the card is not already in the Ready column.
-	// Other open cards with no started_at stay hidden. Director cards are
-	// excluded.
+	// Route non-director InFlight records. In Progress includes
+	// in_progress/blocked/deferred cards and open cards absent from Ready
+	// that have started or carry the human label with all direct parents done.
+	parentLookup, _ := lister.(unfinishedParentLookup)
 	inProgress := make([]Record, 0, len(inFlight))
 	for _, r := range inFlight {
 		if isDirectorCard(r.Labels) {
@@ -199,11 +196,24 @@ func buildStatus(ctx context.Context, lister Lister, maxActive int, pause PauseS
 		case "in_progress", "blocked", "deferred":
 			inProgress = append(inProgress, r)
 		case "open":
-			if !r.StartedAt.IsZero() || isHumanLabeled(r.Labels) {
-				if _, inReady := readyIDs[r.ID]; !inReady {
-					inProgress = append(inProgress, r)
+			if _, inReady := readyIDs[r.ID]; inReady {
+				continue
+			}
+			if r.StartedAt.IsZero() {
+				if !isHumanLabeled(r.Labels) {
+					continue
+				}
+				if parentLookup != nil {
+					unfinished, err := parentLookup.HasUnfinishedParents(ctx, r.ID)
+					if err != nil {
+						return StatusResponse{}, fmt.Errorf("unfinished parents for %s: %w", r.ID, err)
+					}
+					if unfinished {
+						continue
+					}
 				}
 			}
+			inProgress = append(inProgress, r)
 		}
 	}
 
@@ -259,6 +269,12 @@ func buildStatus(ctx context.Context, lister Lister, maxActive int, pause PauseS
 			Done:       toIssues(ctx, lister, closed, roundNever),
 		},
 	}, nil
+}
+
+// unfinishedParentLookup lets listers check whether a manual gate is actionable.
+// Listers without it show open human-labeled cards absent from Ready.
+type unfinishedParentLookup interface {
+	HasUnfinishedParents(ctx context.Context, id string) (bool, error)
 }
 
 // reviewRoundLookup is implemented by listers backed by a real bdd store
@@ -541,6 +557,13 @@ func (l *StoreLister) InFlight(ctx context.Context) ([]Record, error) {
 		return nil, err
 	}
 	return recordsFromCards(cards), nil
+}
+
+// HasUnfinishedParents reports whether any direct parent is outside the done
+// category. The default ListCards filter excludes all done-category statuses.
+func (l *StoreLister) HasUnfinishedParents(ctx context.Context, id string) (bool, error) {
+	cards, err := l.Store.ListCards(ctx, bdd.ListOptions{Child: id, Limit: 1})
+	return len(cards) > 0, err
 }
 
 func (l *StoreLister) AwaitingReview(ctx context.Context) ([]Record, error) {

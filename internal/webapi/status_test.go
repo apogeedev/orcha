@@ -908,6 +908,78 @@ func TestStatusHandler_OpenHumanCardsInProgress(t *testing.T) {
 	}
 }
 
+func TestBuildStatus_StoreListerOpenHumanCardWithParents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := newWebAPITestTrackerStore(t)
+	first := mustCreateWebAPITestCard(t, store, "first prerequisite")
+	second := mustCreateWebAPITestCard(t, store, "second prerequisite")
+	gate := mustCreateWebAPITestCard(t, store, "manual approval")
+	if _, err := store.AddLabel(ctx, gate.ID, "human"); err != nil {
+		t.Fatalf("AddLabel: %v", err)
+	}
+	for _, parent := range []*bdd.Card{first, second} {
+		if err := store.AddParent(ctx, gate.ID, parent.ID); err != nil {
+			t.Fatalf("AddParent(%s): %v", parent.ID, err)
+		}
+	}
+
+	lister := &StoreLister{Store: store}
+	checkGate := func(t *testing.T, wantInFlight int) {
+		t.Helper()
+		resp, err := buildStatus(ctx, lister, 4, nil)
+		if err != nil {
+			t.Fatalf("buildStatus: %v", err)
+		}
+		for _, group := range [][]Issue{resp.Issues.Ready, resp.Issues.InReview, resp.Issues.Done} {
+			for _, issue := range group {
+				if issue.ID == gate.ID {
+					t.Errorf("gate %s appeared outside In Progress", gate.ID)
+				}
+			}
+		}
+		if got := resp.Issues.InProgress; len(got) != wantInFlight ||
+			(wantInFlight == 1 && (got[0].ID != gate.ID || !got[0].Human)) {
+			t.Errorf("InProgress = %+v, want %d entries for gate %s with Human=true", got, wantInFlight, gate.ID)
+		}
+		if resp.Stats.InFlight != wantInFlight {
+			t.Errorf("Stats.InFlight = %d, want %d", resp.Stats.InFlight, wantInFlight)
+		}
+	}
+
+	t.Run("both parents open", func(t *testing.T) { checkGate(t, 0) })
+	if _, err := store.CloseCard(ctx, first.ID, "test", ""); err != nil {
+		t.Fatalf("CloseCard(%s): %v", first.ID, err)
+	}
+	t.Run("one parent open", func(t *testing.T) { checkGate(t, 0) })
+	if _, err := store.CloseCard(ctx, second.ID, "test", ""); err != nil {
+		t.Fatalf("CloseCard(%s): %v", second.ID, err)
+	}
+	t.Run("both parents closed", func(t *testing.T) { checkGate(t, 1) })
+
+	if err := store.DB().ConfigSet(ctx, bdd.ConfigKeyStatusCustom, "verified:done", "test"); err != nil {
+		t.Fatalf("ConfigSet: %v", err)
+	}
+	verified := bdd.Status("verified")
+	if _, err := store.UpdateCard(ctx, second.ID, bdd.UpdateCard{Status: &verified}); err != nil {
+		t.Fatalf("UpdateCard(%s, verified): %v", second.ID, err)
+	}
+	t.Run("custom done parent", func(t *testing.T) { checkGate(t, 1) })
+
+	if _, err := store.ClaimCard(ctx, gate.ID, "test"); err != nil {
+		t.Fatalf("ClaimCard(%s): %v", gate.ID, err)
+	}
+	open := bdd.StatusOpen
+	started, err := store.UpdateCard(ctx, gate.ID, bdd.UpdateCard{Status: &open})
+	if err != nil || started.StartedAt == nil {
+		t.Fatalf("UpdateCard(%s, open) = %+v, %v, want a started card", gate.ID, started, err)
+	}
+	if _, err := store.ReopenCard(ctx, first.ID, "test"); err != nil {
+		t.Fatalf("ReopenCard(%s): %v", first.ID, err)
+	}
+	t.Run("started gate with an open parent", func(t *testing.T) { checkGate(t, 1) })
+}
+
 // TestBuildStatus_StoreListerOpenHumanReviewCard uses a real store: a review
 // card that is open, unclaimed, never started and human-labeled is excluded
 // from Ready yet must still appear once in In Progress.
