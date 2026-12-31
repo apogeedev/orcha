@@ -291,3 +291,13 @@ test('with no Write row the draft sequence determines whether to show the notice
   await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
   await expect(page.locator('.cv-plan').getByText(NOTICE, { exact: true })).toBeVisible()
 })
+
+test('a late draft with no Write still shows the notice for an Edit before submission', async ({ page }) => {
+  const { serve, serveToOpenTab } = await mockDirector(page)
+  serve(EDIT, V1_EMPTY)
+  await openSession(page)
+
+  await serveToOpenTab(EDIT, V1_EMPTY, V1_DRAFT)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await expect(page.locator('.cv-plan').getByText(NOTICE, { exact: true })).toBeVisible()
+})

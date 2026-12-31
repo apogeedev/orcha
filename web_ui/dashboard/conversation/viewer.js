@@ -308,8 +308,9 @@ function resolveSubmittedPlans(toolViews) {
 
       if (roundDraft) {
         text = roundDraft.text
-        // The draft can arrive after an Edit even when it previews the Write.
-        const captureSeq = writes.find(writeSeq => writeSeq > roundStart && writeSeq < seq) ?? roundDraft.seq
+        const writeSeq = writes.find(writeSeq => writeSeq > roundStart && writeSeq < seq)
+        // A late draft's sequence cannot tell us when its text was captured.
+        const captureSeq = writeSeq ?? (roundDraft.seq < seq ? roundDraft.seq : roundStart)
         mayHaveChanged = edits.some(editSeq => editSeq > captureSeq && editSeq < seq)
       } else {
         const previousText = earlierDraft && (!latestResolved || earlierDraft.seq > latestResolved.seq)
