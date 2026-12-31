@@ -261,6 +261,75 @@ function collectHiddenPlanDraftSeqs(toolViews) {
   return new Set(draftSeqs.filter(seq => seq !== newestDraft || seq <= roundStart))
 }
 
+function resolveSubmittedPlans(toolViews) {
+  const submitted = []
+  const drafts = []
+  const writes = []
+  const edits = []
+  for (const [seq, view] of toolViews) {
+    if (isExitPlanModeTool(view.toolName)) {
+      if (isDraftPlanView(view)) {
+        const text = getExitPlanModePlan(view.argInput)
+        if (text.trim()) drafts.push({ seq, text })
+      } else {
+        submitted.push(view)
+      }
+      continue
+    }
+    const path = view.argInput?.file_path
+    if (typeof path !== 'string' || !path.includes('/.claude/plans/')) continue
+    if (view.toolName === 'Write') writes.push(seq)
+    if (view.toolName === 'Edit' || view.toolName === 'MultiEdit') edits.push(seq)
+  }
+
+  // Polling can append older rows to an open tab. Resolve by timeline seq.
+  submitted.sort((a, b) => a.toolCall.seq - b.toolCall.seq)
+  drafts.sort((a, b) => b.seq - a.seq)
+  writes.sort((a, b) => b - a)
+
+  const resolved = new Map()
+  let latestResolved
+  for (const [index, view] of submitted.entries()) {
+    const seq = view.toolCall.seq
+    let text = getExitPlanModePlan(view.argInput)
+    if (!text.trim()) text = getExitPlanModePlan(view.toolResult?.payload?.toolUseResult)
+    let mayHaveChanged = false
+
+    if (!text.trim()) {
+      const previous = submitted[index - 1]
+      const roundStart = previous
+        ? Math.max(previous.toolCall.seq, previous.toolResult?.seq ?? -Infinity)
+        : -Infinity
+      const lateDraftEnd = Math.min(view.toolResult?.seq ?? Infinity, submitted[index + 1]?.toolCall.seq ?? Infinity)
+      const earlierDraft = drafts.find(draft => draft.seq < seq)
+      const roundDraft = earlierDraft && earlierDraft.seq > roundStart
+        ? earlierDraft
+        : drafts.find(draft => draft.seq > seq && draft.seq < lateDraftEnd)
+
+      if (roundDraft) {
+        text = roundDraft.text
+        // The draft can arrive after an Edit even when it previews the Write.
+        const captureSeq = writes.find(writeSeq => writeSeq > roundStart && writeSeq < seq) ?? roundDraft.seq
+        mayHaveChanged = edits.some(editSeq => editSeq > captureSeq && editSeq < seq)
+      } else {
+        const previousText = earlierDraft && (!latestResolved || earlierDraft.seq > latestResolved.seq)
+          ? earlierDraft
+          : latestResolved
+        if (previousText) {
+          text = previousText.text
+          mayHaveChanged = true
+        }
+      }
+    }
+
+    if (text.trim()) {
+      resolved.set(seq, { text, mayHaveChanged })
+      latestResolved = { seq, text }
+    }
+  }
+  return resolved
+}
+
 /* ── buildToolCallViews ──────────────────────────────────────────── */
 
 function buildToolCallViews(rows) {
@@ -916,8 +985,7 @@ function ToolCall({ view }) {
 
 /* ── PlanBlock ───────────────────────────────────────────────────── */
 
-function PlanBlock({ view }) {
-  const plan = getExitPlanModePlan(view.argInput)
+function PlanBlock({ view, plan = getExitPlanModePlan(view.argInput), mayHaveChanged }) {
   const status = view.toolResult ? (view.outputIsError ? 'Plan declined' : 'Plan approved') : (isDraftPlanView(view) ? 'Plan draft' : 'Plan proposed')
   if (!plan.trim()) return <ToolCall view={view} />
   return (
@@ -929,6 +997,11 @@ function PlanBlock({ view }) {
             <span className="cv-plan__title">Plan</span>
             <span className="cv-plan__status">{status}</span>
           </div>
+          {mayHaveChanged && (
+            <div className="cv-plan__notice">
+              This plan may have changed since this text was captured. Check the terminal for the latest version.
+            </div>
+          )}
           <div className="cv-plan__body">
             <MarkdownContent source={plan} />
           </div>
@@ -1493,7 +1566,7 @@ function LegacyConversation({ cardId }) {
 
 /* ── MessageList ─────────────────────────────────────────────────── */
 
-function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs) {
+function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs, submittedPlans) {
   const rowKey = `m-${messageKey(row)}`
   if (row.role === 'session_meta' || row.role === 'tool_result') return null
   if (row.role === 'opencode_todo') return { kind: 'opencode_todo', row, key: rowKey }
@@ -1516,7 +1589,7 @@ function classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDr
   if (row.role === 'tool_call') {
     const view = toolViews.get(row.seq)
     if (!view || hiddenDraftSeqs.has(row.seq)) return null
-    if (isExitPlanModeTool(view.toolName)) return { kind: 'plan', view, key: rowKey }
+    if (isExitPlanModeTool(view.toolName)) return { kind: 'plan', view, plan: submittedPlans.get(row.seq), key: rowKey }
     if (isAskUserQuestionTool(view.toolName)) return { kind: 'askuserquestion', view, key: rowKey }
     return { kind: view.toolName === 'apply_patch' ? 'apply_patch' : 'tool', view, key: rowKey }
   }
@@ -1573,7 +1646,7 @@ function RenderedItem({ item, answerUrl, latestQuestionKey, workerStartedAt, ans
     case 'user': return <UserMessage row={item.row} />
     case 'assistant': return <AssistantMessage row={item.row} lead={item.lead} />
     case 'reasoning': return <Reasoning row={item.row} />
-    case 'plan': return <PlanBlock view={item.view} />
+    case 'plan': return <PlanBlock view={item.view} plan={item.plan?.text} mayHaveChanged={item.plan?.mayHaveChanged} />
     case 'opencode_todo': return <OpencodeToDoBlock row={item.row} />
     case 'file_checkpoint': return <FileCheckpointBlock row={item.row} />
     case 'runtime_error': return <RuntimeErrorBlock row={item.row} />
@@ -1596,11 +1669,12 @@ function MessageList({ messages, showReasoning, answerUrl, workerStartedAt, answ
       if (row.role === 'opencode_todo' && row.seq > lastTodoSeq) lastTodoSeq = row.seq
     }
     const toolViews = buildToolCallViews(messages)
+    const submittedPlans = resolveSubmittedPlans(toolViews)
     const suppressedEchoSeqs = collectSuppressedPlanEchoSeqs(messages, toolViews)
     const hiddenDraftSeqs = collectHiddenPlanDraftSeqs(toolViews)
     const raw = messages.map(row => {
       if (row.role === 'opencode_todo' && row.seq !== lastTodoSeq) return null
-      return classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs)
+      return classifyRow(row, toolViews, showReasoning, suppressedEchoSeqs, hiddenDraftSeqs, submittedPlans)
     }).filter(Boolean)
     return stampAvatars(coalesceToolClusters(raw))
   }, [messages, showReasoning])

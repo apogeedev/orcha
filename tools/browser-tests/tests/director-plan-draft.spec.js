@@ -19,16 +19,20 @@ const POLL_TIMEOUT = 8_000
 const USER = { rowId: 'dir-1', type: 'user', payload: 'plan a login feature' }
 
 function planRow(rowId, id, plan) {
+  return toolRow(rowId, id, 'ExitPlanMode', plan === undefined ? {} : { plan })
+}
+
+function toolRow(rowId, id, name, input) {
   return {
     rowId, type: 'tool_call',
-    payload: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'ExitPlanMode', input: { plan } }] } },
+    payload: { type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } },
   }
 }
 
-function resultRow(rowId, id, declined) {
+function resultRow(rowId, id, declined, toolUseResult) {
   return {
     rowId, type: 'tool_result',
-    payload: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: declined, content: declined ? 'rejected' : 'approved' }] } },
+    payload: { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: declined, content: declined ? 'rejected' : 'approved' }] }, toolUseResult },
   }
 }
 
@@ -39,6 +43,12 @@ const V1_APPROVED = resultRow('conv-3', 'toolu_v1', false)
 const V1_DECLINED = resultRow('conv-3', 'toolu_v1', true)
 const V2_DRAFT = planRow('conv-4', 'orcha-draft-v2', 'second plan, draft text')
 const V2_REAL = planRow('conv-5', 'toolu_v2', 'second plan, final text')
+const V1_EMPTY = planRow('conv-2', 'toolu_v1')
+const V2_EMPTY = planRow('conv-5', 'toolu_v2')
+const PLAN_PATH = '/home/example/.claude/plans/login.md'
+const WRITE = toolRow('write', 'toolu_write', 'Write', { file_path: PLAN_PATH })
+const EDIT = toolRow('edit', 'toolu_edit', 'Edit', { file_path: PLAN_PATH })
+const NOTICE = 'This plan may have changed since this text was captured. Check the terminal for the latest version.'
 
 async function mockDirector(page) {
   const json = body => route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
@@ -184,4 +194,100 @@ test('only the newest of two drafts in one round is shown', async ({ page }) => 
   serve(V1_DRAFT, V1_REAL, V1_DECLINED, V2_DRAFT, planRow('conv-6', 'orcha-draft-v2b', 'second plan, newer draft'))
   await openSession(page)
   await expectPlans(page, ['Plan declined', 'first plan, final text'], ['Plan draft', 'second plan, newer draft'])
+})
+
+test('empty submission uses the draft live, after reload, and after dashboard approval', async ({ page }) => {
+  const { state, serve, serveToOpenTab } = await mockDirector(page)
+  serve(V1_DRAFT)
+  await openSession(page)
+  await expectPlans(page, ['Plan draft', 'first plan, draft text'])
+
+  await serveToOpenTab(V1_DRAFT, V1_EMPTY)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await openSession(page)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await expect(page.getByText(NOTICE, { exact: true })).toHaveCount(0)
+
+  await banner(page).getByRole('button', { name: 'Accept' }).click()
+  await expect.poll(() => state.decisions).toEqual([{ decision: 'approve', tool_use_id: 'toolu_v1' }])
+  await serveToOpenTab(V1_DRAFT, V1_EMPTY, V1_APPROVED)
+  await expectPlans(page, ['Plan approved', 'first plan, draft text'])
+})
+
+test('result text supplies an empty plan without a draft and takes precedence over a stale draft', async ({ page }) => {
+  const { serve, serveToOpenTab } = await mockDirector(page)
+  const approval = resultRow('conv-3', 'toolu_v1', false, { plan: 'first plan, approved text' })
+  serve(V1_EMPTY, approval)
+  await openSession(page)
+  await expectPlans(page, ['Plan approved', 'first plan, approved text'])
+  await expect(page.getByText(NOTICE, { exact: true })).toHaveCount(0)
+
+  await serveToOpenTab(WRITE, V1_DRAFT, EDIT, V1_EMPTY, approval)
+  await expectPlans(page, ['Plan approved', 'first plan, approved text'])
+  await expect(page.getByText(NOTICE, { exact: true })).toHaveCount(0)
+})
+
+test('an empty rejected plan keeps its text and the next submission uses its own draft', async ({ page }) => {
+  const { state, serve, serveToOpenTab } = await mockDirector(page)
+  const decline = resultRow('conv-3', 'toolu_v1', true, 'rejected')
+  serve(V1_DRAFT, V1_EMPTY)
+  await openSession(page)
+  await banner(page).getByRole('button', { name: 'Reject' }).click()
+  await expect.poll(() => state.decisions).toEqual([{ decision: 'reject', tool_use_id: 'toolu_v1' }])
+
+  // The tab first sees the new draft, then receives the earlier result.
+  await serveToOpenTab(V1_DRAFT, V1_EMPTY, V2_DRAFT)
+  await serveToOpenTab(V1_DRAFT, V1_EMPTY, decline, V2_DRAFT, V2_EMPTY)
+  await expectPlans(page, ['Plan declined', 'first plan, draft text'], ['Plan proposed', 'second plan, draft text'])
+  await banner(page).getByRole('button', { name: 'Accept' }).click()
+  await expect.poll(() => state.decisions).toEqual([
+    { decision: 'reject', tool_use_id: 'toolu_v1' },
+    { decision: 'approve', tool_use_id: 'toolu_v2' },
+  ])
+})
+
+test('a revision with only an Edit uses the last known text and shows the notice', async ({ page }) => {
+  const { serve } = await mockDirector(page)
+  serve(V1_DRAFT, V1_REAL, V1_DECLINED, EDIT, V2_EMPTY)
+  await openSession(page)
+  await expectPlans(page, ['Plan declined', 'first plan, final text'], ['Plan proposed', 'first plan, final text'])
+  await expect(page.locator('.cv-plan').last().getByText(NOTICE, { exact: true })).toBeVisible()
+})
+
+test('only a plan-file change after the last Write makes a same-round draft stale', async ({ page }) => {
+  const { serve, serveToOpenTab } = await mockDirector(page)
+  const otherEdit = toolRow('other-edit', 'toolu_other_edit', 'Edit', { file_path: '/example/src/login.go' })
+  const multiEdit = toolRow('multi-edit', 'toolu_multi_edit', 'MultiEdit', { file_path: PLAN_PATH })
+  const blankSubmission = planRow('conv-2', 'toolu_v1', ' \n ')
+  serve(EDIT, WRITE, V1_DRAFT, otherEdit, blankSubmission)
+  await openSession(page)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await expect(page.getByText(NOTICE, { exact: true })).toHaveCount(0)
+
+  await serveToOpenTab(EDIT, WRITE, V1_DRAFT, otherEdit, multiEdit, blankSubmission)
+  await expect(page.locator('.cv-plan').getByText(NOTICE, { exact: true })).toBeVisible()
+
+  await serveToOpenTab(EDIT, WRITE, V1_DRAFT, otherEdit, multiEdit, V1_REAL)
+  await expectPlans(page, ['Plan proposed', 'first plan, final text'])
+  await expect(page.getByText(NOTICE, { exact: true })).toHaveCount(0)
+})
+
+test('a late draft fills the open tab and uses Write to detect an earlier Edit', async ({ page }) => {
+  const { serve, serveToOpenTab } = await mockDirector(page)
+  serve(WRITE, EDIT, V1_EMPTY)
+  await openSession(page)
+  await expect(page.getByText('ExitPlanMode', { exact: true })).toBeVisible()
+  await expect(page.locator('.cv-plan')).toHaveCount(0)
+
+  await serveToOpenTab(WRITE, EDIT, V1_EMPTY, V1_DRAFT)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await expect(page.locator('.cv-plan').getByText(NOTICE, { exact: true })).toBeVisible()
+})
+
+test('with no Write row the draft sequence determines whether to show the notice', async ({ page }) => {
+  const { serve } = await mockDirector(page)
+  serve(V1_DRAFT, EDIT, V1_EMPTY)
+  await openSession(page)
+  await expectPlans(page, ['Plan proposed', 'first plan, draft text'])
+  await expect(page.locator('.cv-plan').getByText(NOTICE, { exact: true })).toBeVisible()
 })

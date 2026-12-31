@@ -374,6 +374,13 @@
   color: var(--cv-text-dim);
   white-space: nowrap;
 }
+.cv-plan__notice {
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--cv-border);
+  color: var(--cv-text-secondary);
+  background: var(--cv-bg-tool-output);
+  font-size: 12px;
+}
 .cv-plan__body {
   padding: 9px 11px;
   min-width: 0;
